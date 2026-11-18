@@ -6,7 +6,9 @@ end
 
 local function is_horizontal_rule(line)
 	local trimmed = vim.trim(line)
-	return #trimmed >= 3 and trimmed:find("[─━═╌╍┄┅┈┉─━]") ~= nil and trimmed:find("[%w%p]") == nil
+	return #trimmed >= 3
+		and trimmed:find("[─━═╌╍┄┅┈┉─━]") ~= nil
+		and trimmed:find("[%w%p]") == nil
 end
 
 local function join_from(xs, index)
@@ -112,9 +114,11 @@ end
 
 local function block_marker_index(xs, before)
 	for index = before, 1, -1 do
-		if vim.iter({ "•", "■", "✗", "✓" }):any(function(marker)
-			return vim.startswith(xs[index], marker)
-		end) then
+		if
+			vim.iter({ "•", "■", "✗", "✓" }):any(function(marker)
+				return vim.startswith(xs[index], marker)
+			end)
+		then
 			return index
 		end
 	end
@@ -237,9 +241,11 @@ end
 
 local function gate_matches(gate, text)
 	local lower = text:lower()
-	if not vim.iter(gate.contains or {}):all(function(needle)
-		return lower:find(needle:lower(), 1, true) ~= nil
-	end) then
+	if
+		not vim.iter(gate.contains or {}):all(function(needle)
+			return lower:find(needle:lower(), 1, true) ~= nil
+		end)
+	then
 		return false
 	end
 	if not vim.iter(gate.regex or {}):all(function(pattern)
@@ -262,9 +268,12 @@ local function gate_matches(gate, text)
 	end) then
 		return false
 	end
-	if #(gate.any or {}) > 0 and not vim.iter(gate.any):any(function(nested)
-		return gate_matches(nested, text)
-	end) then
+	if
+		#(gate.any or {}) > 0
+		and not vim.iter(gate.any):any(function(nested)
+			return gate_matches(nested, text)
+		end)
+	then
 		return false
 	end
 	return not vim.iter(gate["not"] or {}):any(function(nested)
@@ -277,7 +286,10 @@ function M.detect(manifest, screen, osc)
 	osc = osc or {}
 	local prompt_marker = manifest.prompt_marker_regex or [[^\s*❯]]
 	for _, rule in ipairs(manifest.rules or {}) do
-		if gate_matches(rule, region(screen, rule.region, prompt_marker, osc)) and (not match or (rule.priority or 0) > (match.priority or 0)) then
+		if
+			gate_matches(rule, region(screen, rule.region, prompt_marker, osc))
+			and (not match or (rule.priority or 0) > (match.priority or 0))
+		then
 			match = rule
 		end
 	end

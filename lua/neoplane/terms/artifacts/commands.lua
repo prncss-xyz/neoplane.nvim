@@ -338,7 +338,11 @@ end
 
 local function link(definition)
 	if definition.artifact_dir then
-		require("neoplane.terms.artifacts.cwd").link(definition.cwd, definition.artifact_dir, definition.artifact_source)
+		require("neoplane.terms.artifacts.cwd").link(
+			definition.cwd,
+			definition.artifact_dir,
+			definition.artifact_source
+		)
 	end
 end
 

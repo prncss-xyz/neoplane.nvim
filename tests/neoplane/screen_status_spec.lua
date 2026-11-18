@@ -4,7 +4,9 @@ local T = MiniTest.new_set({
 	hooks = {
 		pre_case = function()
 			child.restart({ "-u", "NONE" })
-			child.lua([[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path]])
+			child.lua(
+				[[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path]]
+			)
 		end,
 		post_once = child.stop,
 	},
@@ -139,16 +141,20 @@ T["screen status"]["supports after-current-prompt-block-marker regions"] = funct
 end
 
 T["screen status"]["supports above-prompt-box regions"] = function()
-	child.lua([[local detect = require("neoplane.terms.screen_status").detect
+	child.lua(
+		[[local detect = require("neoplane.terms.screen_status").detect
 		result = detect({ rules = { { status = "working", region = "above_prompt_box", contains = { "waiting" }, ["not"] = { { contains = { "draft" } } } } } },
-			table.concat({ "waiting", "────────────────", "❯ draft", "────────────────" }, "\n"))]])
+			table.concat({ "waiting", "────────────────", "❯ draft", "────────────────" }, "\n"))]]
+	)
 	assert.same("working", child.lua_get("result.status"))
 end
 
 T["screen status"]["supports last-non-empty-above-prompt-box regions"] = function()
-	child.lua([[local detect = require("neoplane.terms.screen_status").detect
+	child.lua(
+		[[local detect = require("neoplane.terms.screen_status").detect
 		result = detect({ rules = { { status = "working", region = "last_non_empty_above_prompt_box", contains = { "background agents" }, ["not"] = { { contains = { "older" } } } } } },
-			table.concat({ "older", "Waiting for 2 background agents", "", "────────────────", "❯ draft", "────────────────" }, "\n"))]])
+			table.concat({ "older", "Waiting for 2 background agents", "", "────────────────", "❯ draft", "────────────────" }, "\n"))]]
+	)
 	assert.same("working", child.lua_get("result.status"))
 end
 
@@ -189,8 +195,10 @@ T["screen status"]["matches OSC shell lifecycle regions"] = function()
 end
 
 T["screen status"]["returns skip-state-update metadata"] = function()
-	child.lua([[local detect = require("neoplane.terms.screen_status").detect
-		result = detect({ rules = { { status = "unknown", skip_state_update = true, contains = { "overlay" } } } }, "overlay")]])
+	child.lua(
+		[[local detect = require("neoplane.terms.screen_status").detect
+		result = detect({ rules = { { status = "unknown", skip_state_update = true, contains = { "overlay" } } } }, "overlay")]]
+	)
 	assert.same(true, child.lua_get("result.skip_state_update"))
 end
 
@@ -201,20 +209,26 @@ T["screen status"]["returns visible-idle metadata"] = function()
 end
 
 T["screen status"]["returns visible-blocker metadata"] = function()
-	child.lua([[local detect = require("neoplane.terms.screen_status").detect
-		result = detect({ rules = { { status = "blocked", visible_blocker = true, contains = { "approval" } } } }, "approval")]])
+	child.lua(
+		[[local detect = require("neoplane.terms.screen_status").detect
+		result = detect({ rules = { { status = "blocked", visible_blocker = true, contains = { "approval" } } } }, "approval")]]
+	)
 	assert.same(true, child.lua_get("result.visible_blocker"))
 end
 
 T["screen status"]["returns visible-working metadata"] = function()
-	child.lua([[local detect = require("neoplane.terms.screen_status").detect
-		result = detect({ rules = { { status = "working", visible_working = true, contains = { "running" } } } }, "running")]])
+	child.lua(
+		[[local detect = require("neoplane.terms.screen_status").detect
+		result = detect({ rules = { { status = "working", visible_working = true, contains = { "running" } } } }, "running")]]
+	)
 	assert.same(true, child.lua_get("result.visible_working"))
 end
 
 T["screen status"]["keeps the earlier rule when priorities tie"] = function()
-	child.lua([[local detect = require("neoplane.terms.screen_status").detect
-		result = detect({ rules = { { status = "working", priority = 10 }, { status = "blocked", priority = 10 } } }, "screen")]])
+	child.lua(
+		[[local detect = require("neoplane.terms.screen_status").detect
+		result = detect({ rules = { { status = "working", priority = 10 }, { status = "blocked", priority = 10 } } }, "screen")]]
+	)
 	assert.same("working", child.lua_get("result.status"))
 end
 

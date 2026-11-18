@@ -82,15 +82,19 @@ T["attach terminal"]["joins a URL wrapped by terminal width"] = function()
 		assert(vim.wait(1000, function() return #events == 1 end))
 		result = { before = before, after = events }
 	]])
-	assert.same({ before = {}, after = {
-		{ type = "url", value = "http://localhost:3000/abcdefghijklmnopqrstuvwxyz?key=value" },
-	} }, child.lua_get("result"))
+	assert.same({
+		before = {},
+		after = {
+			{ type = "url", value = "http://localhost:3000/abcdefghijklmnopqrstuvwxyz?key=value" },
+		},
+	}, child.lua_get("result"))
 end
 
 T["URL scanning"] = MiniTest.new_set({
 	hooks = {
 		pre_case = function()
-			child.lua([[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+			child.lua(
+				[[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 				package.loaded["neoplane.terms.window"] = { is_in_view = function() return false end }
 				events = {}
 				bufnr = vim.api.nvim_create_buf(false, true)
@@ -98,7 +102,8 @@ T["URL scanning"] = MiniTest.new_set({
 				reset = require("neoplane.terms.attach_term").attach_term({ bufnr = bufnr }, function(event)
 					table.insert(events, event)
 				end, nil, nil, true)
-			]])
+			]]
+			)
 		end,
 	},
 })

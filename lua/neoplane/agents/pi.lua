@@ -8,9 +8,13 @@ return {
 			table.insert(cmd, "--continue")
 		elseif opts.resume then
 			local directory = (vim.env.PI_CODING_AGENT_DIR or vim.fn.expand("~/.pi/agent"))
-				.. "/sessions/--" .. vim.fs.normalize(opts.cwd or vim.fn.getcwd()):sub(2):gsub("/", "-") .. "--"
+				.. "/sessions/--"
+				.. vim.fs.normalize(opts.cwd or vim.fn.getcwd()):sub(2):gsub("/", "-")
+				.. "--"
 			local matches = vim.fn.glob(directory .. "/*.jsonl", false, true)
-			table.sort(matches, function(a, b) return a > b end)
+			table.sort(matches, function(a, b)
+				return a > b
+			end)
 			local session
 			for _, path in ipairs(matches) do
 				local name

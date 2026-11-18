@@ -57,9 +57,12 @@ local function branch_name(input, callback, root, directory)
 			assert(result.code == 0, result.stderr)
 			local branch = sanitize_branch(result.stdout)
 			assert(branch ~= "", "create-branch-name returned an empty name")
-			existing_branches(root, vim.schedule_wrap(function(seen)
-				callback(find_free_branch(branch, seen, directory), root)
-			end))
+			existing_branches(
+				root,
+				vim.schedule_wrap(function(seen)
+					callback(find_free_branch(branch, seen, directory), root)
+				end)
+			)
 		end)
 	end)
 end
@@ -129,9 +132,7 @@ function M.create_artifact(input, filename, root, directory, status)
 
 	local function create_in(selected)
 		local project = paths.artifact_project(selected)
-		local project_root = artifact_cwd.resolve(selected)
-			or (project and paths.default_checkout(project))
-			or selected
+		local project_root = artifact_cwd.resolve(selected) or (project and paths.default_checkout(project)) or selected
 		create(selected, project_root)
 	end
 

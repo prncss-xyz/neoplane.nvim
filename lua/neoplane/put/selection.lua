@@ -57,13 +57,7 @@ function M.get(ctx)
 
 	local lines = vim.api.nvim_buf_get_text(ctx.bufnr, start_row, start_col, end_row, end_col, {})
 	local path = require("neoplane.put.path").display(vim.api.nvim_buf_get_name(ctx.bufnr))
-	return selection(
-		path,
-		type_,
-		{ 0, start_row + 1, start_col + 1 },
-		{ 0, end_row + 1, end_mark[2] + 1 },
-		lines
-	)
+	return selection(path, type_, { 0, start_row + 1, start_col + 1 }, { 0, end_row + 1, end_mark[2] + 1 }, lines)
 end
 
 function M.span(value, instance)
@@ -85,14 +79,7 @@ function M.span(value, instance)
 			value.end_col
 		)
 	end
-	return string.format(
-		"%s:%i:%i-%i:%i",
-		path,
-		value.start_row,
-		value.start_col,
-		value.end_row,
-		value.end_col
-	)
+	return string.format("%s:%i:%i-%i:%i", path, value.start_row, value.start_col, value.end_row, value.end_col)
 end
 
 return M

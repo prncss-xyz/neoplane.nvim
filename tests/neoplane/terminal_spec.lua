@@ -436,10 +436,50 @@ T["opens a split on each configured side sized from config"] = function()
 	]])
 
 	assert.same({
-		bottom = { relative = "", height = 7, width = 120, winfixheight = true, winfixwidth = false, below = true, above = false, right = false, left = false },
-		top = { relative = "", height = 7, width = 120, winfixheight = true, winfixwidth = false, below = false, above = true, right = false, left = false },
-		left = { relative = "", height = 38, width = 30, winfixheight = false, winfixwidth = true, below = false, above = false, right = false, left = true },
-		right = { relative = "", height = 38, width = 30, winfixheight = false, winfixwidth = true, below = false, above = false, right = true, left = false },
+		bottom = {
+			relative = "",
+			height = 7,
+			width = 120,
+			winfixheight = true,
+			winfixwidth = false,
+			below = true,
+			above = false,
+			right = false,
+			left = false,
+		},
+		top = {
+			relative = "",
+			height = 7,
+			width = 120,
+			winfixheight = true,
+			winfixwidth = false,
+			below = false,
+			above = true,
+			right = false,
+			left = false,
+		},
+		left = {
+			relative = "",
+			height = 38,
+			width = 30,
+			winfixheight = false,
+			winfixwidth = true,
+			below = false,
+			above = false,
+			right = false,
+			left = true,
+		},
+		right = {
+			relative = "",
+			height = 38,
+			width = 30,
+			winfixheight = false,
+			winfixwidth = true,
+			below = false,
+			above = false,
+			right = true,
+			left = false,
+		},
 	}, child.lua_get("result"))
 end
 

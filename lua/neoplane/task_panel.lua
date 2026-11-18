@@ -336,16 +336,19 @@ local function delete_selected()
 	if not task then
 		return
 	end
-	require("neoplane.helpers.confirm")(string.format("Delete task %s?", table.concat(task.parts, "/")), function(confirmed)
-		if not confirmed then
-			return
+	require("neoplane.helpers.confirm")(
+		string.format("Delete task %s?", table.concat(task.parts, "/")),
+		function(confirmed)
+			if not confirmed then
+				return
+			end
+			delete_task_buffers(task)
+			local target = task.flat and task.path or task.cwd
+			local flags = task.flat and nil or "rf"
+			assert(vim.fn.delete(target, flags) == 0, "Failed to delete artifact task: " .. target)
+			render()
 		end
-		delete_task_buffers(task)
-		local target = task.flat and task.path or task.cwd
-		local flags = task.flat and nil or "rf"
-		assert(vim.fn.delete(target, flags) == 0, "Failed to delete artifact task: " .. target)
-		render()
-	end)
+	)
 end
 
 local function filter_panel()

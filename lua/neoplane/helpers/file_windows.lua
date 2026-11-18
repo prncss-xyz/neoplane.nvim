@@ -15,7 +15,9 @@ function M.can_focus(win)
 	end
 	local buf = vim.api.nvim_win_get_buf(win)
 	local ft = vim.bo[buf].filetype
-	return vim.bo[buf].buftype == "" and ft ~= "neo-tree" and not vim.tbl_contains(M.open_files_do_not_replace_types, ft)
+	return vim.bo[buf].buftype == ""
+		and ft ~= "neo-tree"
+		and not vim.tbl_contains(M.open_files_do_not_replace_types, ft)
 end
 
 function M.can_replace(win)
