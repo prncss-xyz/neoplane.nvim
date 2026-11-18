@@ -5,6 +5,9 @@ local group = vim.api.nvim_create_augroup("neoplane-terminal-host", { clear = tr
 ---@type neoplane.Terminal?
 local shown
 
+---@type neoplane.TerminalLayout
+local hosted_layout
+
 local function resolve(value, ...)
 	if type(value) == "function" then
 		return value(...)
@@ -12,8 +15,12 @@ local function resolve(value, ...)
 	return value
 end
 
+local function terminal_config()
+	return assert(require("neoplane.config").terminal, "Missing terminal config")
+end
+
 local function float_config()
-	local float = assert(require("neoplane.config").terminal, "Missing terminal config").float
+	local float = terminal_config().float
 	local size = { width = resolve(float.width), height = resolve(float.height) }
 	return {
 		relative = "editor",
@@ -24,6 +31,39 @@ local function float_config()
 		row = resolve(float.row, size),
 		col = resolve(float.col, size),
 	}
+end
+
+local split_sides = {
+	bottom = { direction = "below", axis = "height" },
+	top = { direction = "above", axis = "height" },
+	left = { direction = "left", axis = "width" },
+	right = { direction = "right", axis = "width" },
+}
+
+---@return vim.api.keyset.win_config config
+---@return neoplane.TerminalSplitAxis axis
+local function split_config()
+	local split = terminal_config().split
+	local side = assert(split_sides[split.side], "Invalid terminal split side")
+	return {
+		split = side.direction,
+		win = -1,
+		[side.axis] = resolve(split.size, side.axis),
+	}, side.axis
+end
+
+---@param window integer
+---@param name string
+---@param value any
+local function set_local(window, name, value)
+	vim.api.nvim_set_option_value(name, value, { scope = "local", win = window })
+end
+
+---@param window integer
+---@param axis neoplane.TerminalSplitAxis?
+local function set_winfix(window, axis)
+	set_local(window, "winfixheight", axis == "height")
+	set_local(window, "winfixwidth", axis == "width")
 end
 
 local function release()
@@ -41,10 +81,20 @@ function M.show(terminal)
 		window = shown.window
 		shown.window = nil
 		vim.api.nvim_win_set_buf(window, terminal.bufnr)
-		vim.api.nvim_win_set_config(window, float_config())
+		if hosted_layout == "float" then
+			vim.api.nvim_win_set_config(window, float_config())
+		end
 		vim.api.nvim_set_current_win(window)
 	else
-		window = vim.api.nvim_open_win(terminal.bufnr, true, float_config())
+		hosted_layout = terminal_config().layout
+		assert(hosted_layout == "float" or hosted_layout == "split", "Invalid terminal layout")
+		if hosted_layout == "float" then
+			window = vim.api.nvim_open_win(terminal.bufnr, true, float_config())
+		else
+			local config, axis = split_config()
+			window = vim.api.nvim_open_win(terminal.bufnr, true, config)
+			set_winfix(window, axis)
+		end
 		vim.api.nvim_create_autocmd("WinClosed", {
 			group = group,
 			pattern = tostring(window),
@@ -58,9 +108,9 @@ function M.show(terminal)
 	end
 	shown = terminal
 	terminal.window = window
-	vim.wo[window].number = false
-	vim.wo[window].relativenumber = false
-	vim.wo[window].sidescrolloff = 0
+	set_local(window, "number", false)
+	set_local(window, "relativenumber", false)
+	set_local(window, "sidescrolloff", 0)
 	return window
 end
 
@@ -70,17 +120,35 @@ function M.current()
 	return shown
 end
 
----Close the host window.
+local function is_last_window_of_editor(window)
+	if vim.api.nvim_win_get_config(window).relative ~= "" then
+		return false
+	end
+	if #vim.api.nvim_list_tabpages() > 1 then
+		return false
+	end
+	return #vim.tbl_filter(function(win)
+		return vim.api.nvim_win_get_config(win).relative == ""
+	end, vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(window))) == 1
+end
+
+---Close the host window, or replace its buffer with a scratch buffer when it is the last
+---non-floating window of the only tabpage, where closing it would exit the editor.
 function M.hide()
 	local window = assert(shown, "No terminal is shown").window
-	release()
-	vim.api.nvim_win_close(window, true)
+	if is_last_window_of_editor(window) then
+		vim.api.nvim_win_set_buf(window, vim.api.nvim_create_buf(false, true))
+		set_winfix(window)
+		release()
+	else
+		vim.api.nvim_win_close(window, true)
+	end
 end
 
 vim.api.nvim_create_autocmd("VimResized", {
 	group = group,
 	callback = function()
-		if shown then
+		if shown and hosted_layout == "float" then
 			vim.api.nvim_win_set_config(shown.window, float_config())
 		end
 	end,

@@ -24,6 +24,12 @@ local T = MiniTest.new_set({
 						return vim.api.nvim_win_get_config(win).relative ~= ""
 					end, vim.api.nvim_list_wins())
 				end
+				function visible()
+					return #vim.api.nvim_tabpage_list_wins(0) - 1
+				end
+				function configure(layout, side)
+					require("neoplane").setup({ terminal = { layout = layout, split = { side = side } } })
+				end
 				function geometry(win)
 					local config = vim.api.nvim_win_get_config(win)
 					return {
@@ -204,73 +210,245 @@ T["scrolls to the bottom on output only with auto_scroll"] = function()
 	assert.same({ ["true"] = true, ["false"] = false }, child.lua_get("result"))
 end
 
-T["hiding closes the host and showing again reuses the buffer and job"] = function()
+local layouts = {
+	{ layout = "float", side = "bottom" },
+	{ layout = "split", side = "bottom" },
+	{ layout = "split", side = "right" },
+}
+
+for _, case in ipairs(layouts) do
+	local name = case.layout .. " " .. case.side
+
+	T["hiding closes the host and showing again reuses the buffer and job (" .. name .. ")"] = function()
+		child.lua(([[
+			configure("%s", "%s")
+			terminal = Terminal.new({ cmd = "cat" })
+			terminal:open()
+			first = { bufnr = terminal.bufnr, job_id = terminal.job_id }
+			vim.cmd.wincmd("p")
+			vim.cmd.startinsert()
+		]]):format(case.layout, case.side))
+		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "i" end)]])
+		child.lua([[
+			terminal:close()
+			result = { window = terminal.window, visible = visible() }
+		]])
+		child.lua([[
+			result.mode = vim.api.nvim_get_mode().mode
+			terminal:open()
+			result.same_buffer = terminal.bufnr == first.bufnr
+			result.same_job = terminal.job_id == first.job_id
+			result.running = vim.fn.jobwait({ terminal.job_id }, 0)[1] == -1
+		]])
+
+		assert.same({
+			mode = "n",
+			visible = 0,
+			same_buffer = true,
+			same_job = true,
+			running = true,
+		}, child.lua_get("result"))
+	end
+
+	T["keeps at most one terminal visible and deletes the buffer on exit (" .. name .. ")"] = function()
+		child.lua(([[
+			configure("%s", "%s")
+			local current = require("neoplane.terms.host").current
+			local a = Term:new({ cmd = "cat" }, function() end)
+			local b = Term:new({ cmd = "read line" }, function() end)
+			b.terminal.close_on_exit = true
+			a:focus()
+			local host = a.terminal.window
+			b:focus()
+			result = {
+				focus = {
+					same_host = b.terminal.window == host,
+					shows_b = vim.api.nvim_win_get_buf(host) == b.terminal.bufnr,
+					a_window = a.terminal.window,
+					visible = visible(),
+					current_is_b = current() == b.terminal,
+				},
+			}
+			a:focus()
+			b:toggle()
+			result.toggle = {
+				a_window = a.terminal.window,
+				b_window = b.terminal.window,
+				visible = visible(),
+				current = current(),
+			}
+			a:toggle()
+			result.show = {
+				current_is_a = current() == a.terminal,
+				visible = visible(),
+			}
+			b:focus()
+			local bufnr = b.terminal.bufnr
+			vim.api.nvim_chan_send(b.terminal.job_id, "\n")
+			wait_for(function() return not vim.api.nvim_buf_is_valid(bufnr) end)
+			result.exited = { visible = visible(), current = current() }
+		]]):format(case.layout, case.side))
+
+		assert.same({
+			focus = { same_host = true, shows_b = true, visible = 1, current_is_b = true },
+			toggle = { visible = 0 },
+			show = { current_is_a = true, visible = 1 },
+			exited = { visible = 0 },
+		}, child.lua_get("result"))
+	end
+end
+
+T["split host survives being the last window of the editor"] = function()
 	child.lua([[
-		terminal = Terminal.new({ cmd = "cat" })
+		configure("split", "bottom")
+		vim.go.number, vim.go.relativenumber, vim.go.sidescrolloff = true, true, 5
+		local listed = #vim.fn.getbufinfo({ buflisted = 1 })
+		local host = require("neoplane.terms.host")
+		local terminal = Terminal.new({ cmd = "cat" })
 		terminal:open()
-		first = { bufnr = terminal.bufnr, job_id = terminal.job_id }
-		vim.cmd.wincmd("p")
-		vim.cmd.startinsert()
-	]])
-	child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "i" end)]])
-	child.lua([[
+		vim.cmd.only()
 		terminal:close()
-		result = { window = terminal.window, floats = #floats() }
-	]])
-	child.lua([[
-		result.mode = vim.api.nvim_get_mode().mode
+		local window = vim.api.nvim_get_current_win()
+		vim.go.sidescrolloff = 9
+		result = {
+			number = vim.wo[window].number,
+			relativenumber = vim.wo[window].relativenumber,
+			follows_global = vim.wo[window].sidescrolloff,
+			winfixheight = vim.wo[window].winfixheight,
+			extra_listed = #vim.fn.getbufinfo({ buflisted = 1 }) - listed,
+			current = host.current(),
+			window = terminal.window,
+			valid = vim.api.nvim_win_is_valid(window),
+			buftype = vim.bo[vim.api.nvim_win_get_buf(window)].buftype,
+			term_buffer_kept = vim.api.nvim_buf_is_valid(terminal.bufnr),
+		}
 		terminal:open()
-		result.same_buffer = terminal.bufnr == first.bufnr
-		result.same_job = terminal.job_id == first.job_id
-		result.running = vim.fn.jobwait({ terminal.job_id }, 0)[1] == -1
+		result.reopened = host.current() == terminal
+		result.windows = #vim.api.nvim_tabpage_list_wins(0)
 	]])
 
 	assert.same({
-		mode = "n",
-		floats = 0,
-		same_buffer = true,
-		same_job = true,
-		running = true,
+		number = true,
+		relativenumber = true,
+		follows_global = 9,
+		winfixheight = false,
+		extra_listed = 0,
+		valid = true,
+		buftype = "nofile",
+		term_buffer_kept = true,
+		reopened = true,
+		windows = 2,
 	}, child.lua_get("result"))
 end
 
-T["keeps at most one terminal visible"] = function()
+T["split host alone in a second tab closes that tab on hide"] = function()
 	child.lua([[
-		local current = require("neoplane.terms.host").current
-		local a = Term:new({ cmd = "cat" }, function() end)
-		local b = Term:new({ cmd = "cat" }, function() end)
-		a:focus()
-		local host = a.terminal.window
-		b:focus()
+		configure("split", "bottom")
+		vim.cmd.tabnew()
+		local terminal = Terminal.new({ cmd = "cat" })
+		terminal:open()
+		vim.cmd.only()
+		terminal:close()
 		result = {
-			focus = {
-				same_host = b.terminal.window == host,
-				shows_b = vim.api.nvim_win_get_buf(host) == b.terminal.bufnr,
-				a_window = a.terminal.window,
-				floats = #floats(),
-				current_is_b = current() == b.terminal,
-			},
-		}
-		a:focus()
-		b:toggle()
-		result.toggle = {
-			a_window = a.terminal.window,
-			b_window = b.terminal.window,
-			floats = #floats(),
-			current = current(),
-		}
-		a:toggle()
-		result.show = {
-			current_is_a = current() == a.terminal,
-			floats = #floats(),
+			tabs = #vim.api.nvim_list_tabpages(),
+			current = require("neoplane.terms.host").current(),
 		}
 	]])
 
+	assert.same({ tabs = 1 }, child.lua_get("result"))
+end
+
+T["split host exit with close_on_exit deletes the buffer after the editing window is gone"] = function()
+	child.lua([[
+		configure("split", "bottom")
+		local editing = vim.api.nvim_get_current_win()
+		local terminal = Terminal.new({ cmd = "read line", close_on_exit = true })
+		terminal:open()
+		local bufnr = terminal.bufnr
+		vim.api.nvim_win_close(editing, true)
+		vim.api.nvim_chan_send(terminal.job_id, "\n")
+		wait_for(function() return not vim.api.nvim_buf_is_valid(bufnr) end)
+		result = {
+			current = require("neoplane.terms.host").current(),
+			windows = #vim.api.nvim_tabpage_list_wins(0),
+		}
+	]])
+
+	assert.same({ windows = 1 }, child.lua_get("result"))
+end
+
+T["defaults to the float layout with a bottom split"] = function()
+	child.lua([[
+		local terminal = require("neoplane.config").terminal
+		result = {
+			layout = terminal.layout,
+			side = terminal.split.side,
+			size = terminal.split.size("height"),
+		}
+	]])
+
+	assert.same({ layout = "float", side = "bottom", size = 13 }, child.lua_get("result"))
+end
+
+T["opens a split on each configured side sized from config"] = function()
+	child.lua([[
+		result = {}
+		for _, side in ipairs({ "bottom", "top", "left", "right" }) do
+			require("neoplane").setup({
+				terminal = {
+					layout = "split",
+					split = {
+						side = side,
+						size = function(axis) return axis == "height" and 7 or 30 end,
+					},
+				},
+			})
+			local editing = vim.api.nvim_get_current_win()
+			local terminal = Terminal.new({ cmd = "cat" })
+			terminal:open()
+			local window = terminal.window
+			local config = vim.api.nvim_win_get_config(window)
+			local host_row, host_col = unpack(vim.api.nvim_win_get_position(window))
+			local edit_row, edit_col = unpack(vim.api.nvim_win_get_position(editing))
+			result[side] = {
+				relative = config.relative,
+				height = vim.api.nvim_win_get_height(window),
+				width = vim.api.nvim_win_get_width(window),
+				winfixheight = vim.wo[window].winfixheight,
+				winfixwidth = vim.wo[window].winfixwidth,
+				below = host_row > edit_row,
+				above = host_row < edit_row,
+				right = host_col > edit_col,
+				left = host_col < edit_col,
+			}
+			terminal:shutdown()
+		end
+	]])
+
 	assert.same({
-		focus = { same_host = true, shows_b = true, floats = 1, current_is_b = true },
-		toggle = { floats = 0 },
-		show = { current_is_a = true, floats = 1 },
+		bottom = { relative = "", height = 7, width = 120, winfixheight = true, winfixwidth = false, below = true, above = false, right = false, left = false },
+		top = { relative = "", height = 7, width = 120, winfixheight = true, winfixwidth = false, below = false, above = true, right = false, left = false },
+		left = { relative = "", height = 38, width = 30, winfixheight = false, winfixwidth = true, below = false, above = false, right = false, left = true },
+		right = { relative = "", height = 38, width = 30, winfixheight = false, winfixwidth = true, below = false, above = false, right = true, left = false },
 	}, child.lua_get("result"))
+end
+
+for _, layout in ipairs({ "float", "split" }) do
+	T["moving focus away leaves the " .. layout .. " host open"] = function()
+		child.lua(([[
+			require("neoplane").setup({ terminal = { layout = "%s" } })
+			local terminal = Terminal.new({ cmd = "cat" })
+			local editing = vim.api.nvim_get_current_win()
+			terminal:open()
+			vim.api.nvim_set_current_win(editing)
+			result = {
+				valid = vim.api.nvim_win_is_valid(terminal.window),
+				shown = require("neoplane.terms.host").current() == terminal,
+			}
+		]]):format(layout))
+
+		assert.same({ valid = true, shown = true }, child.lua_get("result"))
+	end
 end
 
 return T

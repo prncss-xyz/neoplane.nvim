@@ -23,7 +23,27 @@ end
 ---@field row number|fun(size: { width: integer, height: integer }): number
 ---@field col number|fun(size: { width: integer, height: integer }): number
 
+---@alias neoplane.TerminalLayout "float"|"split"
+---@alias neoplane.TerminalSplitSide "bottom"|"top"|"left"|"right"
+---@alias neoplane.TerminalSplitAxis "height"|"width"
+
+---`size` is the height for `"bottom"` and `"top"`, the width for `"left"` and `"right"`.
+---The function receives the axis it sizes.
+---@class neoplane.TerminalSplitConfig
+---@field side neoplane.TerminalSplitSide
+---@field size integer|fun(axis: neoplane.TerminalSplitAxis): integer
+
 M.terminal = {
+	---@type neoplane.TerminalLayout
+	layout = "float",
+	---@type neoplane.TerminalSplitConfig
+	split = {
+		side = "bottom",
+		size = function(axis)
+			local total = axis == "height" and vim.o.lines or vim.o.columns
+			return math.max(1, math.floor(total / 3))
+		end,
+	},
 	---@type neoplane.TerminalFloatConfig
 	float = {
 		border = { "", "", "", "", "", "", "", "│" },
