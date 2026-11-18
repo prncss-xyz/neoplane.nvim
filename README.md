@@ -4,6 +4,17 @@ A Neovim plugin for managing terminals, agents, and task panels from inside the 
 
 It has no dependency on any terminal plugin: terminals are implemented by the plugin's own terminal module under `lua/neoplane/terms`.
 
+## Switching terminal layouts
+
+Change the layout for terminals at runtime with:
+
+```lua
+require("neoplane").set_layout("split")
+require("neoplane").toggle_layout()
+```
+
+`set_layout()` accepts `"float"` or `"split"`; `toggle_layout()` switches between them. After `setup()`, the `:NeoplaneToggleLayout` command does the same. A visible terminal moves to the new layout without restarting its job; later terminal shows use the selected layout. The configured layout remains unchanged.
+
 ## Testing
 
 See [tests/README.md](tests/README.md).
