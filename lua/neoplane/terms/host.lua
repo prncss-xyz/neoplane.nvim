@@ -5,8 +5,7 @@ local group = vim.api.nvim_create_augroup("neoplane-terminal-host", { clear = tr
 ---@type neoplane.Terminal?
 local shown
 
----@type neoplane.TerminalLayout
-local hosted_layout
+local hosted_strategy
 
 ---@type neoplane.TerminalLayout?
 local selected_layout
@@ -69,9 +68,30 @@ local function set_winfix(window, axis)
 	set_local(window, "winfixwidth", axis == "width")
 end
 
+local strategies = {
+	float = {
+		open = function(bufnr, enter)
+			return vim.api.nvim_open_win(bufnr, enter, float_config())
+		end,
+		refresh = function(window)
+			vim.api.nvim_win_set_config(window, float_config())
+		end,
+	},
+	split = {
+		open = function(bufnr, enter)
+			local config, axis = split_config()
+			local window = vim.api.nvim_open_win(bufnr, enter, config)
+			set_winfix(window, axis)
+			return window
+		end,
+		refresh = function() end,
+	},
+}
+
 local function release()
 	shown.window = nil
 	shown = nil
+	hosted_strategy = nil
 end
 
 ---The layout used when the host opens: the one set at runtime, else the configured one.
@@ -84,16 +104,8 @@ end
 ---@param enter boolean
 ---@return integer window
 local function open_host(bufnr, enter)
-	hosted_layout = M.layout()
-	assert(hosted_layout == "float" or hosted_layout == "split", "Invalid terminal layout")
-	local window
-	if hosted_layout == "float" then
-		window = vim.api.nvim_open_win(bufnr, enter, float_config())
-	else
-		local config, axis = split_config()
-		window = vim.api.nvim_open_win(bufnr, enter, config)
-		set_winfix(window, axis)
-	end
+	hosted_strategy = assert(strategies[M.layout()], "Invalid terminal layout")
+	local window = hosted_strategy.open(bufnr, enter)
 	vim.api.nvim_create_autocmd("WinClosed", {
 		group = group,
 		pattern = tostring(window),
@@ -124,9 +136,7 @@ function M.show(terminal)
 		window = shown.window
 		shown.window = nil
 		vim.api.nvim_win_set_buf(window, terminal.bufnr)
-		if hosted_layout == "float" then
-			vim.api.nvim_win_set_config(window, float_config())
-		end
+		hosted_strategy.refresh(window)
 		vim.api.nvim_set_current_win(window)
 	else
 		window = open_host(terminal.bufnr, true)
@@ -182,7 +192,7 @@ end
 function M.set_layout(layout)
 	assert(layout == "float" or layout == "split", "Invalid terminal layout")
 	selected_layout = layout
-	if not shown or hosted_layout == layout then
+	if not shown or hosted_strategy == strategies[layout] then
 		return
 	end
 	local previous = shown.window
@@ -194,15 +204,15 @@ end
 ---Switch between the float and split layouts, as `set_layout` does, away from the layout of
 ---the shown host if any.
 function M.toggle_layout()
-	local from = shown and hosted_layout or M.layout()
-	M.set_layout(from == "float" and "split" or "float")
+	local from = shown and hosted_strategy or strategies[M.layout()]
+	M.set_layout(from == strategies.float and "split" or "float")
 end
 
 vim.api.nvim_create_autocmd("VimResized", {
 	group = group,
 	callback = function()
-		if shown and hosted_layout == "float" then
-			vim.api.nvim_win_set_config(shown.window, float_config())
+		if shown then
+			hosted_strategy.refresh(shown.window)
 		end
 	end,
 })
