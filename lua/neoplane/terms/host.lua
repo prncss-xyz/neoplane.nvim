@@ -64,6 +64,12 @@ function M.show(terminal)
 	return window
 end
 
+---The terminal currently displayed in the host window.
+---@return neoplane.Terminal?
+function M.current()
+	return shown
+end
+
 ---Close the host window.
 function M.hide()
 	local window = assert(shown, "No terminal is shown").window

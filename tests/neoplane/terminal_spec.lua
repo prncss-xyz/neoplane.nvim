@@ -236,6 +236,7 @@ end
 
 T["keeps at most one terminal visible"] = function()
 	child.lua([[
+		local current = require("neoplane.terms.host").current
 		local a = Term:new({ cmd = "cat" }, function() end)
 		local b = Term:new({ cmd = "cat" }, function() end)
 		a:focus()
@@ -247,6 +248,7 @@ T["keeps at most one terminal visible"] = function()
 				shows_b = vim.api.nvim_win_get_buf(host) == b.terminal.bufnr,
 				a_window = a.terminal.window,
 				floats = #floats(),
+				current_is_b = current() == b.terminal,
 			},
 		}
 		a:focus()
@@ -255,12 +257,19 @@ T["keeps at most one terminal visible"] = function()
 			a_window = a.terminal.window,
 			b_window = b.terminal.window,
 			floats = #floats(),
+			current = current(),
+		}
+		a:toggle()
+		result.show = {
+			current_is_a = current() == a.terminal,
+			floats = #floats(),
 		}
 	]])
 
 	assert.same({
-		focus = { same_host = true, shows_b = true, floats = 1 },
+		focus = { same_host = true, shows_b = true, floats = 1, current_is_b = true },
 		toggle = { floats = 0 },
+		show = { current_is_a = true, floats = 1 },
 	}, child.lua_get("result"))
 end
 

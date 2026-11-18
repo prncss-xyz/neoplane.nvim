@@ -3,7 +3,7 @@ Term.__index = Term
 
 local Terminal = require("neoplane.terms.terminal")
 local attach_term = require("neoplane.terms.attach_term").attach_term
-local last_terminal
+local host = require("neoplane.terms.host")
 local window = require("neoplane.terms.window")
 local is_visible = window.is_visible
 
@@ -328,7 +328,6 @@ function Term:on_exit(terminal, _, exit_code)
 				ensure_dir(self.cwd)
 				if self.reopen_after_restart then
 					terminal:open()
-					last_terminal = terminal
 				else
 					terminal:spawn()
 				end
@@ -356,27 +355,14 @@ function Term:on_exit(terminal, _, exit_code)
 	end)
 end
 
-function Term:hide_last()
-	if last_terminal ~= nil and last_terminal ~= self.terminal then
-		local winnr = last_terminal.window
-		if winnr and vim.api.nvim_win_is_valid(winnr) then
-			last_terminal:toggle()
-			return true
-		end
-	end
-	last_terminal = nil
-	return false
-end
-
 function Term:toggle()
-	if self:hide_last() then
+	local shown = host.current()
+	if shown ~= nil and shown ~= self.terminal then
+		shown:close()
 		return
 	end
-	if not is_visible(self.terminal.window) then
-		last_terminal = self.terminal
-		if vim.uv.fs_stat(self.cwd) then
-			ensure_dir(self.cwd)
-		end
+	if not is_visible(self.terminal.window) and vim.uv.fs_stat(self.cwd) then
+		ensure_dir(self.cwd)
 	end
 	self.terminal:toggle()
 end
@@ -387,7 +373,6 @@ function Term:focus()
 			ensure_dir(self.cwd)
 		end
 		self.terminal:open()
-		last_terminal = self.terminal
 	end
 end
 
