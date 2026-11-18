@@ -408,4 +408,16 @@ T["checkout scans reuse git queries and refresh between scans"] = function()
 	]])
 end
 
+T["a terminal buffer resolves to its terminal directory"] = function()
+	child.lua([[
+		local dir = vim.fs.joinpath(root, "zone")
+		vim.fn.mkdir(dir, "p")
+		local terminal = require("neoplane.terms.terminal").new({ cmd = "cat", dir = dir })
+		terminal:spawn()
+		vim.api.nvim_set_current_buf(terminal.bufnr)
+		result = cwd.context_dir() == dir
+	]])
+	assert.same(true, child.lua_get("result"))
+end
+
 return T

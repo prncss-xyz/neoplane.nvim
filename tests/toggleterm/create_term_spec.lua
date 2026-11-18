@@ -4,6 +4,29 @@ local T = MiniTest.new_set({
 	hooks = {
 		pre_case = function()
 			child.restart({ "-u", "NONE" })
+			child.lua([[
+				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+				package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
+				root = vim.fn.tempname()
+				require("neoplane").setup({
+					dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = vim.fs.joinpath(root, "artifacts") },
+					rooter_patterns = { ".git" },
+				})
+				function wait_for(predicate)
+					assert(vim.wait(5000, predicate, 10), "Timed out")
+				end
+				function of_types(events, types)
+					return vim.tbl_filter(function(event)
+						return vim.tbl_contains(types, event.type)
+					end, events)
+				end
+				function is_running(job_id)
+					return vim.fn.jobwait({ job_id }, 0)[1] == -1
+				end
+			]])
+		end,
+		post_case = function()
+			child.lua([[vim.fn.delete(root, "rf")]])
 		end,
 		post_once = child.stop,
 	},
@@ -17,14 +40,6 @@ for _, mode in ipairs({ "default", false, true }) do
 		child.lua([[
 			local events = {}
 			local work_started = false
-			local terminal = { bufnr = vim.api.nvim_create_buf(false, true) }
-			package.loaded["toggleterm.terminal"] = { Terminal = { new = function() return terminal end } }
-			package.loaded["neoplane.terms.window"] = {
-				is_visible = function() return false end,
-				is_in_view = function() return false end,
-			}
-			package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-			package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 			local timer_start = vim.fn.timer_start
 			vim.fn.timer_start = function(...)
 				work_started = true
@@ -35,18 +50,18 @@ for _, mode in ipairs({ "default", false, true }) do
 				work_started = true
 				return get_lines(...)
 			end
-			local instance = require("neoplane.terms.create_term"):new({ detect_urls = detect_urls }, function(event)
+			local instance = require("neoplane.terms.create_term"):new({
+				cmd = [==[printf '\033]8;;https://example.com/link\007link\033]8;;\007\nhttp://localhost:3000/output\n'; cat]==],
+				detect_urls = detect_urls,
+			}, function(event)
 				table.insert(events, event)
+			end, true)
+			wait_for(function()
+				return vim.tbl_contains(get_lines(instance.terminal.bufnr, 0, -1, false), "http://localhost:3000/output")
 			end)
-			vim.wait(10)
-			vim.api.nvim_exec_autocmds("TermRequest", {
-				buffer = terminal.bufnr,
-				data = { sequence = "\27]8;;https://example.com/link\7" },
-			})
-			vim.api.nvim_buf_set_lines(terminal.bufnr, 0, -1, false, { "http://localhost:3000/output" })
 			vim.wait(400)
 			result = {
-				urls = vim.tbl_filter(function(event) return event.type == "url" end, events),
+				urls = of_types(events, { "url" }),
 				work_started = work_started,
 			}
 		]])
@@ -62,33 +77,15 @@ for _, mode in ipairs({ "default", false, true }) do
 end
 
 T["create_term"]["reports process exit status"] = function()
-	child.lua([[local terminal_options
-		local events = {}
-		local visible = true
-		local terminal = { window = 1 }
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = {
-				new = function(_, options)
-					terminal_options = options
-					return terminal
-				end,
-			},
-		}
-		package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
-			is_in_view = function() return visible end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-
+	child.lua([[local events = {}
 		local Term = require("neoplane.terms.create_term")
-		Term:new({}, function(event)
-			table.insert(events, event)
-		end)
-		terminal_options.on_exit(terminal, nil, 0)
-		visible = false
-		terminal_options.on_exit(terminal, nil, 1)
+		for _, cmd in ipairs({ "exit 0", "exit 1" }) do
+			Term:new({ cmd = cmd, exit_policy = "keep" }, function(event)
+				table.insert(events, event)
+			end, true)
+			local count = #events
+			wait_for(function() return #events > count end)
+		end
 		result = events
 	]])
 
@@ -99,62 +96,36 @@ T["create_term"]["reports process exit status"] = function()
 end
 
 T["create_term"]["reports whether its terminal is in view"] = function()
-	child.lua([[local visible = true
-		local terminal = { window = 42 }
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = {
-				new = function()
-					return terminal
-				end,
-			},
-		}
-		package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
-			is_in_view = function(winnr) return visible and winnr == terminal.window end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-
-		local Term = require("neoplane.terms.create_term")
-		local instance = Term:new({}, function() end)
-		local in_view = instance:is_in_view()
-		visible = false
-		result = { in_view, instance:is_in_view() }
+	child.lua([[local instance = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		local function in_view()
+			return instance:is_in_view() == true
+		end
+		result = { in_view() }
+		instance:focus()
+		table.insert(result, in_view())
+		vim.api.nvim_exec_autocmds("FocusLost", {})
+		table.insert(result, in_view())
+		vim.api.nvim_exec_autocmds("FocusGained", {})
+		table.insert(result, in_view())
+		instance:toggle()
+		table.insert(result, in_view())
 	]])
 
-	assert.same({ true, false }, child.lua_get("result"))
+	assert.same({ false, true, false, true, false }, child.lua_get("result"))
 end
 
 T["create_term"]["passes OSC notifications to the configured notifier"] = function()
 	child.lua([[local notification
-		local terminal_options
-		local terminal = { bufnr = vim.api.nvim_create_buf(false, true) }
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = {
-				new = function(_, options)
-					terminal_options = options
-					return terminal
-				end,
-			},
-		}
-		package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
-			is_in_view = function() return false end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-
-		local Term = require("neoplane.terms.create_term")
-		Term:new({}, function() end, false, nil, function(title, message)
-			notification = { title, message }
-		end)
-		vim.wait(10)
-		vim.api.nvim_exec_autocmds("TermRequest", {
-			buffer = terminal.bufnr,
-			data = { sequence = "\27]777;notify;Build;Finished\7" },
-		})
+		require("neoplane.terms.create_term"):new(
+			{ cmd = [==[printf '\033]777;notify;Build;Finished\007'; cat]==] },
+			function() end,
+			true,
+			nil,
+			function(title, message)
+				notification = { title, message }
+			end
+		)
+		wait_for(function() return notification ~= nil end)
 		result = notification
 	]])
 
@@ -163,86 +134,67 @@ end
 
 T["create_term"]["does not steal focus when attaching a created terminal"] = function()
 	child.lua([[local ensured = false
-		local terminal_buf = vim.api.nvim_create_buf(false, true)
-		local file_buf = vim.api.nvim_create_buf(false, true)
-		vim.api.nvim_win_set_buf(0, file_buf)
 		vim.cmd.vsplit()
 		local terminal_win = vim.api.nvim_get_current_win()
-		vim.api.nvim_win_set_buf(terminal_win, terminal_buf)
 		local file_win = vim.fn.win_getid(vim.fn.winnr("h"))
-		local terminal = { bufnr = terminal_buf, window = terminal_win }
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = { new = function() return terminal end },
-		}
-		package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return true end,
-			is_in_view = function() return true end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = {
-			ensure_dir = function()
-				vim.api.nvim_set_current_win(file_win)
-				ensured = true
-			end,
-		}
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		package.loaded["neoplane.helpers.ensure_dir"].ensure_dir = function()
+			vim.api.nvim_set_current_win(file_win)
+			ensured = true
+		end
 
-		vim.api.nvim_set_current_win(terminal_win)
-		require("neoplane.terms.create_term"):new({}, function() end)
-		vim.wait(100, function() return ensured end)
-		result = ensured and vim.api.nvim_get_current_win() == terminal_win
+		require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end, true)
+		wait_for(function() return ensured end)
+		result = vim.api.nvim_get_current_win() == terminal_win
 	]])
 
 	assert.same(true, child.lua_get("result"))
 end
 
 T["create_term"]["does not let OSC directory updates steal focus"] = function()
-	child.lua([[local ensured = false
-		local terminal_buf = vim.api.nvim_create_buf(false, true)
-		local file_buf = vim.api.nvim_create_buf(false, true)
-		vim.api.nvim_win_set_buf(0, file_buf)
+	child.lua([[local ensured
+		local dir = vim.fs.joinpath(root, "zone")
+		vim.fn.mkdir(dir, "p")
+		vim.cmd.badd(vim.fs.joinpath(dir, "file.txt"))
 		vim.cmd.vsplit()
 		local terminal_win = vim.api.nvim_get_current_win()
-		vim.api.nvim_win_set_buf(terminal_win, terminal_buf)
 		local file_win = vim.fn.win_getid(vim.fn.winnr("h"))
-		local terminal = { bufnr = terminal_buf, window = terminal_win }
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = { new = function() return terminal end },
-		}
-		package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return true end,
-			is_in_view = function() return true end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = {
-			ensure_dir = function()
-				vim.api.nvim_set_current_win(file_win)
-				ensured = true
-			end,
-		}
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		package.loaded["neoplane.helpers.ensure_dir"].ensure_dir = function(target)
+			vim.api.nvim_set_current_win(file_win)
+			ensured = target
+		end
 
-		require("neoplane.terms.create_term"):new({}, function() end)
-		vim.wait(10)
+		local cwd_events = {}
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function(event)
+			if event.type == "cwd" then
+				table.insert(cwd_events, event.value)
+			end
+		end, true)
+		wait_for(function() return ensured ~= nil end)
+		ensured = nil
 		vim.api.nvim_set_current_win(terminal_win)
 		vim.api.nvim_exec_autocmds("TermRequest", {
-			buffer = terminal.bufnr,
-			data = { sequence = "\27]7;file://localhost/tmp\7" },
+			buffer = instance.terminal.bufnr,
+			data = { sequence = "\27]7;file://localhost" .. dir .. "\7" },
 		})
-		vim.wait(100, function() return ensured end)
-		result = ensured and vim.api.nvim_get_current_win() == terminal_win
+		wait_for(function() return ensured ~= nil end)
+		result = {
+			ensured = ensured == dir,
+			cwd_events = cwd_events,
+			focus_kept = vim.api.nvim_get_current_win() == terminal_win,
+		}
+		expected_dir = dir
 	]])
 
-	assert.same(true, child.lua_get("result"))
+	assert.same({
+		ensured = true,
+		cwd_events = { child.lua_get("expected_dir") },
+		focus_kept = true,
+	}, child.lua_get("result"))
 end
 
 T["create_term"]["retains OSC title and progress for status detection"] = function()
 	child.lua([[local osc
 		local scheduled = 0
-		local terminal = { bufnr = vim.api.nvim_create_buf(false, true) }
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = { new = function() return terminal end },
-		}
 		package.loaded["neoplane.terms.attach_term"] = {
 			attach_term = function(_, _, _, evidence)
 				osc = evidence
@@ -251,27 +203,11 @@ T["create_term"]["retains OSC title and progress for status detection"] = functi
 				end
 			end,
 		}
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
-			is_in_view = function() return false end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 
-		require("neoplane.terms.create_term"):new({}, function() end)
-		vim.wait(10)
-		vim.api.nvim_exec_autocmds("TermRequest", {
-			buffer = terminal.bufnr,
-			data = { sequence = "\27]2;◐ Working\7" },
-		})
-		vim.api.nvim_exec_autocmds("TermRequest", {
-			buffer = terminal.bufnr,
-			data = { sequence = "\27]9;4;0;0\27\\" },
-		})
-		vim.api.nvim_exec_autocmds("TermRequest", {
-			buffer = terminal.bufnr,
-			data = { sequence = "\27]133;D;exit=17\7" },
-		})
+		require("neoplane.terms.create_term"):new({
+			cmd = [==[printf '\033]2;◐ Working\007\033]9;4;0;0\033\\\033]133;D;exit=17\007'; cat]==],
+		}, function() end, true)
+		wait_for(function() return scheduled == 3 end)
 		result = { osc = osc, scheduled = scheduled }
 	]])
 
@@ -288,123 +224,65 @@ end
 
 T["create_term"]["sends strings as bracketed paste"] = function()
 	child.lua([[local sent
-		local terminal = { window = 42, job_id = 7 }
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = {
-				new = function()
-					return terminal
-				end,
-			},
-		}
-		package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return true end,
-			is_in_view = function() return true end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local chan_send = vim.api.nvim_chan_send
 		vim.api.nvim_chan_send = function(job_id, str)
 			sent = { job_id, str }
+			return chan_send(job_id, str)
 		end
 
-		local Term = require("neoplane.terms.create_term")
-		Term:new({}, function() end):put("@lua/example.lua ")
-		vim.wait(100, function() return sent ~= nil end)
-		result = sent
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		instance:put("@lua/example.lua ")
+		wait_for(function() return sent ~= nil end)
+		result = { sent_to_job = sent[1] == instance.terminal.job_id, str = sent[2] }
 	]])
 
-	assert.same({ 7, "\27[200~@lua/example.lua \27[201~" }, child.lua_get("result"))
+	assert.same({ sent_to_job = true, str = "\27[200~@lua/example.lua \27[201~" }, child.lua_get("result"))
 end
 
 T["create_term"]["ignores process exits while Neovim is shutting down"] = function()
-	child.lua([[local terminal_options
-		local events = {}
-		local spawn_count = 0
-		local terminal = { bufnr = 42 }
-		function terminal:spawn()
-			spawn_count = spawn_count + 1
-		end
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = {
-				new = function(_, options)
-					terminal_options = options
-					return terminal
-				end,
-			},
-		}
-		package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
-			is_in_view = function() return false end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-
-		local Term = require("neoplane.terms.create_term")
-		Term:new({ on_exit = "restart" }, function(event)
+	child.lua([[local events = {}
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", exit_policy = "restart" }, function(event)
 			table.insert(events, event)
 		end, true, 0)
+		local job_id = instance.terminal.job_id
 		vim.api.nvim_exec_autocmds("ExitPre", {})
-		terminal_options.on_exit(terminal, nil, 1)
-		vim.wait(10)
-		result = { events = events, spawn_count = spawn_count }
+		vim.fn.jobstop(job_id)
+		vim.fn.jobwait({ job_id }, 1000)
+		vim.wait(50)
+		result = { statuses = of_types(events, { "status" }), respawned = instance.terminal.job_id ~= job_id }
 	]])
 
-	assert.same({ events = {}, spawn_count = 1 }, child.lua_get("result"))
+	assert.same({ statuses = {}, respawned = false }, child.lua_get("result"))
 end
 
-T["create_term"]["reattaches status detection when toggleterm replaces the buffer"] = function()
-	child.lua([[local terminal_options
-		local attachments = {}
-		local events = {}
-		local terminal = {}
-		function terminal:spawn()
-			self.bufnr = vim.api.nvim_create_buf(false, true)
-			terminal_options.on_create(self)
-		end
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = {
-				new = function(_, options)
-					terminal_options = options
-					return terminal
-				end,
-			},
-		}
-		package.loaded["neoplane.terms.attach_term"] = {
-			attach_term = function(term, send)
-				table.insert(attachments, { bufnr = term.bufnr, send = send })
-			end,
-		}
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
-			is_in_view = function() return false end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-
-		local Term = require("neoplane.terms.create_term")
-		Term:new({}, function(event)
+T["create_term"]["reattaches status and URL detection when the exited buffer is replaced"] = function()
+	child.lua([[local events = {}
+		local instance = require("neoplane.terms.create_term"):new({
+			cmd = [==[printf 'http://localhost:3000/output\n'; read line]==],
+			detect_urls = true,
+		}, function(event)
 			table.insert(events, event)
 		end, true)
-		vim.wait(20, function() return #attachments == 1 end)
-		local first_bufnr = terminal.bufnr
-		terminal:spawn()
-		vim.wait(20, function() return #attachments == 2 end)
-		attachments[1].send({ type = "status", value = "working" })
-		attachments[2].send({ type = "status", value = "idle" })
+		local first_bufnr = instance.terminal.bufnr
+		wait_for(function() return #of_types(events, { "url" }) == 1 end)
+		vim.api.nvim_chan_send(instance.terminal.job_id, "\n")
+		wait_for(function() return not vim.api.nvim_buf_is_valid(first_bufnr) end)
+		instance:focus()
+		wait_for(function() return #of_types(events, { "url" }) == 2 end)
 		result = {
-			attachment_count = #attachments,
-			buffer_replaced = first_bufnr ~= terminal.bufnr,
-			events = events,
+			buffer_replaced = instance.terminal.bufnr ~= first_bufnr,
+			events = of_types(events, { "url", "status", "detach", "create" }),
 		}
 	]])
 
 	assert.same({
-		attachment_count = 2,
 		buffer_replaced = true,
 		events = {
+			{ type = "url", value = "http://localhost:3000/output" },
+			{ type = "status", value = "success" },
+			{ type = "detach" },
 			{ type = "create" },
-			{ type = "status", value = "idle" },
+			{ type = "url", value = "http://localhost:3000/output" },
 		},
 	}, child.lua_get("result"))
 end
@@ -412,18 +290,6 @@ end
 T["create_term"]["resets status and screen detection when manually restarted"] = function()
 	child.lua([[local events = {}
 		local reset_count = 0
-		local terminal_options
-		local terminal = { bufnr = vim.api.nvim_create_buf(false, true), job_id = 7 }
-		function terminal:shutdown() end
-		function terminal:spawn() end
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = {
-				new = function(_, options)
-					terminal_options = options
-					return terminal
-				end,
-			},
-		}
 		package.loaded["neoplane.terms.attach_term"] = {
 			attach_term = function()
 				return function()
@@ -431,87 +297,141 @@ T["create_term"]["resets status and screen detection when manually restarted"] =
 				end
 			end,
 		}
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
-			is_in_view = function() return false end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-		vim.fn.jobwait = function() return { -1 } end
-		vim.fn.jobstop = function() end
 
-		local Term = require("neoplane.terms.create_term")
-		local instance = Term:new({ screen_manifest = {} }, function(event)
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", screen_manifest = {} }, function(event)
 			table.insert(events, event)
-		end)
-		vim.wait(10)
+		end, true)
+		local first = { bufnr = instance.terminal.bufnr, job_id = instance.terminal.job_id }
 		instance:restart()
-		terminal_options.on_exit(terminal, terminal.job_id, 143)
-		vim.wait(10)
-		result = { events = events, reset_count = reset_count }
+		wait_for(function() return instance.terminal.job_id ~= first.job_id end)
+		result = {
+			events = events,
+			reset_count = reset_count,
+			old_job_running = is_running(first.job_id),
+			new_job_running = is_running(instance.terminal.job_id),
+			buffer_replaced = instance.terminal.bufnr ~= first.bufnr,
+			visible = instance.terminal.window ~= nil,
+		}
 	]])
 
 	assert.same({
-		events = { { type = "status", value = "idle" } },
+		events = { { type = "status", value = "idle" }, { type = "create" } },
 		reset_count = 1,
+		old_job_running = false,
+		new_job_running = true,
+		buffer_replaced = true,
+		visible = false,
 	}, child.lua_get("result"))
 end
 
-T["create_term"]["does not restart successful or short-lived processes"] = function()
-	child.lua([[local terminal_options
-		local spawn_count = 0
-		local terminal = { bufnr = vim.api.nvim_create_buf(false, true) }
-		function terminal:spawn()
-			spawn_count = spawn_count + 1
-			terminal_options.on_create(self)
-		end
-		package.loaded["toggleterm.terminal"] = {
-			Terminal = {
-				new = function(_, options)
-					terminal_options = options
-					return terminal
-				end,
-			},
+T["create_term"]["reopens a visible terminal in the host after a manual restart"] = function()
+	child.lua([[local instance = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		instance:focus()
+		local first = { bufnr = instance.terminal.bufnr, job_id = instance.terminal.job_id }
+		instance:restart()
+		wait_for(function() return instance.terminal.job_id ~= first.job_id end)
+		local window = instance.terminal.window
+		result = {
+			old_buffer_deleted = not vim.api.nvim_buf_is_valid(first.bufnr),
+			new_job_running = is_running(instance.terminal.job_id),
+			shown = window ~= nil and vim.api.nvim_win_get_buf(window) == instance.terminal.bufnr,
+			floating = window ~= nil and vim.api.nvim_win_get_config(window).relative == "editor",
 		}
-		package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
-			is_in_view = function() return false end,
-		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-
-		local Term = require("neoplane.terms.create_term")
-		Term:new({ on_exit = "restart" }, function() end, true, 100000)
-		terminal_options.on_exit(terminal, nil, 0)
-		terminal_options.on_exit(terminal, nil, 1)
-		vim.wait(10)
-		result = spawn_count
 	]])
 
-	assert.same(1, child.lua_get("result"))
+	assert.same({
+		old_buffer_deleted = true,
+		new_job_running = true,
+		shown = true,
+		floating = true,
+	}, child.lua_get("result"))
+end
+
+T["create_term"]["kill stops the job and deletes the buffer without restarting"] = function()
+	child.lua([[local events = {}
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", exit_policy = "restart" }, function(event)
+			table.insert(events, event)
+		end)
+		instance:focus()
+		local first = { bufnr = instance.terminal.bufnr, job_id = instance.terminal.job_id }
+		instance:kill()
+		wait_for(function() return not vim.api.nvim_buf_is_valid(first.bufnr) end)
+		vim.wait(50)
+		result = {
+			job_running = is_running(first.job_id),
+			respawned = instance.terminal.job_id ~= first.job_id,
+			visible = instance.terminal.window ~= nil,
+			windows = #vim.api.nvim_list_wins(),
+			statuses = of_types(events, { "status" }),
+		}
+	]])
+
+	assert.same({
+		job_running = false,
+		respawned = false,
+		visible = false,
+		windows = 1,
+		statuses = {},
+	}, child.lua_get("result"))
+end
+
+T["create_term"]["restarts failed processes in the same buffer"] = function()
+	child.lua([[local marker = vim.fn.tempname()
+		local instance = require("neoplane.terms.create_term"):new({
+			cmd = "test -e " .. marker .. " && cat || { touch " .. marker .. "; exit 1; }",
+			exit_policy = "restart",
+		}, function() end, true, 0)
+		local first = { bufnr = instance.terminal.bufnr, job_id = instance.terminal.job_id }
+		wait_for(function() return instance.terminal.job_id ~= first.job_id end)
+		result = {
+			same_buffer = instance.terminal.bufnr == first.bufnr,
+			new_job_running = is_running(instance.terminal.job_id),
+		}
+	]])
+
+	assert.same({ same_buffer = true, new_job_running = true }, child.lua_get("result"))
+end
+
+T["create_term"]["does not restart successful or short-lived processes"] = function()
+	child.lua([[local Term = require("neoplane.terms.create_term")
+		result = {}
+		for _, case in ipairs({ { cmd = "exit 0", min_runtime = 0 }, { cmd = "exit 1", min_runtime = 100000 } }) do
+			local exited = false
+			local instance = Term:new({ cmd = case.cmd, exit_policy = "restart" }, function(event)
+				exited = exited or event.type == "status"
+			end, true, case.min_runtime)
+			local job_id = instance.terminal.job_id
+			wait_for(function() return exited end)
+			vim.wait(50)
+			table.insert(result, instance.terminal.job_id ~= job_id)
+		end
+	]])
+
+	assert.same({ false, false }, child.lua_get("result"))
 end
 
 T["create_term"]["handles OSC 7501 queries and root status reports"] = function()
 	child.lua([[
 		local events, replies = {}, {}
 		local visible = false
-		local terminal = { bufnr = vim.api.nvim_create_buf(false, true), job_id = 7 }
-		package.loaded["toggleterm.terminal"] = { Terminal = { new = function() return terminal end } }
 		package.loaded["neoplane.terms.window"] = {
 			is_visible = function() return false end,
 			is_in_view = function() return visible end,
 		}
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 		vim.api.nvim_chan_send = function(channel, bytes)
 			table.insert(replies, { channel, bytes })
 		end
 		local Term = require("neoplane.terms.create_term")
-		local instance = Term:new({ osc_status = true }, function(event)
+		local instance = Term:new({
+			cmd = [==[printf '❯\nDo you want to proceed?\n'; cat]==],
+			osc_status = true,
+		}, function(event)
 			table.insert(events, event)
+		end, true)
+		local terminal = instance.terminal
+		wait_for(function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(terminal.bufnr, 0, -1, false), "Do you want to proceed?")
 		end)
-		vim.wait(10)
 		local generation = instance.attachment_generation
 		local function report(payload, terminator)
 			vim.api.nvim_exec_autocmds("TermRequest", {
@@ -522,7 +442,6 @@ T["create_term"]["handles OSC 7501 queries and root status reports"] = function(
 		report("?")
 		report("app=claude-code:state=working:msg=V29ya2luZw==", "\7")
 		-- Screen and title hints must not override a reported status.
-		vim.api.nvim_buf_set_lines(terminal.bufnr, 0, -1, false, { "❯", "Do you want to proceed?" })
 		instance:handle_osc(generation, "\27]2;✳ Claude\7")
 		instance:handle_osc(generation, "\27]9;4;0\7")
 		vim.wait(200)
@@ -532,7 +451,7 @@ T["create_term"]["handles OSC 7501 queries and root status reports"] = function(
 		report("state=error")
 		report("state=idle")
 		report("state=working:state=clear")
-		local status_count = #vim.tbl_filter(function(event) return event.type == "status" end, events)
+		local status_count = #of_types(events, { "status" })
 		for _, payload in ipairs({
 			"state=unknown", "app=claude-code", "state=working:id=child",
 			"state=working:msg=A", "state=working:msg=Cg==",
@@ -546,13 +465,15 @@ T["create_term"]["handles OSC 7501 queries and root status reports"] = function(
 		report("?")
 		report("state=working")
 		result = {
-			replies = replies,
-			statuses = vim.tbl_filter(function(event) return event.type == "status" end, events),
+			replies_to_job = #replies == 1 and replies[1][1] == terminal.job_id,
+			reply = replies[1][2],
+			statuses = of_types(events, { "status" }),
 			status_count = status_count,
 		}
 	]])
 	assert.same({
-		replies = { { 7, "\27]7501;?\27\\" } },
+		replies_to_job = true,
+		reply = "\27]7501;?\27\\",
 		statuses = {
 			{ type = "status", value = "working", visible = false },
 			{ type = "status", value = "blocked", visible = true },

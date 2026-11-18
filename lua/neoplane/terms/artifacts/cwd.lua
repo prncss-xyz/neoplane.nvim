@@ -85,7 +85,7 @@ function M.context_dir()
 		return project and paths.default_checkout(project) or nil
 	end
 	if vim.bo.buftype == "terminal" then
-		local _, term = require("toggleterm.terminal").identify()
+		local term = require("neoplane.terms.terminal").find(vim.api.nvim_get_current_buf())
 		return term and term.dir or nil
 	end
 end

@@ -3,7 +3,6 @@ local T = MiniTest.new_set()
 
 T["terminal directory change only visits a directory with an open file buffer"] = function()
 	local modules = {
-		"toggleterm.terminal",
 		"neoplane.terms.attach_term",
 		"neoplane.terms.window",
 		"neoplane.helpers.ensure_dir",
@@ -18,7 +17,6 @@ T["terminal directory change only visits a directory with an open file buffer"] 
 	local dir = vim.fn.tempname()
 	vim.fn.mkdir(dir, "p")
 	local ensured = 0
-	package.loaded["toggleterm.terminal"] = { Terminal = { new = function() return {} end } }
 	package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
 	package.loaded["neoplane.terms.window"] = { is_visible = function() return false end }
 	package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() ensured = ensured + 1 end }

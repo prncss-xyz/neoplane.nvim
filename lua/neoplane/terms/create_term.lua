@@ -1,7 +1,7 @@
 local Term = {}
 Term.__index = Term
 
-local Terminal = require("toggleterm.terminal").Terminal
+local Terminal = require("neoplane.terms.terminal")
 local attach_term = require("neoplane.terms.attach_term").attach_term
 local last_terminal
 local window = require("neoplane.terms.window")
@@ -155,7 +155,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		url = {},
 	}, self)
 
-	instance.terminal = Terminal:new({
+	instance.terminal = Terminal.new({
 		cmd = opts.cmd,
 		env = opts.env,
 		dir = instance.cwd,
@@ -382,12 +382,11 @@ function Term:toggle()
 end
 
 function Term:focus()
-	self:hide_last()
 	if not is_visible(self.terminal.window) then
 		if vim.uv.fs_stat(self.cwd) then
 			ensure_dir(self.cwd)
 		end
-		self.terminal:toggle()
+		self.terminal:open()
 		last_terminal = self.terminal
 	end
 end
