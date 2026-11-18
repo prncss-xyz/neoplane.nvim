@@ -606,6 +606,35 @@ for _, from in ipairs({ "float", "split" }) do
 		}, child.lua_get("result"))
 	end
 
+	T["switching from " .. from .. " in another tabpage keeps the host in its own tabpage"] = function()
+		child.lua(([[
+			configure("%s", "bottom")
+			local terminal = Terminal.new({ cmd = "cat" })
+			terminal:open()
+			host_tab = vim.api.nvim_get_current_tabpage()
+			vim.cmd.tabnew()
+			other_tab = vim.api.nvim_get_current_tabpage()
+			require("neoplane").toggle_layout()
+			result = {
+				layout = host_layout(terminal),
+				host_in_own_tab = vim.api.nvim_win_get_tabpage(terminal.window) == host_tab,
+				current_is_other = vim.api.nvim_get_current_tabpage() == other_tab,
+				other_tab_wins = #vim.api.nvim_tabpage_list_wins(other_tab),
+				host_tab_hosts = #vim.tbl_filter(function(win)
+					return vim.api.nvim_win_get_buf(win) == terminal.bufnr
+				end, vim.api.nvim_tabpage_list_wins(host_tab)),
+			}
+		]]):format(from))
+
+		assert.same({
+			layout = from == "float" and "split" or "float",
+			host_in_own_tab = true,
+			current_is_other = true,
+			other_tab_wins = 1,
+			host_tab_hosts = 1,
+		}, child.lua_get("result"))
+	end
+
 	T["switching while hidden from " .. from .. " keeps the host closed until the next show"] = function()
 		child.lua(([[
 			configure("%s", "bottom")
@@ -694,6 +723,32 @@ T["switching a split host that is the last window to float keeps the editor open
 		windows = 2,
 		current = true,
 		after_hide = { windows = 1 },
+	}, child.lua_get("result"))
+end
+
+T["switching from split in another tabpage keeps the tabpage when the host is its only window"] = function()
+	child.lua([[
+		configure("split", "bottom")
+		local host = require("neoplane.terms.host")
+		local terminal = Terminal.new({ cmd = "cat" })
+		terminal:open()
+		host_tab = vim.api.nvim_get_current_tabpage()
+		vim.cmd.only()
+		vim.cmd.tabnew()
+		require("neoplane").set_layout("float")
+		result = {
+			layout = host_layout(terminal),
+			host_in_own_tab = vim.api.nvim_win_get_tabpage(terminal.window) == host_tab,
+			current_is_host = host.current() == terminal,
+			tabpages = #vim.api.nvim_list_tabpages(),
+		}
+	]])
+
+	assert.same({
+		layout = "float",
+		host_in_own_tab = true,
+		current_is_host = true,
+		tabpages = 2,
 	}, child.lua_get("result"))
 end
 

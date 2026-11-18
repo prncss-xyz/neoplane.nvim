@@ -153,11 +153,8 @@ function M.current()
 	return shown
 end
 
-local function is_last_window_of_editor(window)
+local function is_last_window_of_tabpage(window)
 	if vim.api.nvim_win_get_config(window).relative ~= "" then
-		return false
-	end
-	if #vim.api.nvim_list_tabpages() > 1 then
 		return false
 	end
 	return #vim.tbl_filter(function(win)
@@ -165,12 +162,21 @@ local function is_last_window_of_editor(window)
 	end, vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(window))) == 1
 end
 
+local function is_last_window_of_editor(window)
+	return #vim.api.nvim_list_tabpages() == 1 and is_last_window_of_tabpage(window)
+end
+
+---@param window integer
+local function blank(window)
+	vim.api.nvim_win_set_buf(window, vim.api.nvim_create_buf(false, true))
+	set_winfix(window)
+end
+
 ---@param window integer
 ---@return boolean kept true when the window was kept with a scratch buffer instead of closed
 local function vacate(window)
 	if is_last_window_of_editor(window) then
-		vim.api.nvim_win_set_buf(window, vim.api.nvim_create_buf(false, true))
-		set_winfix(window)
+		blank(window)
 		return true
 	end
 	vim.api.nvim_win_close(window, true)
@@ -187,7 +193,7 @@ end
 
 ---Set the layout for every terminal until Neovim exits, without changing the config.
 ---A shown terminal is moved to a host in the new layout, keeping its buffer and job;
----the host takes focus only when the previous one had it.
+---the host opens in the tabpage of the previous one and takes focus only when the previous one had it.
 ---@param layout neoplane.TerminalLayout
 function M.set_layout(layout)
 	assert(layout == "float" or layout == "split", "Invalid terminal layout")
@@ -196,9 +202,19 @@ function M.set_layout(layout)
 		return
 	end
 	local previous = shown.window
-	shown.window = open_host(shown.bufnr, vim.api.nvim_get_current_win() == previous)
+	local previous_focused = vim.api.nvim_get_current_win() == previous
+	shown.window = vim.api.nvim_win_call(previous, function()
+		return open_host(shown.bufnr, false)
+	end)
+	if previous_focused then
+		vim.api.nvim_set_current_win(shown.window)
+	end
 	set_terminal_options(shown.window)
-	vacate(previous)
+	if is_last_window_of_tabpage(previous) then
+		blank(previous)
+	else
+		vim.api.nvim_win_close(previous, true)
+	end
 end
 
 ---Switch between the float and split layouts, as `set_layout` does, away from the layout of
