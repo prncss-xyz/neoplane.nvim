@@ -8,6 +8,9 @@ local shown
 ---@type neoplane.TerminalLayout
 local hosted_layout
 
+---@type neoplane.TerminalLayout?
+local selected_layout
+
 local function resolve(value, ...)
 	if type(value) == "function" then
 		return value(...)
@@ -71,6 +74,46 @@ local function release()
 	shown = nil
 end
 
+---The layout used when the host opens: the one set at runtime, else the configured one.
+---@return neoplane.TerminalLayout
+function M.layout()
+	return selected_layout or terminal_config().layout
+end
+
+---@param bufnr integer
+---@param enter boolean
+---@return integer window
+local function open_host(bufnr, enter)
+	hosted_layout = M.layout()
+	assert(hosted_layout == "float" or hosted_layout == "split", "Invalid terminal layout")
+	local window
+	if hosted_layout == "float" then
+		window = vim.api.nvim_open_win(bufnr, enter, float_config())
+	else
+		local config, axis = split_config()
+		window = vim.api.nvim_open_win(bufnr, enter, config)
+		set_winfix(window, axis)
+	end
+	vim.api.nvim_create_autocmd("WinClosed", {
+		group = group,
+		pattern = tostring(window),
+		once = true,
+		callback = function()
+			if shown and shown.window == window then
+				release()
+			end
+		end,
+	})
+	return window
+end
+
+---@param window integer
+local function set_terminal_options(window)
+	set_local(window, "number", false)
+	set_local(window, "relativenumber", false)
+	set_local(window, "sidescrolloff", 0)
+end
+
 ---Display a terminal buffer in the host window, opening the host when it is closed.
 ---The terminal previously shown in the host loses its `window`.
 ---@param terminal neoplane.Terminal
@@ -86,31 +129,11 @@ function M.show(terminal)
 		end
 		vim.api.nvim_set_current_win(window)
 	else
-		hosted_layout = terminal_config().layout
-		assert(hosted_layout == "float" or hosted_layout == "split", "Invalid terminal layout")
-		if hosted_layout == "float" then
-			window = vim.api.nvim_open_win(terminal.bufnr, true, float_config())
-		else
-			local config, axis = split_config()
-			window = vim.api.nvim_open_win(terminal.bufnr, true, config)
-			set_winfix(window, axis)
-		end
-		vim.api.nvim_create_autocmd("WinClosed", {
-			group = group,
-			pattern = tostring(window),
-			once = true,
-			callback = function()
-				if shown and shown.window == window then
-					release()
-				end
-			end,
-		})
+		window = open_host(terminal.bufnr, true)
 	end
 	shown = terminal
 	terminal.window = window
-	set_local(window, "number", false)
-	set_local(window, "relativenumber", false)
-	set_local(window, "sidescrolloff", 0)
+	set_terminal_options(window)
 	return window
 end
 
@@ -132,17 +155,47 @@ local function is_last_window_of_editor(window)
 	end, vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(window))) == 1
 end
 
----Close the host window, or replace its buffer with a scratch buffer when it is the last
----non-floating window of the only tabpage, where closing it would exit the editor.
-function M.hide()
-	local window = assert(shown, "No terminal is shown").window
+---@param window integer
+---@return boolean kept true when the window was kept with a scratch buffer instead of closed
+local function vacate(window)
 	if is_last_window_of_editor(window) then
 		vim.api.nvim_win_set_buf(window, vim.api.nvim_create_buf(false, true))
 		set_winfix(window)
-		release()
-	else
-		vim.api.nvim_win_close(window, true)
+		return true
 	end
+	vim.api.nvim_win_close(window, true)
+	return false
+end
+
+---Close the host window, or replace its buffer with a scratch buffer when it is the last
+---non-floating window of the only tabpage, where closing it would exit the editor.
+function M.hide()
+	if vacate(assert(shown, "No terminal is shown").window) then
+		release()
+	end
+end
+
+---Set the layout for every terminal until Neovim exits, without changing the config.
+---A shown terminal is moved to a host in the new layout, keeping its buffer and job;
+---the host takes focus only when the previous one had it.
+---@param layout neoplane.TerminalLayout
+function M.set_layout(layout)
+	assert(layout == "float" or layout == "split", "Invalid terminal layout")
+	selected_layout = layout
+	if not shown or hosted_layout == layout then
+		return
+	end
+	local previous = shown.window
+	shown.window = open_host(shown.bufnr, vim.api.nvim_get_current_win() == previous)
+	set_terminal_options(shown.window)
+	vacate(previous)
+end
+
+---Switch between the float and split layouts, as `set_layout` does, away from the layout of
+---the shown host if any.
+function M.toggle_layout()
+	local from = shown and hosted_layout or M.layout()
+	M.set_layout(from == "float" and "split" or "float")
 end
 
 vim.api.nvim_create_autocmd("VimResized", {

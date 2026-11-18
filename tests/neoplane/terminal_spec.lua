@@ -41,6 +41,16 @@ local T = MiniTest.new_set({
 						col = config.col,
 					}
 				end
+				function has_line(bufnr, text)
+					return vim.tbl_contains(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), text)
+				end
+				function write_marker(terminal, text)
+					vim.api.nvim_chan_send(terminal.job_id, text .. "\n")
+					wait_for(function() return has_line(terminal.bufnr, text) end)
+				end
+				function host_layout(terminal)
+					return vim.api.nvim_win_get_config(terminal.window).relative == "" and "split" or "float"
+				end
 			]])
 		end,
 		post_case = function()
@@ -449,6 +459,283 @@ for _, layout in ipairs({ "float", "split" }) do
 
 		assert.same({ valid = true, shown = true }, child.lua_get("result"))
 	end
+end
+
+T["set_layout and toggle_layout change the layout of later shows for every terminal"] = function()
+	child.lua([[
+		local neoplane = require("neoplane")
+		local a = Term:new({ cmd = "cat" }, function() end)
+		local b = Term:new({ cmd = "cat" }, function() end)
+		result = {}
+		neoplane.set_layout("split")
+		for _, term in ipairs({ a, b }) do
+			term:focus()
+			table.insert(result, host_layout(term.terminal))
+			term:toggle()
+		end
+		neoplane.toggle_layout()
+		for _, term in ipairs({ a, b, Term:new({ cmd = "cat" }, function() end) }) do
+			term:focus()
+			table.insert(result, host_layout(term.terminal))
+			term:toggle()
+		end
+		neoplane.toggle_layout()
+		local c = Term:new({ cmd = "cat" }, function() end)
+		c:focus()
+		table.insert(result, host_layout(c.terminal))
+	]])
+
+	assert.same({ "split", "split", "float", "float", "float", "split" }, child.lua_get("result"))
+end
+
+T["switching while visible re-hosts the same buffer, job and scrollback in both directions"] = function()
+	child.lua([[
+		local neoplane = require("neoplane")
+		local terminal = Term:new({ cmd = "cat" }, function() end).terminal
+		terminal:open()
+		local first = { bufnr = terminal.bufnr, job_id = terminal.job_id, window = terminal.window }
+		write_marker(terminal, "before split")
+		neoplane.set_layout("split")
+		result = {
+			split = {
+				layout = host_layout(terminal),
+				same_buffer = terminal.bufnr == first.bufnr,
+				same_job = terminal.job_id == first.job_id,
+				shows_buffer = vim.api.nvim_win_get_buf(terminal.window) == first.bufnr,
+				old_window_closed = not vim.api.nvim_win_is_valid(first.window),
+				marker = has_line(terminal.bufnr, "before split"),
+			},
+		}
+		local split_window = terminal.window
+		write_marker(terminal, "before float")
+		neoplane.set_layout("float")
+		result.float = {
+			layout = host_layout(terminal),
+			same_buffer = terminal.bufnr == first.bufnr,
+			same_job = terminal.job_id == first.job_id,
+			shows_buffer = vim.api.nvim_win_get_buf(terminal.window) == first.bufnr,
+			old_window_closed = not vim.api.nvim_win_is_valid(split_window),
+			markers = has_line(terminal.bufnr, "before split") and has_line(terminal.bufnr, "before float"),
+			running = vim.fn.jobwait({ terminal.job_id }, 0)[1] == -1,
+		}
+	]])
+
+	assert.same({
+		split = {
+			layout = "split",
+			same_buffer = true,
+			same_job = true,
+			shows_buffer = true,
+			old_window_closed = true,
+			marker = true,
+		},
+		float = {
+			layout = "float",
+			same_buffer = true,
+			same_job = true,
+			shows_buffer = true,
+			old_window_closed = true,
+			markers = true,
+			running = true,
+		},
+	}, child.lua_get("result"))
+end
+
+for _, from in ipairs({ "float", "split" }) do
+	T["switching from a focused " .. from .. " host keeps it focused in terminal mode"] = function()
+		child.lua(([[
+			configure("%s", "bottom")
+			term = Term:new({ cmd = "cat" }, function() end)
+			term:focus()
+		]]):format(from))
+		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "t" end)]])
+		child.lua([[require("neoplane").toggle_layout()]])
+		child.lua([[
+			vim.wait(50)
+			result = {
+				layout = host_layout(term.terminal),
+				focused = vim.api.nvim_get_current_win() == term.terminal.window,
+				mode = vim.api.nvim_get_mode().mode,
+			}
+		]])
+
+		assert.same({
+			layout = from == "float" and "split" or "float",
+			focused = true,
+			mode = "t",
+		}, child.lua_get("result"))
+	end
+
+	T["switching from an unfocused " .. from .. " host leaves focus and mode alone"] = function()
+		child.lua(([[
+			configure("%s", "bottom")
+			focus_events = 0
+			term = Term:new({ cmd = "cat" }, function(event)
+				if event.type == "focus" then
+					focus_events = focus_events + 1
+				end
+			end)
+			term:focus()
+		]]):format(from))
+		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "t" end)]])
+		child.lua([[
+			vim.cmd.stopinsert()
+			vim.cmd.wincmd("p")
+			editing = vim.api.nvim_get_current_win()
+		]])
+		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "n" end)]])
+		child.lua([[
+			focus_events = 0
+			require("neoplane").toggle_layout()
+		]])
+		child.lua([[
+			vim.wait(50)
+			result = {
+				layout = host_layout(term.terminal),
+				editing_focused = vim.api.nvim_get_current_win() == editing,
+				mode = vim.api.nvim_get_mode().mode,
+				focus_events = focus_events,
+			}
+		]])
+
+		assert.same({
+			layout = from == "float" and "split" or "float",
+			editing_focused = true,
+			mode = "n",
+			focus_events = 0,
+		}, child.lua_get("result"))
+	end
+
+	T["switching while hidden from " .. from .. " keeps the host closed until the next show"] = function()
+		child.lua(([[
+			configure("%s", "bottom")
+			local host = require("neoplane.terms.host")
+			local terminal = Terminal.new({ cmd = "cat" })
+			terminal:open()
+			terminal:close()
+			require("neoplane").toggle_layout()
+			result = {
+				layout = host.layout(),
+				window = terminal.window,
+				current = host.current(),
+				visible = visible(),
+			}
+			terminal:open()
+			result.shown = host_layout(terminal)
+		]]):format(from))
+
+		local to = from == "float" and "split" or "float"
+		assert.same({ layout = to, visible = 0, shown = to }, child.lua_get("result"))
+	end
+
+	T["switching from " .. from .. " keeps exactly one terminal visible and in view"] = function()
+		child.lua(([[
+			configure("%s", "bottom")
+			local host = require("neoplane.terms.host")
+			local a = Term:new({ cmd = "cat" }, function() end)
+			local b = Term:new({ cmd = "cat" }, function() end)
+			a:focus()
+			b:focus()
+			require("neoplane").toggle_layout()
+			result = {
+				visible = visible(),
+				current_is_b = host.current() == b.terminal,
+				b_shows_buffer = vim.api.nvim_win_get_buf(b.terminal.window) == b.terminal.bufnr,
+				b_in_view = b:is_in_view() == true,
+				a_window = a.terminal.window,
+				a_in_view = a:is_in_view() == true,
+			}
+			b:toggle()
+			result.hidden = {
+				visible = visible(),
+				b_window = b.terminal.window,
+				b_in_view = b:is_in_view() == true,
+				current = host.current(),
+			}
+		]]):format(from))
+
+		assert.same({
+			visible = 1,
+			current_is_b = true,
+			b_shows_buffer = true,
+			b_in_view = true,
+			a_in_view = false,
+			hidden = { visible = 0, b_in_view = false },
+		}, child.lua_get("result"))
+	end
+end
+
+T["switching a split host that is the last window to float keeps the editor open"] = function()
+	child.lua([[
+		configure("split", "bottom")
+		local host = require("neoplane.terms.host")
+		local terminal = Terminal.new({ cmd = "cat" })
+		terminal:open()
+		vim.cmd.only()
+		local previous = terminal.window
+		require("neoplane").set_layout("float")
+		result = {
+			layout = host_layout(terminal),
+			previous_valid = vim.api.nvim_win_is_valid(previous),
+			previous_buftype = vim.bo[vim.api.nvim_win_get_buf(previous)].buftype,
+			previous_winfixheight = vim.wo[previous].winfixheight,
+			windows = #vim.api.nvim_tabpage_list_wins(0),
+			current = host.current() == terminal,
+		}
+		terminal:close()
+		result.after_hide = { window = terminal.window, windows = #vim.api.nvim_tabpage_list_wins(0) }
+	]])
+
+	assert.same({
+		layout = "float",
+		previous_valid = true,
+		previous_buftype = "nofile",
+		previous_winfixheight = false,
+		windows = 2,
+		current = true,
+		after_hide = { windows = 1 },
+	}, child.lua_get("result"))
+end
+
+T[":NeoplaneToggleLayout toggles the layout and re-hosts the visible terminal"] = function()
+	child.lua([[
+		terminal = Terminal.new({ cmd = "cat" })
+		terminal:open()
+		bufnr = terminal.bufnr
+	]])
+	child.cmd("NeoplaneToggleLayout")
+	child.lua([[
+		result = { layout = require("neoplane.terms.host").layout(), hosted = host_layout(terminal) }
+	]])
+	child.cmd("NeoplaneToggleLayout")
+	child.lua([[
+		result.toggled_back = { layout = require("neoplane.terms.host").layout(), hosted = host_layout(terminal) }
+		result.same_buffer = terminal.bufnr == bufnr
+	]])
+
+	assert.same({
+		layout = "split",
+		hosted = "split",
+		toggled_back = { layout = "float", hosted = "float" },
+		same_buffer = true,
+	}, child.lua_get("result"))
+end
+
+T["set_layout leaves the configured layout unchanged"] = function()
+	child.lua([[require("neoplane").set_layout("split")]])
+
+	assert.same("float", child.lua_get([[require("neoplane.config").terminal.layout]]))
+end
+
+T["toggle_layout switches away from the layout of the shown host"] = function()
+	child.lua([[
+		terminal = Terminal.new({ cmd = "cat" })
+		terminal:open()
+		configure("split", "bottom")
+		require("neoplane").toggle_layout()
+	]])
+
+	assert.same("split", child.lua_get([[host_layout(terminal)]]))
 end
 
 return T
