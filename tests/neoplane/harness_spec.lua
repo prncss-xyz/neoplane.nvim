@@ -38,24 +38,66 @@ end
 
 T["orphan task naming uses its directory and preserves existing tasks"] = function()
 	child.lua([[
-		vim.fn.mkdir(target .. "/todo-example", "p")
-		vim.fn.writefile({ "original" }, target .. "/todo-example/task.md")
-		vim.fn.mkdir(target .. "/todo-example-000", "p")
+		vim.fn.mkdir(target .. "/Todo example", "p")
+		vim.fn.writefile({ "original" }, target .. "/Todo example/task.md")
+		vim.fn.mkdir(target .. "/Todo example-000", "p")
 		vim.system = function(command, opts, callback)
 			assert(opts.cwd == target)
-			if command[1] == "name-task" then
-				callback({ code = 0, stdout = "todo-example", stderr = "" })
-			else
-				assert(command[1] == "git")
-				callback({ code = 128 })
-			end
+			assert(command[1] == "name-task")
+			callback({ code = 0, stdout = " Todo example\n", stderr = "" })
 		end
 		harness.create_artifact("new task", "task.md", root .. "/projects/unrelated/main", target)
 		assert(vim.wait(1000, function()
-			return vim.fn.filereadable(target .. "/todo-example-001/task.md") == 1
+			return vim.fn.filereadable(target .. "/Todo example-001/task.md") == 1
 		end))
-		assert(vim.fn.readfile(target .. "/todo-example/task.md")[1] == "original")
-		assert(vim.fn.readfile(target .. "/todo-example-001/task.md")[1] == "new task")
+		assert(vim.fn.readfile(target .. "/Todo example/task.md")[1] == "original")
+		assert(vim.fn.readfile(target .. "/Todo example-001/task.md")[1] == "new task")
+	]])
+end
+
+T["task names preserve spaces and punctuation until branch derivation"] = function()
+	child.lua([[
+		target = artifacts .. "/project/scope"
+		vim.system = function(command, opts, callback)
+			assert(command[1] == "name-task")
+			callback({ code = 0, stdout = " Fix provider store!\n", stderr = "" })
+		end
+		harness.create_artifact("Fix the provider store", "task.md", nil, target)
+		local path = target .. "/Fix provider store!/task.md"
+		assert(vim.wait(1000, function()
+			return vim.fn.filereadable(path) == 1
+		end))
+		assert(vim.fn.readfile(path)[1] == "Fix the provider store")
+		local identity = require("neoplane.terms.artifacts.paths").source(path)
+		assert(identity.branch == require("neoplane.helpers.hash")("scope") .. "-Fix-provider-store")
+	]])
+end
+
+T["direct worktree creation slugs names and avoids existing branches"] = function()
+	child.lua([[
+		vim.system = function(command, opts, callback)
+			if command[1] == "name-task" then
+				callback({ code = 0, stdout = " Fix provider store!\n", stderr = "" })
+			else
+				assert(command[1] == "git")
+				callback({ code = 0, stdout = "  fix-provider-store\n  remotes/origin/fix-provider-store-000\n" })
+			end
+		end
+		package.loaded["neoplane.git"] = {
+			create_worktree = function(branch, callback)
+				assert(branch == "fix-provider-store-001")
+				callback(true, root .. "/worktree")
+			end,
+		}
+		package.loaded["neoplane.terms"] = {
+			focus = function(opts)
+				assert(opts.cwd == root .. "/worktree")
+				assert(opts.cmd == "agent implement")
+				focused = true
+			end,
+		}
+		harness.input_to_worktree("Fix the provider store", "implement", { cmd = "agent " })
+		assert(vim.wait(1000, function() return focused end))
 	]])
 end
 

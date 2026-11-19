@@ -9,7 +9,7 @@ local filetype = "neoplane-terminal"
 ---@field env? table<string, string>
 ---@field dir? string working directory; defaults to the current directory
 ---@field auto_scroll? boolean scroll to the bottom on output while in normal mode; defaults to true
----@field close_on_exit? boolean close the window and delete the buffer when the job exits
+---@field close_on_exit? fun(exit_code: integer): boolean whether to close the window and delete the buffer when the job exits
 ---@field on_open? fun(terminal: neoplane.Terminal)
 ---@field on_create? fun(terminal: neoplane.Terminal)
 ---@field on_exit? fun(terminal: neoplane.Terminal, job_id: integer, exit_code: integer)
@@ -84,7 +84,7 @@ local function handle_exit(terminal, bufnr, job_id, exit_code)
 	if terminal.on_exit then
 		terminal.on_exit(terminal, job_id, exit_code)
 	end
-	if terminal.close_on_exit and terminal.bufnr == bufnr then
+	if terminal.close_on_exit and terminal.close_on_exit(exit_code) and terminal.bufnr == bufnr then
 		terminal:close()
 		if vim.api.nvim_buf_is_loaded(bufnr) then
 			vim.api.nvim_buf_delete(bufnr, { force = true })

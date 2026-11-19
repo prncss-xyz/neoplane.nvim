@@ -127,6 +127,24 @@ local function osc_shell(payload)
 	return phase, exit_code
 end
 
+---@alias neoplane.ExitPolicy "close"|"keep"|"keep_on_error"|"restart"
+
+---@type table<neoplane.ExitPolicy, fun(exit_code: integer): boolean>
+local closes_on_exit = {
+	close = function()
+		return true
+	end,
+	keep = function()
+		return false
+	end,
+	keep_on_error = function(exit_code)
+		return exit_code == 0
+	end,
+	restart = function()
+		return false
+	end,
+}
+
 local shutting_down = false
 
 vim.api.nvim_create_autocmd("ExitPre", {
@@ -139,7 +157,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 	local instance = setmetatable({
 		send = send,
 		notify = notify,
-		exit_policy = opts.exit_policy,
+		exit_policy = opts.exit_policy or "keep_on_error",
 		on_success = opts.on_success,
 		cwd = opts.cwd or vim.fn.getcwd(),
 		screen_manifest = opts.screen_manifest,
@@ -160,7 +178,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		env = opts.env,
 		dir = instance.cwd,
 		auto_scroll = opts.auto_scroll,
-		close_on_exit = instance.exit_policy ~= "keep" and instance.exit_policy ~= "restart",
+		close_on_exit = assert(closes_on_exit[instance.exit_policy], "Unknown exit policy: " .. instance.exit_policy),
 		on_open = function()
 			instance:on_open()
 		end,

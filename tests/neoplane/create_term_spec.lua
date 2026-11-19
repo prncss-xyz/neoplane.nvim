@@ -95,6 +95,33 @@ T["create_term"]["reports process exit status"] = function()
 	}, child.lua_get("result"))
 end
 
+for _, case in ipairs({
+	{ policy = nil, cmd = "exit 0", kept = false },
+	{ policy = nil, cmd = "exit 1", kept = true },
+	{ policy = "keep_on_error", cmd = "exit 0", kept = false },
+	{ policy = "keep_on_error", cmd = "exit 1", kept = true },
+	{ policy = "close", cmd = "exit 1", kept = false },
+	{ policy = "keep", cmd = "exit 0", kept = true },
+}) do
+	T["create_term"]["exit policy " .. tostring(case.policy) .. " after " .. case.cmd] = function()
+		child.lua(([[
+			local status
+			local instance = require("neoplane.terms.create_term"):new({ cmd = %q, exit_policy = %s }, function(event)
+				if event.type == "status" then
+					status = event.value
+				end
+			end)
+			instance:focus()
+			local bufnr = instance.terminal.bufnr
+			wait_for(function() return status ~= nil end)
+			vim.wait(50)
+			result = { kept = vim.api.nvim_buf_is_valid(bufnr), open = instance.terminal:is_open() }
+		]]):format(case.cmd, case.policy and string.format("%q", case.policy) or "nil"))
+
+		assert.same({ kept = case.kept, open = case.kept }, child.lua_get("result"))
+	end
+end
+
 T["create_term"]["reports whether its terminal is in view"] = function()
 	child.lua([[local instance = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
 		local function in_view()

@@ -379,7 +379,6 @@ local function run_ready(definition, forking)
 	end
 	definition.key = definition.name
 	definition.display_name = definition.name
-	definition.exit_policy = definition.exit_policy or "close"
 	definition.cmd_expanded = true
 	require("neoplane.terms").start(definition, forking)
 end

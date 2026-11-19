@@ -29,25 +29,25 @@ local function existing_branches(root, callback)
 	end)
 end
 
-local function find_free_branch(branch, seen, directory)
+local function find_free_name(name, seen, directory)
 	local function taken(name)
 		return seen[name] or (directory and vim.uv.fs_stat(vim.fs.joinpath(directory, name)) ~= nil)
 	end
-	if not taken(branch) then
-		return branch
+	if not taken(name) then
+		return name
 	end
 	for n = 0, 999 do
-		local candidate = string.format("%s-%03d", branch, n)
+		local candidate = string.format("%s-%03d", name, n)
 		if not taken(candidate) then
 			return candidate
 		end
 	end
-	error("No available task name for " .. branch)
+	error("No available task name for " .. name)
 end
 
-local function branch_name(input, callback, root, directory)
+local function task_name(input, callback, root)
 	root = root or vim.fs.root(0, ".git") or vim.uv.cwd()
-	vim.notify("Naming branch...", vim.log.levels.INFO)
+	vim.notify("Naming task...", vim.log.levels.INFO)
 	local command = vim.split(config.llm_query, "%s+", { trimempty = true })
 	local prompt = config.tasks.create_task_name:gsub("{input}", function()
 		return input
@@ -55,16 +55,24 @@ local function branch_name(input, callback, root, directory)
 	vim.system(command, { cwd = root, text = true, stdin = prompt }, function(result)
 		vim.schedule(function()
 			assert(result.code == 0, result.stderr)
-			local branch = sanitize_branch(result.stdout)
-			assert(branch ~= "", "create-branch-name returned an empty name")
-			existing_branches(
-				root,
-				vim.schedule_wrap(function(seen)
-					callback(find_free_branch(branch, seen, directory), root)
-				end)
-			)
+			local name = vim.trim(result.stdout)
+			assert(name ~= "", "create-task-name returned an empty name")
+			callback(name, root)
 		end)
 	end)
+end
+
+local function branch_name(input, callback, root)
+	task_name(input, function(name, project_root)
+		local branch = sanitize_branch(name)
+		assert(branch ~= "", "create-branch-name returned an empty name")
+		existing_branches(
+			project_root,
+			vim.schedule_wrap(function(seen)
+				callback(find_free_name(branch, seen), project_root)
+			end)
+		)
+	end, root)
 end
 
 function M.select_artifact_directory(root, callback)
@@ -114,8 +122,9 @@ function M.create_artifact(input, filename, root, directory, status)
 
 	local function create(target, project_root)
 		vim.fn.mkdir(target, "p")
-		branch_name(input, function(branch)
-			local directory = vim.fs.joinpath(target, branch)
+		task_name(input, function(name)
+			assert(name ~= "." and name ~= ".." and not name:find("/"), "Task name must be a single directory name")
+			local directory = vim.fs.joinpath(target, find_free_name(name, {}, target))
 			vim.fn.mkdir(directory, "p")
 			local path = vim.fs.joinpath(directory, filename)
 			vim.fn.writefile(vim.split(input, "\n", { plain = true }), path)
@@ -127,7 +136,7 @@ function M.create_artifact(input, filename, root, directory, status)
 			end
 			last_created_artifact = path
 			vim.notify("Created " .. assert(vim.fs.relpath(artifacts, path)), vim.log.levels.INFO)
-		end, project_root, target)
+		end, project_root)
 	end
 
 	local function create_in(selected)

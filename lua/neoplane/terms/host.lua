@@ -224,6 +224,22 @@ function M.toggle_layout()
 	M.set_layout(from == strategies.float and "split" or "float")
 end
 
+vim.api.nvim_create_autocmd("WinEnter", {
+	group = group,
+	nested = true,
+	callback = function()
+		local window = vim.api.nvim_get_current_win()
+		if
+			shown
+			and hosted_strategy == strategies.float
+			and shown.window ~= window
+			and vim.api.nvim_win_get_config(window).relative == ""
+		then
+			M.hide()
+		end
+	end,
+})
+
 vim.api.nvim_create_autocmd("VimResized", {
 	group = group,
 	callback = function()
