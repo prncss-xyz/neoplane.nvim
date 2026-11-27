@@ -10,6 +10,8 @@ local hosted_strategy
 ---@type neoplane.TerminalLayout?
 local selected_layout
 
+local autohide_suspended = false
+
 local function resolve(value, ...)
 	if type(value) == "function" then
 		return value(...)
@@ -224,13 +226,26 @@ function M.toggle_layout()
 	M.set_layout(from == strategies.float and "split" or "float")
 end
 
+---Run `fn` without the float host hiding when `fn` moves focus to a non-floating window.
+---@param fn fun()
+function M.without_autohide(fn)
+	assert(not autohide_suspended, "Autohide is already suspended")
+	autohide_suspended = true
+	local ok, err = pcall(fn)
+	autohide_suspended = false
+	if not ok then
+		error(err, 0)
+	end
+end
+
 vim.api.nvim_create_autocmd("WinEnter", {
 	group = group,
 	nested = true,
 	callback = function()
 		local window = vim.api.nvim_get_current_win()
 		if
-			shown
+			not autohide_suspended
+			and shown
 			and hosted_strategy == strategies.float
 			and shown.window ~= window
 			and vim.api.nvim_win_get_config(window).relative == ""

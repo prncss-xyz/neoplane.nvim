@@ -177,6 +177,28 @@ T["create_term"]["does not steal focus when attaching a created terminal"] = fun
 	assert.same(true, child.lua_get("result"))
 end
 
+T["create_term"]["keeps a newly opened float terminal shown and focused while attaching"] = function()
+	child.lua([[local ensured = false
+		vim.cmd.vsplit()
+		local file_win = vim.api.nvim_get_current_win()
+		package.loaded["neoplane.helpers.ensure_dir"].ensure_dir = function()
+			vim.api.nvim_set_current_win(file_win)
+			ensured = true
+		end
+
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		instance:focus()
+		wait_for(function() return ensured end)
+		vim.wait(50)
+		result = {
+			open = instance.terminal:is_open(),
+			focused = vim.api.nvim_get_current_win() == instance.terminal.window,
+		}
+	]])
+
+	assert.same({ open = true, focused = true }, child.lua_get("result"))
+end
+
 T["create_term"]["does not let OSC directory updates steal focus"] = function()
 	child.lua([[local ensured
 		local dir = vim.fs.joinpath(root, "zone")

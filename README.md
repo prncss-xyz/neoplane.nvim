@@ -1,28 +1,21 @@
 # neoplane.nvim
 
-A Neovim plugin for managing terminals, agents, and task panels from inside the editor.
+My agentic control plane as a Neovim plugin. You can think of it as an amalgam of [overseer](https://github.com/stevearc/overseer.nvim), [sidekick](https://github.com/folke/sidekick.nvim) and [toggleterm](https://github.com/akinsho/toggleterm.nvim). This is still in heavy development, it is still too early to create accurate documentation. You can still have a look at my personal config for an example of how to use it: [here](https://github.com/prncss-xyz/nvim/tree/main/lua/plugins/neoplane), and [here](https://github.com/prncss-xyz/nvim/tree/main/lua/neoplane)
 
-It has no dependency on any terminal plugin: terminals are implemented by the plugin's own terminal module under `lua/neoplane/terms`.
+## Core concepts
 
-## Switching terminal layouts
+A shared artifact repo contains artifact files for every project. It is a common ground for planning the work (think personal kanban and project notes) and executing it (artifacts are prompts and handoffs between agent sessions).
 
-Change the layout for terminals at runtime with:
+A simple task can be a simple file. A complex task is a directory containing many files. 
 
-```lua
-require("neoplane").set_layout("split")
-require("neoplane").toggle_layout()
-```
+The lifecycle of a task can be understood as build system that creates target artifact files from source artifact files. Code change happens as a side effect of this. The configuration determines rules (steps) for these transformations. Most of the time, it will mean launching a terminal prompted to use a skill on the content of the source artifact, but it can be an arbitrary shell command. Steps can be triggered manually or automatically. A middleware system can be used to wrap the agent in a sandbox or add credential injection. 
 
-`set_layout()` accepts `"float"` or `"split"`; `toggle_layout()` switches between them. After `setup()`, the `:NeoplaneToggleLayout` command does the same. A visible terminal moves to the new layout without restarting its job; later terminal shows use the selected layout. The configured layout remains unchanged. A float terminal hides when focus moves to another non-floating window, such as by clicking it; a split terminal stays open.
+The path of a task directory also determines the name of a branch and the commit message. The plugin takes care of creating and merging worktrees as needed.
 
-## Testing
+A terminal panel monitors the status of active terminals, and send notifications when they change status.
 
-See [tests/README.md](tests/README.md).
+A task panel lets you navigate tasks by status and by project.
 
-## Credits
+When working in an interactive manner, bindings let you send strings and prompts to relevant terminals or artifact files.
 
-The terminal module is inspired by [toggleterm.nvim](https://github.com/akinsho/toggleterm.nvim).
-
-## License
-
-MIT, see [LICENSE](LICENSE).
+Most features of this plugin are not AI specific and can be used as a very configurable terminal manager. For example I use it to launch and restart dev servers.

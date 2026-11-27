@@ -29,7 +29,9 @@ local function ensure_dir_without_focus(dir, require_open_buffer)
 		return
 	end
 	local current_win = vim.api.nvim_get_current_win()
-	ensure_dir(dir)
+	host.without_autohide(function()
+		ensure_dir(dir)
+	end)
 	if vim.api.nvim_win_is_valid(current_win) then
 		vim.api.nvim_set_current_win(current_win)
 	end

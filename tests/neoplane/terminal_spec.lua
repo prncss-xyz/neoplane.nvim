@@ -507,6 +507,28 @@ T["moving focus to another window hides the float host but leaves the split host
 	}, child.lua_get("result"))
 end
 
+T["without_autohide keeps the float host open and restores autohide after an error"] = function()
+	child.lua([[
+		local host = require("neoplane.terms.host")
+		local terminal = Terminal.new({ cmd = "cat" })
+		local editing = vim.api.nvim_get_current_win()
+		terminal:open()
+		host.without_autohide(function()
+			vim.api.nvim_set_current_win(editing)
+		end)
+		local kept = terminal:is_open()
+		vim.api.nvim_set_current_win(terminal.window)
+		local ok, err = pcall(host.without_autohide, function()
+			error("boom", 0)
+		end)
+		vim.api.nvim_set_current_win(editing)
+		result = { kept = kept, ok = ok, err = err, hidden = not terminal:is_open() }
+		terminal:shutdown()
+	]])
+
+	assert.same({ kept = true, ok = false, err = "boom", hidden = true }, child.lua_get("result"))
+end
+
 T["moving focus to another float leaves the float host open"] = function()
 	child.lua([[
 		local terminal = Terminal.new({ cmd = "cat" })
