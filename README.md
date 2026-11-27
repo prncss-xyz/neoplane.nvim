@@ -1,4 +1,4 @@
-# neoplane.nvim
+# Neoplane
 
 My agentic control plane as a Neovim plugin. You can think of it as an amalgam of [overseer](https://github.com/stevearc/overseer.nvim), [sidekick](https://github.com/folke/sidekick.nvim) and [toggleterm](https://github.com/akinsho/toggleterm.nvim). This is still in heavy development, it is still too early to create accurate documentation. You can still have a look at my personal config for an example of how to use it: [here](https://github.com/prncss-xyz/nvim/tree/main/lua/plugins/neoplane), and [here](https://github.com/prncss-xyz/nvim/tree/main/lua/neoplane)
 
