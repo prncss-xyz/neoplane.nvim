@@ -8,7 +8,7 @@ local format_item = require("neoplane.terms.format_item").format_item(false, fal
 local get_query_fn = require("neoplane.terms.get_query_fn").get_query_fn
 
 local states = {}
-local highlight_namespace = vim.api.nvim_create_namespace("toggleterm-panel")
+local highlight_namespace = vim.api.nvim_create_namespace("neoplane-panel")
 local empty_message = "No matching terminals"
 local last_query = {}
 
@@ -520,7 +520,7 @@ local function open(query, history, subscribe, create_in_dir)
 
 	vim.bo[buf].bufhidden = "wipe"
 	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].filetype = "toggleterm-panel"
+	vim.bo[buf].filetype = "neoplane-panel"
 	vim.bo[buf].swapfile = false
 	vim.bo[buf].modifiable = false
 	vim.wo[win].cursorline = true

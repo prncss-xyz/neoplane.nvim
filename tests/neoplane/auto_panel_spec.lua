@@ -63,7 +63,7 @@ T["lists upcoming auto steps in order and opens the step file"] = function()
 		tasks_listener()
 		assert(vim.deep_equal(lines(), { "auto mode: off", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
 		vim.api.nvim_feedkeys("q", "x", false)
-		assert(vim.bo.filetype ~= "toggleterm-auto-panel" and tasks_listener == nil)
+		assert(vim.bo.filetype ~= "neoplane-auto-panel" and tasks_listener == nil)
 	]])
 end
 
@@ -98,7 +98,7 @@ T["groups nested directories without changing task order"] = function()
 			"standalone  plan  → main",
 			"count: 6",
 		}), vim.inspect(lines()))
-		local namespace = vim.api.nvim_get_namespaces()["toggleterm-auto-panel"]
+		local namespace = vim.api.nvim_get_namespaces()["neoplane-auto-panel"]
 		local last = #lines() - 1
 		local marks = vim.api.nvim_buf_get_extmarks(0, namespace, { last, 0 }, { last, -1 }, { details = true })
 		assert(marks[1][4].hl_group == "Comment", vim.inspect(marks))

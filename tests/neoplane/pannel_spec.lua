@@ -86,7 +86,7 @@ T["terminal panel"]["toggles a filtered side panel and focuses the selected term
 
 	assert.same({
 		opened = {
-			filetype = "toggleterm-panel",
+			filetype = "neoplane-panel",
 			lines = {
 				"󰉋 /tmp/one",
 				"working Agent one (working)",

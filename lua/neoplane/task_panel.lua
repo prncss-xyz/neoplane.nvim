@@ -6,8 +6,8 @@ local get_last_file_win = require("neoplane.helpers.win_history").get_last_file_
 local state
 local last_mode
 local last_root
-local namespace = vim.api.nvim_create_namespace("toggleterm-task-panel")
-local events = vim.api.nvim_create_augroup("toggleterm-task-panel-focus", { clear = true })
+local namespace = vim.api.nvim_create_namespace("neoplane-task-panel")
+local events = vim.api.nvim_create_augroup("neoplane-task-panel-focus", { clear = true })
 
 local function default_root(artifacts)
 	local artifact_cwd = require("neoplane.terms.artifacts.cwd")
@@ -402,7 +402,7 @@ function M.toggle()
 	end)
 	vim.bo[buf].buftype = "nofile"
 	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].filetype = "toggleterm-task-panel"
+	vim.bo[buf].filetype = "neoplane-task-panel"
 	vim.bo[buf].swapfile = false
 	vim.bo[buf].modifiable = false
 	vim.wo[win].cursorline = true

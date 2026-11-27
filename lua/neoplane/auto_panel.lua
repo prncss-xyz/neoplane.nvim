@@ -2,7 +2,7 @@ local M = {}
 local panel_utils = require("neoplane.helpers.panel")
 
 local state
-local namespace = vim.api.nvim_create_namespace("toggleterm-auto-panel")
+local namespace = vim.api.nvim_create_namespace("neoplane-auto-panel")
 
 local function close()
 	if state then
@@ -136,7 +136,7 @@ function M.toggle()
 	local panel = state
 	vim.bo[buf].buftype = "nofile"
 	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].filetype = "toggleterm-auto-panel"
+	vim.bo[buf].filetype = "neoplane-auto-panel"
 	vim.bo[buf].swapfile = false
 	vim.bo[buf].modifiable = false
 	vim.wo[win].cursorline = true

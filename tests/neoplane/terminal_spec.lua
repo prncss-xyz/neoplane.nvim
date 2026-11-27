@@ -60,7 +60,7 @@ local T = MiniTest.new_set({
 	},
 })
 
-T["creates, shows, hides and exits terminals without toggleterm"] = function()
+T["creates, shows, hides and exits terminals"] = function()
 	child.lua([[
 		require("neoplane.terms")
 		local a = Term:new({ cmd = "cat" }, function() end)
@@ -79,7 +79,6 @@ T["creates, shows, hides and exits terminals without toggleterm"] = function()
 		vim.api.nvim_chan_send(b.terminal.job_id, "\n")
 		wait_for(function() return not vim.api.nvim_buf_is_valid(bufnr) end)
 		result = {
-			toggleterm_files = vim.api.nvim_get_runtime_file("lua/toggleterm*", true),
 			shown = shown,
 			hidden = hidden,
 			statuses = statuses,
@@ -87,7 +86,6 @@ T["creates, shows, hides and exits terminals without toggleterm"] = function()
 	]])
 
 	assert.same({
-		toggleterm_files = {},
 		shown = true,
 		hidden = true,
 		statuses = { "success" },
