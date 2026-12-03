@@ -37,6 +37,27 @@ function M.create_task(remove, directory, project_root)
 	end
 end
 
+---Prompt for text, then save it as `filename` in the current artifact directory.
+---@param filename string A single file name; it must not already exist in the directory.
+function M.create_artifact_file(filename)
+	assert(
+		filename ~= "" and filename ~= "." and filename ~= ".." and not filename:find("/"),
+		"filename must be a single file name"
+	)
+	local cwd = require("neoplane.terms.artifacts.cwd")
+	local checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
+	local directory = cwd.for_checkout(checkout)
+	local path = vim.fs.joinpath(directory, filename)
+	require("neoplane.prompts").run(function(input, prompt)
+		input(prompt, function(contents)
+			assert(vim.uv.fs_stat(path) == nil, path .. " already exists")
+			vim.fn.mkdir(directory, "p")
+			assert(vim.fn.writefile(vim.split(contents, "\n", { plain = true }), path) == 0, "Failed to write " .. path)
+			vim.notify("Created " .. path, vim.log.levels.INFO)
+		end, require("neoplane.helpers.scratch_input"))
+	end, "Artifact " .. filename)
+end
+
 function M.sender(prefix)
 	return function(input, prompt, new_agent, query)
 		input(prompt, function(contents)

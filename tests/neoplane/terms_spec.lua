@@ -121,6 +121,18 @@ T["directory queries"]["matches HOME exactly"] = function()
 	assert(not filter({ dir = vim.fs.joinpath(vim.env.HOME, "unrelated") }))
 end
 
+T["directory queries"]["does not call on_success as a filter"] = function()
+	local get_query_fn = require("neoplane.terms.get_query_fn").get_query_fn
+	local filter = get_query_fn({
+		key = "merge",
+		on_success = function()
+			error("on_success must not be called")
+		end,
+	})
+
+	assert(filter({ key = "merge" }))
+end
+
 T["url events"] = MiniTest.new_set()
 
 T["url events"]["keeps URLs that are prefixes of known ones and drops exact duplicates"] = function()

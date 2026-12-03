@@ -262,6 +262,7 @@ local function create_task()
 	if not directory then
 		return
 	end
+	directory = require("neoplane.terms.artifacts.paths").task_directory(directory)
 	local project_root = require("neoplane.terms.artifacts.cwd").resolve(directory)
 	require("neoplane.prompts").run(
 		require("neoplane.helpers.prompt").create_task(false, directory, project_root),
@@ -459,6 +460,24 @@ function M.toggle()
 			local path = vim.api.nvim_buf_get_name(args.buf)
 			if vim.bo[args.buf].buftype == "" and path ~= "" then
 				panel.active_file = path
+				render()
+			end
+		end,
+	})
+	vim.api.nvim_create_autocmd("DirChanged", {
+		group = events,
+		callback = function(args)
+			if state ~= panel then
+				return
+			end
+			local dir = vim.fs.abspath(args.file)
+			local relative = vim.fs.relpath(config.dirs.projects, dir)
+			if relative == nil or relative == "." then
+				return
+			end
+			local project_artifacts = require("neoplane.terms.artifacts.cwd").for_project(dir)
+			if vim.fs.relpath(panel.root, project_artifacts) == nil then
+				panel.root = project_artifacts
 				render()
 			end
 		end,

@@ -28,7 +28,23 @@ local T = MiniTest.new_set({
 T["picker includes directories without checkouts"] = function()
 	child.lua([[
 		vim.ui.select = function(items)
-			assert(vim.tbl_contains(items, target))
+			assert(vim.tbl_contains(items, target .. "/misc"))
+			selected = true
+		end
+		harness.select_artifact_directory(root .. "/projects/current/main", function() end)
+		assert(selected)
+	]])
+end
+
+T["picker proposes the misc scope instead of raw projects"] = function()
+	child.lua([[
+		vim.fn.mkdir(artifacts .. "/other/scope", "p")
+		vim.ui.select = function(items)
+			assert(vim.tbl_contains(items, artifacts .. "/current/misc"))
+			assert(vim.tbl_contains(items, artifacts .. "/other/misc"))
+			assert(vim.tbl_contains(items, artifacts .. "/other/scope"))
+			assert(not vim.tbl_contains(items, artifacts .. "/current"))
+			assert(not vim.tbl_contains(items, artifacts .. "/other"))
 			selected = true
 		end
 		harness.select_artifact_directory(root .. "/projects/current/main", function() end)

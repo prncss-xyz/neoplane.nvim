@@ -122,6 +122,28 @@ T["opens on the project of the current artifact file"] = function()
 	]])
 end
 
+T["moves focus to the new project when the cwd changes outside the focus"] = function()
+	child.lua([[
+		vim.cmd.cd(checkout("first", "main"))
+		local other = checkout("second", "main")
+		assert(panel_root() == "first")
+		vim.cmd.cd(other)
+		assert(panel_header():match("^(.-) %[") == "second")
+	]])
+end
+
+T["keeps the focus when the new cwd project is inside the focus"] = function()
+	child.lua([[
+		vim.cmd.cd(checkout("first", "main"))
+		local other = checkout("second", "main")
+		assert(panel_root() == "first")
+		press("u")
+		assert(panel_header():match("^(.-) %[") == ".")
+		vim.cmd.cd(other)
+		assert(panel_header():match("^(.-) %[") == ".")
+	]])
+end
+
 T["opens on all artifacts for an artifact file without a checkout"] = function()
 	child.lua([[
 		local file = vim.fs.joinpath(artifacts, "orphan", "fix-store", "task.md")

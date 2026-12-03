@@ -53,6 +53,13 @@ function M.project_artifacts(project)
 end
 
 --- GitHub repo of a project: the `github` frontmatter field of its artifact index.md, else the project name.
+---Directory a new task goes in: a project root maps to its `misc` scope, any other directory is kept.
+function M.task_directory(path)
+	local parts = assert(parts_under(dirs.artifacts, path), "Task directory must be inside artifacts directory")
+	assert(#parts >= 1, "Task directory must be inside a project")
+	return #parts == 1 and vim.fs.joinpath(path, "misc") or path
+end
+
 function M.github_repo(project)
 	local index = vim.fs.joinpath(M.project_artifacts(project), "index.md")
 	local github = vim.fn.filereadable(index) == 1 and require("neoplane.yaml").read_file(index).github or nil

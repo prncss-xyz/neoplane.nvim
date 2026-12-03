@@ -80,6 +80,7 @@ function M.select_artifact_directory(root, callback)
 	local directories = {}
 	local seen = {}
 	local function add_directory(path)
+		path = paths.task_directory(path)
 		if not seen[path] then
 			seen[path] = true
 			table.insert(directories, path)
