@@ -26,3 +26,14 @@ Handing an input term's draft to its caller, which ends the input term.
 **Cancel**:
 Ending an input term without handing its draft to anyone.
 _Avoid_: Close (closing only hides)
+
+**Merge queue**:
+The tasks of a project waiting to be merged: those marked mergeable and not yet merged. Merges are only ever started from the merge queue.
+_Avoid_: Merge step
+
+**Merge target**:
+The branch a queued task merges into.
+_Avoid_: Source branch, destination
+
+**Skipped merge**:
+A queued task whose last merge attempt failed or could not start; it is left out of scheduling until it is marked mergeable again.
