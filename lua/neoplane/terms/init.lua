@@ -9,6 +9,7 @@ local commands = require("neoplane.terms.get_commands")
 local get_commands = commands.get_commands
 local format_item = require("neoplane.terms.format_item").format_item
 local create_pseudo_terminal = require("neoplane.terms.pseudo_terminal").create
+local create_input_term = require("neoplane.terms.input_term").create
 
 local history = create_history("instance_count")
 local instance_owners = {}
@@ -708,6 +709,21 @@ function M.start(query, forking)
 	else
 		start_command()
 	end
+end
+
+---Open an input term, focused in insert mode, holding a draft handed to `opts.on_submit` on Submit.
+---It is listed and count-addressable like any term until Submit or Cancel ends it.
+---@param opts neoplane.InputTermOpts
+---@return table item
+function M.input(opts)
+	local item
+	item = create_input_term(opts, function(event)
+		notify(event, item)
+	end)
+	reserve_instance(item)
+	notify({ type = "create" }, item)
+	item.term:focus(true)
+	return item
 end
 
 function M.restart(query)

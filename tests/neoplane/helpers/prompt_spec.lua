@@ -4,75 +4,174 @@ local T = MiniTest.new_set({
 	hooks = {
 		pre_case = function()
 			child.restart({ "-u", "NONE" })
+			child.lua([[
+				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+				vim.notify = function() end
+				function stub_cwd(fields)
+					package.loaded["neoplane.terms.artifacts.cwd"] = vim.tbl_extend("keep", fields, {
+						context_dir = function() return nil end,
+						contains = function() return false end,
+					})
+				end
+				function wait_for(predicate)
+					assert(vim.wait(5000, predicate, 10), "Timed out")
+				end
+				function next_tick()
+					local done = false
+					vim.schedule(function() done = true end)
+					wait_for(function() return done end)
+				end
+				function shown_input_view()
+					local view = require("neoplane.terms.host").current()
+					return view and vim.api.nvim_buf_get_name(view.bufnr):match("^neoplane://input/") and view or nil
+				end
+				function input_buffers()
+					return #vim.tbl_filter(function(buf)
+						return vim.api.nvim_buf_get_name(buf):match("^neoplane://input/") ~= nil
+					end, vim.api.nvim_list_bufs())
+				end
+			]])
 		end,
 		post_once = child.stop,
 	},
 })
 
-T["writes prompted text to the current artifact directory"] = function()
+local function eventually(expr)
+	assert(
+		vim.wait(5000, function()
+			return child.lua_get(expr)
+		end, 20),
+		"Timed out waiting for " .. expr
+	)
+end
+
+local function wait_input()
+	eventually([[shown_input_view() ~= nil and vim.api.nvim_get_mode().mode == "i"]])
+end
+
+T["writes the submitted input term draft to the current artifact directory"] = function()
 	child.lua([[
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-		local dir = vim.fn.tempname()
-		package.loaded["neoplane.terms.artifacts.cwd"] = {
+		dir = vim.fn.tempname()
+		stub_cwd({
 			context_dir = function() return "/checkout" end,
 			for_checkout = function(checkout)
 				assert(checkout == "/checkout")
 				return dir
 			end,
-		}
-		vim.schedule = function(callback) callback() end
-		package.loaded["neoplane.helpers.scratch_input"] = function(_, callback) callback("first\nsecond") end
-		vim.notify = function() end
-
+		})
 		require("neoplane.helpers.prompt").create_artifact_file("notes.md")
-		result = { dir = dir, lines = vim.fn.readfile(dir .. "/notes.md") }
+	]])
+	wait_input()
+	child.lua([[
+		result = { display_name = vim.wo.winbar:match("^ (.-)  ·") }
+	]])
+	child.type_keys("first", "<CR>", "second", "<C-CR>")
+	eventually([[vim.uv.fs_stat(dir .. "/notes.md") ~= nil]])
+	child.lua([[
+		result.lines = vim.fn.readfile(dir .. "/notes.md")
 	]])
 
-	assert.same({ "first", "second" }, child.lua_get("result.lines"))
+	assert.same({ display_name = "Artifact notes.md", lines = { "first", "second" } }, child.lua_get("result"))
 end
 
-T["falls back to the working directory outside an artifact context"] = function()
+T["scopes the input term to the checkout, falling back to the working directory"] = function()
 	child.lua([[
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-		local dir = vim.fn.tempname()
+		dir = vim.fn.tempname()
 		local work = vim.fn.tempname()
 		vim.fn.mkdir(work, "p")
 		vim.cmd.cd(work)
-		local expected = vim.uv.cwd()
-		package.loaded["neoplane.terms.artifacts.cwd"] = {
+		expected = vim.uv.cwd()
+		stub_cwd({
 			context_dir = function() return nil end,
 			for_checkout = function(checkout)
 				assert(checkout == expected)
 				return dir
 			end,
-		}
-		vim.schedule = function(callback) callback() end
-		package.loaded["neoplane.helpers.scratch_input"] = function(_, callback) callback("text") end
-		vim.notify = function() end
-
+		})
+		local terms = require("neoplane.terms")
+		local input = terms.input
+		terms.input = function(opts)
+			cwd = opts.cwd
+			return input(opts)
+		end
 		require("neoplane.helpers.prompt").create_artifact_file("notes.md")
-		result = vim.fn.readfile(dir .. "/notes.md")
 	]])
+	wait_input()
+	child.type_keys("text", "<C-CR>")
+	eventually([[vim.uv.fs_stat(dir .. "/notes.md") ~= nil]])
 
-	assert.same({ "text" }, child.lua_get("result"))
+	assert.same(child.lua_get("expected"), child.lua_get("cwd"))
+	assert.same({ "text" }, child.lua_get("vim.fn.readfile(dir .. '/notes.md')"))
 end
 
-T["writes nothing when the prompt is cancelled"] = function()
+T["writes nothing when the input term is cancelled"] = function()
 	child.lua([[
-		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
-		local dir = vim.fn.tempname()
-		package.loaded["neoplane.terms.artifacts.cwd"] = {
+		dir = vim.fn.tempname()
+		stub_cwd({
 			context_dir = function() return "/checkout" end,
 			for_checkout = function() return dir end,
-		}
-		vim.schedule = function(callback) callback() end
-		package.loaded["neoplane.helpers.scratch_input"] = function(_, callback) callback(nil) end
-
+		})
 		require("neoplane.helpers.prompt").create_artifact_file("notes.md")
+	]])
+	wait_input()
+	child.type_keys("text", "<C-c>")
+	eventually([[input_buffers() == 0]])
+	child.lua([[
+		next_tick()
 		result = vim.uv.fs_stat(dir .. "/notes.md") == nil
 	]])
 
-	assert(child.lua_get("result") == true)
+	assert.same(true, child.lua_get("result"))
+end
+
+T["creates a task from the submitted draft in an input term scoped to the task root"] = function()
+	child.lua([[
+		stub_cwd({})
+		package.loaded["neoplane.harness"] = {
+			create_artifact = function(contents, filename, root, target, status)
+				created = { contents = contents, filename = filename, root = root, target = target, status = status }
+			end,
+		}
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready", "draft" } end }
+		vim.ui.select = function(items, _, cb) cb(items[1]) end
+		local terms = require("neoplane.terms")
+		local input = terms.input
+		terms.input = function(opts)
+			seen = { cwd = opts.cwd, prompt = opts.prompt }
+			return input(opts)
+		end
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, "/target", "/root"))
+	]])
+	wait_input()
+	child.type_keys("do it", "<C-CR>")
+	eventually([[created ~= nil]])
+
+	assert.same({ cwd = "/root", prompt = "Task" }, child.lua_get("seen"))
+	assert.same({
+		contents = "do it",
+		filename = "task.md",
+		root = "/root",
+		target = "/target",
+		status = "ready",
+	}, child.lua_get("created"))
+end
+
+T["creates a task from a visual selection without an input term"] = function()
+	child.lua([[
+		stub_cwd({})
+		package.loaded["neoplane.harness"] = {
+			create_artifact = function(contents) created = contents end,
+		}
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready", "draft" } end }
+		vim.ui.select = function(items, _, cb) cb(items[1]) end
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected text" })
+		vim.cmd.normal({ "V", bang = true })
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, "/target", "/root"))
+		wait_for(function() return created ~= nil end)
+		result = { created = created, input_buffers = input_buffers() }
+	]])
+
+	assert.same({ created = "selected text", input_buffers = 0 }, child.lua_get("result"))
 end
 
 return T

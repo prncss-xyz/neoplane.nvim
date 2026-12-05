@@ -376,9 +376,7 @@ function Term:on_exit(terminal, _, exit_code)
 end
 
 function Term:toggle()
-	local shown = host.current()
-	if shown ~= nil and shown ~= self.terminal then
-		shown:close()
+	if host.yield_to(self.terminal) then
 		return
 	end
 	if not is_visible(self.terminal.window) and vim.uv.fs_stat(self.cwd) then

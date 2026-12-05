@@ -2,7 +2,14 @@ local M = {}
 
 local group = vim.api.nvim_create_augroup("neoplane-terminal-host", { clear = true })
 
----@type neoplane.Terminal?
+---An object the host can display: a terminal, or a pseudo-term's view.
+---@class neoplane.Hosted
+---@field bufnr integer
+---@field window? integer set by the host only while the buffer is displayed in the host window
+---@field winbar? string window-local winbar applied while displayed
+---@field close fun(self: neoplane.Hosted)
+
+---@type neoplane.Hosted?
 local shown
 
 local hosted_strategy
@@ -90,7 +97,7 @@ local strategies = {
 	},
 }
 
-local function release()
+local function forget_shown()
 	shown.window = nil
 	shown = nil
 	hosted_strategy = nil
@@ -114,7 +121,7 @@ local function open_host(bufnr, enter)
 		once = true,
 		callback = function()
 			if shown and shown.window == window then
-				release()
+				forget_shown()
 			end
 		end,
 	})
@@ -122,37 +129,58 @@ local function open_host(bufnr, enter)
 end
 
 ---@param window integer
-local function set_terminal_options(window)
+---@param hosted neoplane.Hosted
+local function set_hosted_options(window, hosted)
 	set_local(window, "number", false)
 	set_local(window, "relativenumber", false)
 	set_local(window, "sidescrolloff", 0)
+	set_local(window, "winbar", hosted.winbar or "")
 end
 
----Display a terminal buffer in the host window, opening the host when it is closed.
----The terminal previously shown in the host loses its `window`.
----@param terminal neoplane.Terminal
+---Display a hosted buffer in the host window, opening the host when it is closed.
+---The item previously shown in the host loses its `window`.
+---@param hosted neoplane.Hosted
 ---@return integer window
-function M.show(terminal)
+function M.show(hosted)
 	local window
 	if shown then
 		window = shown.window
 		shown.window = nil
-		vim.api.nvim_win_set_buf(window, terminal.bufnr)
+		vim.api.nvim_win_set_buf(window, hosted.bufnr)
 		hosted_strategy.refresh(window)
 		vim.api.nvim_set_current_win(window)
 	else
-		window = open_host(terminal.bufnr, true)
+		window = open_host(hosted.bufnr, true)
 	end
-	shown = terminal
-	terminal.window = window
-	set_terminal_options(window)
+	shown = hosted
+	hosted.window = window
+	set_hosted_options(window, hosted)
 	return window
 end
 
----The terminal currently displayed in the host window.
----@return neoplane.Terminal?
+---The item currently displayed in the host window.
+---@return neoplane.Hosted?
 function M.current()
 	return shown
+end
+
+---Forget `hosted` when the host shows it, leaving its window as it is; for an item whose buffer is gone.
+---@param hosted neoplane.Hosted
+function M.release(hosted)
+	if shown == hosted then
+		forget_shown()
+	end
+end
+
+---Close the item shown in the host when it is another one than `hosted`.
+---@param hosted neoplane.Hosted
+---@return boolean yielded true when another item was shown and has been closed
+function M.yield_to(hosted)
+	if shown == nil or shown == hosted then
+		return false
+	end
+	shown:close()
+	return true
 end
 
 local function is_last_window_of_tabpage(window)
@@ -189,7 +217,7 @@ end
 ---non-floating window of the only tabpage, where closing it would exit the editor.
 function M.hide()
 	if vacate(assert(shown, "No terminal is shown").window) then
-		release()
+		forget_shown()
 	end
 end
 
@@ -211,7 +239,7 @@ function M.set_layout(layout)
 	if previous_focused then
 		vim.api.nvim_set_current_win(shown.window)
 	end
-	set_terminal_options(shown.window)
+	set_hosted_options(shown.window, shown)
 	if is_last_window_of_tabpage(previous) then
 		blank(previous)
 	else

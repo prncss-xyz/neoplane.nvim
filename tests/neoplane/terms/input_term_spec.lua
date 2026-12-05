@@ -1,0 +1,610 @@
+local child = MiniTest.new_child_neovim()
+
+local T = MiniTest.new_set({
+	hooks = {
+		pre_case = function()
+			child.restart()
+			child.lua([[
+				local repo = vim.fn.getcwd()
+				vim.o.runtimepath = table.concat({ repo, vim.fs.joinpath(repo, ".tests", "mini.test"), vim.env.VIMRUNTIME }, ",")
+				vim.o.columns, vim.o.lines = 120, 40
+				root = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()
+				vim.fn.mkdir(root, "p")
+				root = vim.uv.fs_realpath(root)
+				dir = vim.fs.joinpath(root, "work")
+				other = vim.fs.joinpath(root, "other")
+				vim.fn.mkdir(dir, "p")
+				vim.fn.mkdir(other, "p")
+				vim.cmd.cd(dir)
+				package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
+				require("neoplane").setup({
+					dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = vim.fs.joinpath(root, "artifacts") },
+					rooter_patterns = { ".git" },
+					term_panel = { width = 40, keybindings = { ["<CR>"] = "focus", ["x"] = "kill" } },
+				})
+				terms = require("neoplane.terms")
+				host = require("neoplane.terms.host")
+				any = require("neoplane.terms.get_query_fn").any
+				submitted = {}
+				function wait_for(predicate)
+					assert(vim.wait(5000, predicate, 10), "Timed out")
+				end
+				function open_input(opts)
+					opts = vim.tbl_extend("keep", opts or {}, { prompt = "Task", cwd = dir })
+					opts.on_submit = opts.on_submit or function(contents)
+						table.insert(submitted, contents)
+					end
+					return terms.input(opts)
+				end
+				function lines(buf)
+					return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+				end
+				function panel_lines(query)
+					terms.toggle_panel(query or { cwd = any })
+					local result = lines(0)
+					terms.toggle_panel(query or { cwd = any })
+					return result
+				end
+				function listed(item, query)
+					local needle = "input:" .. item.instance_count
+					for _, line in ipairs(panel_lines(query)) do
+						if line:find(needle, 1, true) then
+							return true
+						end
+					end
+					return false
+				end
+				function input_buffers()
+					return #vim.tbl_filter(function(buf)
+						return vim.api.nvim_buf_get_name(buf):match("^neoplane://input/") ~= nil
+					end, vim.api.nvim_list_bufs())
+				end
+				function shown_input()
+					local current = host.current()
+					return current ~= nil and vim.api.nvim_buf_get_name(current.bufnr):match("^neoplane://input/") ~= nil
+				end
+				function next_tick()
+					local done = false
+					vim.schedule(function() done = true end)
+					wait_for(function() return done end)
+				end
+			]])
+		end,
+		post_case = function()
+			child.lua([[vim.fn.delete(root, "rf")]])
+		end,
+		post_once = child.stop,
+	},
+})
+
+local function eventually(expr)
+	assert(
+		vim.wait(5000, function()
+			return child.lua_get(expr)
+		end, 20),
+		"Timed out waiting for " .. expr
+	)
+end
+
+local function wait_insert()
+	eventually([[vim.api.nvim_get_mode().mode == "i"]])
+end
+
+T["opens in the host focused in insert mode with a markdown buffer and a winbar"] = function()
+	child.lua([[
+		item = open_input({ prompt = "New 100% task" })
+	]])
+	wait_insert()
+	child.lua([[
+		local view = host.current()
+		result = {
+			count = item.instance_count,
+			key = item.key,
+			display_name = item.display_name,
+			cwd = item.cwd,
+			current = vim.api.nvim_get_current_win() == view.window,
+			filetype = vim.bo[view.bufnr].filetype,
+			buftype = vim.bo[view.bufnr].buftype,
+			bufhidden = vim.bo[view.bufnr].bufhidden,
+			float = vim.api.nvim_win_get_config(view.window).relative ~= "",
+			winbar = vim.wo[view.window].winbar,
+		}
+	]])
+	assert.same({
+		count = 2,
+		key = "input",
+		display_name = "New 100% task",
+		cwd = child.lua_get("dir"),
+		current = true,
+		filetype = "markdown",
+		buftype = "acwrite",
+		bufhidden = "hide",
+		float = true,
+		winbar = " New 100%% task  ·  <C-CR> submit · <C-c> cancel · <Esc>/q hide",
+	}, child.lua_get("result"))
+end
+
+T["defaults its cwd to HOME"] = function()
+	child.lua([[item = terms.input({ prompt = "Task", on_submit = function() end })]])
+	assert.same(child.lua_get("vim.env.HOME"), child.lua_get("item.cwd"))
+end
+
+T["is listed in term_panel and the picker by its cwd"] = function()
+	child.lua([[
+		item = open_input()
+		local choices
+		vim.ui.select = function(items, opts)
+			choices = vim.tbl_map(opts.format_item, items)
+		end
+		terms.focus({ cwd = any, prompt = "Select" })
+		local any_choices = choices
+		terms.focus({ cwd = dir, prompt = "Select" })
+		result = {
+			panel = vim.tbl_filter(function(line) return line:find("input:", 1, true) ~= nil end, panel_lines()),
+			matching_panel = listed(item, { cwd = dir }),
+			other_panel = listed(item, { cwd = other }),
+			any_choices = any_choices,
+			scoped_choices = choices,
+		}
+	]])
+	local result = child.lua_get("result")
+	assert.same(1, #result.panel)
+	assert(result.panel[1]:find("input:2 +—  Task"), result.panel[1])
+	assert.same(true, result.matching_panel)
+	assert.same(false, result.other_panel)
+	assert.same(1, #result.any_choices)
+	assert(result.any_choices[1]:find("(" .. child.lua_get("dir") .. ")", 1, true), result.any_choices[1])
+	assert.same(1, #result.scoped_choices)
+end
+
+T["follows the split layout and toggle_layout, keeping its winbar"] = function()
+	child.lua([[
+		require("neoplane").set_layout("split")
+		item = open_input()
+		local view = host.current()
+		result = {
+			split = vim.api.nvim_win_get_config(view.window).relative == "",
+			split_winbar = vim.wo[view.window].winbar:find("Task", 1, true) ~= nil,
+		}
+		require("neoplane").toggle_layout()
+		result.float = vim.api.nvim_win_get_config(view.window).relative ~= ""
+		result.float_winbar = vim.wo[view.window].winbar:find("Task", 1, true) ~= nil
+		result.current = vim.api.nvim_get_current_win() == view.window
+		local window = view.window
+		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		real:focus()
+		result.reused = real.terminal.window == window
+		result.real_winbar = vim.wo[window].winbar
+		result.input_hidden = view.window == nil
+	]])
+	assert.same({
+		split = true,
+		split_winbar = true,
+		float = true,
+		float_winbar = true,
+		current = true,
+		reused = true,
+		real_winbar = "",
+		input_hidden = true,
+	}, child.lua_get("result"))
+end
+
+T["keeps the draft across hide and show by key, toggle, count, picker and term_panel"] = function()
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("hello", "<Esc>", "q")
+	eventually([[not shown_input()]])
+	child.lua([[
+		result = { hidden_by_q = not shown_input() }
+		terms.focus({ instance_count = item.instance_count })
+		local view = host.current()
+		buf = view.bufnr
+		result.by_count = lines(buf)
+	]])
+	child.type_keys("<Esc>")
+	eventually([[not shown_input()]])
+	child.lua([[
+		result.hidden_by_esc = not shown_input()
+		terms.toggle({ instance_count = item.instance_count })
+		result.shown_by_toggle = shown_input()
+		terms.toggle({ instance_count = item.instance_count })
+		result.hidden_by_toggle = not shown_input()
+		vim.ui.select = function(items, _, cb)
+			cb(items[1])
+		end
+		terms.focus({ cwd = any, prompt = "Select" })
+		result.by_picker = shown_input() and lines(host.current().bufnr)
+		host.hide()
+		terms.toggle_panel({ cwd = any })
+		local row
+		for index, line in ipairs(lines(0)) do
+			if line:find("input:", 1, true) then
+				row = index
+			end
+		end
+		vim.api.nvim_win_set_cursor(0, { row, 0 })
+	]])
+	child.type_keys("<CR>")
+	eventually([[shown_input()]])
+	child.lua([[
+		result.by_panel = shown_input() and lines(host.current().bufnr)
+		terms.toggle_panel({ cwd = any })
+		result.listed = listed(item)
+	]])
+	assert.same({
+		hidden_by_q = true,
+		by_count = { "hello" },
+		hidden_by_esc = true,
+		shown_by_toggle = true,
+		hidden_by_toggle = true,
+		by_picker = { "hello" },
+		by_panel = { "hello" },
+		listed = true,
+	}, child.lua_get("result"))
+end
+
+T["hides when a real term is toggled while it is shown"] = function()
+	child.lua([[
+		item = open_input()
+		local view = host.current()
+		local buf = view.bufnr
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "draft" })
+		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		real:toggle()
+		result = {
+			hidden = view.window == nil and host.current() == nil,
+			draft = lines(buf),
+		}
+		real:toggle()
+		result.real_shown = host.current() == real.terminal
+		item.term:toggle()
+		result.real_hidden_by_input = host.current() == nil
+		item.term:toggle()
+		result.input_shown = host.current() == view
+	]])
+	assert.same({
+		hidden = true,
+		draft = { "draft" },
+		real_shown = true,
+		real_hidden_by_input = true,
+		input_shown = true,
+	}, child.lua_get("result"))
+end
+
+T["restart clears the draft and keeps the item, count and cwd"] = function()
+	child.lua([[
+		item = open_input()
+		local buf = host.current().bufnr
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "one", "two" })
+		terms.restart({ instance_count = item.instance_count })
+		result = { by_count = lines(buf) }
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "three" })
+		host.hide()
+		terms.restart({})
+		result.latest = lines(buf)
+		result.count = item.instance_count
+		result.cwd = item.cwd
+		result.listed = listed(item)
+	]])
+	assert.same({
+		by_count = { "" },
+		latest = { "" },
+		count = 2,
+		cwd = child.lua_get("dir"),
+		listed = true,
+	}, child.lua_get("result"))
+end
+
+T["put inserts the expanded text at the last cursor position by count and as latest"] = function()
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("ab", "<Esc>", "q")
+	eventually([[not shown_input()]])
+	child.lua([[
+		vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
+		terms.put({ instance_count = item.instance_count }, "<{path}>")
+		local view = host.current()
+		buf = view.bufnr
+		result = {
+			by_count = lines(buf),
+			focused = vim.api.nvim_get_current_win() == view.window,
+		}
+		vim.cmd.wincmd("p")
+		result.hidden_on_leave = not shown_input()
+		terms.put({}, "Y")
+		result.latest = lines(buf)
+	]])
+	assert.same({
+		by_count = { "a<source.txt>b" },
+		focused = true,
+		hidden_on_leave = true,
+		latest = { "a<source.txt>Yb" },
+	}, child.lua_get("result"))
+end
+
+T["typing after a put continues after the inserted text"] = MiniTest.new_set({
+	parametrize = { { "hidden" }, { "shown in normal mode" } },
+})
+
+T["typing after a put continues after the inserted text"]["when the input term is"] = function(state)
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("<Esc>")
+	eventually([[vim.api.nvim_get_mode().mode == "n"]])
+	if state == "hidden" then
+		child.type_keys("q")
+		eventually([[not shown_input()]])
+	end
+	child.lua([[terms.put({ instance_count = item.instance_count }, "XY")]])
+	wait_insert()
+	child.type_keys("z")
+	eventually([[lines(host.current().bufnr)[1] == "XYz"]])
+end
+
+T[":edit! keeps the input term alive"] = function()
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("draft", "<Esc>", ":edit!<CR>")
+	child.lua([[
+		next_tick()
+		next_tick()
+		result = { shown = shown_input(), listed = listed(item) }
+		terms.focus({ instance_count = item.instance_count })
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "again" })
+	]])
+	child.type_keys("<C-CR>")
+	eventually([[#submitted > 0]])
+	assert.same({ shown = true, listed = true }, child.lua_get("result"))
+	assert.same({ "again" }, child.lua_get("submitted"))
+end
+
+T["submit hands the draft to the caller once and ends the input term"] = function()
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("first", "<CR>", "second", "<C-CR>")
+	eventually([[#submitted > 0]])
+	child.lua([[
+		item.term:kill()
+		next_tick()
+		result = {
+			submitted = submitted,
+			shown = shown_input(),
+			listed = listed(item),
+			mode = vim.api.nvim_get_mode().mode,
+			input_buffers = input_buffers(),
+			reused = open_input().instance_count,
+		}
+	]])
+	assert.same({
+		submitted = { "first\nsecond" },
+		shown = false,
+		listed = false,
+		mode = "n",
+		input_buffers = 0,
+		reused = 2,
+	}, child.lua_get("result"))
+end
+
+T["submits with :w"] = function()
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("text", "<Esc>", ":w<CR>")
+	eventually([[#submitted > 0]])
+	assert.same({ "text" }, child.lua_get("submitted"))
+end
+
+T["two concurrent input terms each submit to their own caller"] = function()
+	child.lua([[
+		local got = {}
+		first = open_input({ prompt = "First", on_submit = function(contents) got.first = contents end })
+		second = open_input({ prompt = "Second", on_submit = function(contents) got.second = contents end })
+		terms.focus({ instance_count = first.instance_count })
+		vim.api.nvim_buf_set_lines(host.current().bufnr, 0, -1, false, { "one" })
+		terms.focus({ instance_count = second.instance_count })
+		vim.api.nvim_buf_set_lines(host.current().bufnr, 0, -1, false, { "two" })
+		vim.cmd.write()
+		wait_for(function() return got.second ~= nil end)
+		terms.focus({ instance_count = first.instance_count })
+		vim.cmd.write()
+		wait_for(function() return got.first ~= nil end)
+		result = { got = got, counts = { first.instance_count, second.instance_count } }
+	]])
+	assert.same({ got = { first = "one", second = "two" }, counts = { 2, 3 } }, child.lua_get("result"))
+end
+
+local cancel_paths = {
+	["the buffer-local cancel key in normal mode"] = function()
+		child.type_keys("<Esc>")
+		eventually([[vim.api.nvim_get_mode().mode == "n"]])
+		child.type_keys("<C-c>")
+	end,
+	["the buffer-local cancel key in insert mode"] = function()
+		child.type_keys("<C-c>")
+	end,
+	["the term_panel kill key"] = function()
+		child.type_keys("<Esc>")
+		eventually([[vim.api.nvim_get_mode().mode == "n"]])
+		child.lua([[
+			terms.toggle_panel({ cwd = any })
+			for index, line in ipairs(lines(0)) do
+				if line:find("input:", 1, true) then
+					vim.api.nvim_win_set_cursor(0, { index, 0 })
+				end
+			end
+		]])
+		child.type_keys("x")
+		child.lua([[terms.toggle_panel({ cwd = any })]])
+	end,
+	["wiping its buffer"] = function()
+		child.lua([[vim.cmd.bwipeout({ bang = true, args = { tostring(host.current().bufnr) } })]])
+	end,
+	["deleting its buffer"] = function()
+		child.lua([[vim.cmd.bdelete({ bang = true, args = { tostring(host.current().bufnr) } })]])
+	end,
+	["kill_in_dir"] = function()
+		child.lua([[terms.kill_in_dir(root)]])
+	end,
+}
+
+T["cancel"] =
+	MiniTest.new_set({ parametrize = vim.tbl_map(function(name)
+		return { name }
+	end, vim.tbl_keys(cancel_paths)) })
+
+T["cancel"]["ends the input term without calling back via"] = function(name)
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("draft")
+	eventually([[vim.api.nvim_get_current_line() == "draft"]])
+	cancel_paths[name]()
+	eventually([[input_buffers() == 0]])
+	child.lua([[
+		next_tick()
+		next_tick()
+		result = {
+			submitted = submitted,
+			listed = listed(item),
+			reused = open_input().instance_count,
+		}
+	]])
+	assert.same({ submitted = {}, listed = false, reused = 2 }, child.lua_get("result"))
+end
+
+T["cancelling it from another window leaves insert mode there alone"] = MiniTest.new_set({
+	parametrize = { { "hidden" }, { "shown in an unfocused split" } },
+})
+
+T["cancelling it from another window leaves insert mode there alone"]["when it is"] = function(state)
+	if state ~= "hidden" then
+		child.lua([[require("neoplane").set_layout("split")]])
+	end
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("<Esc>")
+	if state == "hidden" then
+		child.type_keys("q")
+		eventually([[not shown_input()]])
+	else
+		child.type_keys("<C-w>p")
+		eventually([[shown_input() and vim.api.nvim_get_current_win() ~= host.current().window]])
+	end
+	child.lua([[
+		vim.cmd.enew()
+		vim.keymap.set("i", "<C-k>", function() terms.kill_in_dir(dir) end, { buffer = 0 })
+	]])
+	child.type_keys("iab", "<C-k>")
+	eventually([[input_buffers() == 0]])
+	child.lua([[
+		next_tick()
+		next_tick()
+	]])
+	child.type_keys("cd")
+	eventually([[vim.api.nvim_get_current_line() == "abcd"]])
+	assert.same("i", child.lua_get([[vim.api.nvim_get_mode().mode]]))
+end
+
+T["cancelling it from a second window on its buffer exits insert mode"] = MiniTest.new_set({
+	parametrize = { { "shown" }, { "hidden" }, { "taken by another term" } },
+})
+
+T["cancelling it from a second window on its buffer exits insert mode"]["when the host is"] = function(state)
+	child.lua([[
+		require("neoplane").set_layout("split")
+		item = open_input()
+	]])
+	wait_insert()
+	child.type_keys("<Esc>", ":split<CR>")
+	eventually([[#vim.fn.win_findbuf(host.current().bufnr) == 2]])
+	if state == "hidden" then
+		child.type_keys("q")
+		eventually([[not shown_input()]])
+	elseif state == "taken by another term" then
+		child.lua([[
+			local second = vim.api.nvim_get_current_win()
+			local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+			real:focus()
+			next_tick()
+			vim.cmd.stopinsert()
+			vim.api.nvim_set_current_win(second)
+		]])
+		eventually([[host.current() ~= nil and not shown_input() and vim.api.nvim_get_mode().mode == "n"]])
+	end
+	child.type_keys("ix", "<C-c>")
+	eventually([[input_buffers() == 0]])
+	child.lua([[next_tick()]])
+	assert.same("n", child.lua_get([[vim.api.nvim_get_mode().mode]]))
+end
+
+T["deleting its buffer from the last window releases the host"] = function()
+	child.lua([[
+		require("neoplane").set_layout("split")
+		item = open_input()
+		vim.cmd.only()
+		vim.cmd.bdelete({ bang = true, args = { tostring(host.current().bufnr) } })
+	]])
+	eventually([[input_buffers() == 0]])
+	child.lua([[
+		next_tick()
+		result = { released = host.current() == nil }
+		vim.cmd.edit(vim.fs.joinpath(dir, "file.txt"))
+		local file_buf = vim.api.nvim_get_current_buf()
+		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		real:toggle()
+		result.real_shown = host.current() == real.terminal
+		result.file_kept = vim.api.nvim_buf_is_valid(file_buf) and #vim.fn.win_findbuf(file_buf) == 1
+		result.set_layout = pcall(require("neoplane").set_layout, "float")
+	]])
+	assert.same({ released = true, real_shown = true, file_kept = true, set_layout = true }, child.lua_get("result"))
+end
+
+T["queries scoped by tag or another key skip it"] = function()
+	child.lua([[
+		local picked = {}
+		local agent = terms.fork({ name = "agentx", tag = "agent", cwd = dir })
+		agent.term.focus = function() table.insert(picked, "agent") end
+		item = open_input()
+		host.hide()
+		terms.focus({ tag = "agent" })
+		terms.focus({ key = "agentx" })
+		result = {
+			picked = picked,
+			input_shown = shown_input(),
+			agent_panel = listed(item, { cwd = any, tag = "agent" }),
+		}
+		terms.focus({})
+		result.latest_shown = shown_input()
+	]])
+	assert.same({
+		picked = { "agent", "agent" },
+		input_shown = false,
+		agent_panel = false,
+		latest_shown = true,
+	}, child.lua_get("result"))
+end
+
+T["job-only operations are no-ops and never reach the job API"] = function()
+	child.lua([[
+		local function forbidden() error("job API reached") end
+		vim.api.nvim_chan_send = forbidden
+		vim.fn.jobwait = forbidden
+		vim.fn.jobstart = forbidden
+		vim.fn.termopen = forbidden
+		item = open_input()
+		local read
+		terms.read(item.instance_count, { len = 10 }, function(output) read = output end)
+		terms.put({ instance_count = item.instance_count }, "x")
+		terms.restart({ instance_count = item.instance_count })
+		vim.api.nvim_exec_autocmds("FocusGained", {})
+		item.term:kill()
+		next_tick()
+		result = {
+			read = read,
+			status = item.status,
+			working = terms.has_working(),
+			url = item.term.url,
+		}
+	]])
+	assert.same({ read = {}, status = "idle", working = false }, child.lua_get("result"))
+end
+
+return T

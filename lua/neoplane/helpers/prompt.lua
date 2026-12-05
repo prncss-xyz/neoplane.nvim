@@ -1,5 +1,14 @@
 local M = {}
 
+---A `read` for `prompts.run` inputs that opens an input term scoped to `cwd`.
+---@param cwd string
+---@return fun(prompt: string?, callback: fun(contents: string))
+local function input_term(cwd)
+	return function(prompt, callback)
+		require("neoplane.terms").input({ prompt = prompt or "Task", cwd = cwd, on_submit = callback })
+	end
+end
+
 function M.with_prompt(cb)
 	return function(input, prompt)
 		input(prompt, function(contents)
@@ -26,7 +35,7 @@ function M.create_task(remove, directory, project_root)
 					end
 					harness.create_artifact(contents, "task.md", root, target, status)
 				end)
-			end, require("neoplane.helpers.scratch_input"))
+			end, input_term(root))
 		end
 
 		if directory then
@@ -54,7 +63,7 @@ function M.create_artifact_file(filename)
 			vim.fn.mkdir(directory, "p")
 			assert(vim.fn.writefile(vim.split(contents, "\n", { plain = true }), path) == 0, "Failed to write " .. path)
 			vim.notify("Created " .. path, vim.log.levels.INFO)
-		end, require("neoplane.helpers.scratch_input"))
+		end, input_term(checkout))
 	end, "Artifact " .. filename)
 end
 
