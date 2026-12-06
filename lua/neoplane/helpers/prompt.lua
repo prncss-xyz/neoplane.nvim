@@ -17,6 +17,18 @@ function M.with_prompt(cb)
 	end
 end
 
+---Title of a task input term: the prompt, then the repo and the scope of the task directory `target`.
+---@param prompt string?
+---@param target string
+---@return string
+local function task_title(prompt, target)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local project = assert(paths.artifact_project(target), "Task directory must be inside artifacts directory")
+	local scope =
+		assert(vim.fs.relpath(paths.project_artifacts(project), target), "Task directory must be inside a project")
+	return string.format("%s  ·  %s  ·  %s", prompt or "Task", paths.github_repo(project), scope)
+end
+
 function M.create_task(remove, directory, project_root)
 	return function(input, prompt)
 		local artifact_cwd = require("neoplane.terms.artifacts.cwd")
@@ -24,7 +36,7 @@ function M.create_task(remove, directory, project_root)
 		local root = project_root or artifact_cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
 
 		local function get_task(target)
-			input(prompt, function(contents, using_selection)
+			input(task_title(prompt, target), function(contents, using_selection)
 				local frontmatter = require("neoplane.helpers.frontmatter")
 				vim.ui.select(frontmatter.statuses(), { prompt = "Select task status" }, function(status)
 					if status == nil then

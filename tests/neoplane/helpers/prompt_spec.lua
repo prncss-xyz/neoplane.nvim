@@ -127,6 +127,11 @@ end
 T["creates a task from the submitted draft in an input term scoped to the task root"] = function()
 	child.lua([[
 		stub_cwd({})
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.fn.mkdir(artifacts .. "/project", "p")
+		vim.fn.writefile({ "---", "github: owner/repo", "---" }, artifacts .. "/project/index.md")
+		target = artifacts .. "/project/scope/sub"
 		package.loaded["neoplane.harness"] = {
 			create_artifact = function(contents, filename, root, target, status)
 				created = { contents = contents, filename = filename, root = root, target = target, status = status }
@@ -140,18 +145,18 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 			seen = { cwd = opts.cwd, prompt = opts.prompt }
 			return input(opts)
 		end
-		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, "/target", "/root"))
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, target, "/root"))
 	]])
 	wait_input()
 	child.type_keys("do it", "<C-CR>")
 	eventually([[created ~= nil]])
 
-	assert.same({ cwd = "/root", prompt = "Task" }, child.lua_get("seen"))
+	assert.same({ cwd = "/root", prompt = "Task  ·  owner/repo  ·  scope/sub" }, child.lua_get("seen"))
 	assert.same({
 		contents = "do it",
 		filename = "task.md",
 		root = "/root",
-		target = "/target",
+		target = child.lua_get("target"),
 		status = "ready",
 	}, child.lua_get("created"))
 end
@@ -164,9 +169,11 @@ T["creates a task from a visual selection without an input term"] = function()
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready", "draft" } end }
 		vim.ui.select = function(items, _, cb) cb(items[1]) end
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected text" })
 		vim.cmd.normal({ "V", bang = true })
-		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, "/target", "/root"))
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc", "/root"))
 		wait_for(function() return created ~= nil end)
 		result = { created = created, input_buffers = input_buffers() }
 	]])
