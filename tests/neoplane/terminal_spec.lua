@@ -92,6 +92,24 @@ T["creates, shows, hides and exits terminals"] = function()
 	}, child.lua_get("result"))
 end
 
+T["shutdown clears the buffer and allows reopening"] = function()
+	child.lua([[
+		local terminal = Terminal.new({ cmd = "cat" })
+		terminal:open()
+		local bufnr = terminal.bufnr
+		terminal:shutdown()
+		result = {
+			cleared = terminal.bufnr == nil,
+			deleted = not vim.api.nvim_buf_is_valid(bufnr),
+			hidden = terminal.window == nil,
+			unregistered = Terminal.find(bufnr) == nil,
+		}
+		terminal:open()
+		result.reopened = terminal.bufnr ~= bufnr and vim.api.nvim_buf_is_valid(terminal.bufnr)
+	]])
+	assert.same({ cleared = true, deleted = true, hidden = true, unregistered = true, reopened = true }, child.lua_get("result"))
+end
+
 T["opens a float sized by the default geometry, recomputed on each open"] = function()
 	child.lua([[
 		local terminal = Terminal.new({ cmd = "cat" })

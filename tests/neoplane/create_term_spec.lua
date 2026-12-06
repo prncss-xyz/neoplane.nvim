@@ -409,6 +409,7 @@ T["create_term"]["kill stops the job and deletes the buffer without restarting"]
 		result = {
 			job_running = is_running(first.job_id),
 			respawned = instance.terminal.job_id ~= first.job_id,
+			buffer_cleared = instance.terminal.bufnr == nil,
 			visible = instance.terminal.window ~= nil,
 			windows = #vim.api.nvim_list_wins(),
 			statuses = of_types(events, { "status" }),
@@ -418,6 +419,7 @@ T["create_term"]["kill stops the job and deletes the buffer without restarting"]
 	assert.same({
 		job_running = false,
 		respawned = false,
+		buffer_cleared = true,
 		visible = false,
 		windows = 1,
 		statuses = {},

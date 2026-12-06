@@ -134,7 +134,6 @@ end
 
 local function report_start_failure(terminal, reason)
 	terminal:shutdown()
-	terminal.bufnr = nil
 	terminal.on_start_failure(reason)
 end
 
@@ -199,6 +198,7 @@ function Terminal:shutdown()
 	if has_buffer(self) then
 		vim.api.nvim_buf_delete(self.bufnr, { force = true })
 	end
+	self.bufnr = nil
 end
 
 return M
