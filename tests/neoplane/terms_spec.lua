@@ -121,12 +121,15 @@ T["directory queries"]["matches HOME exactly"] = function()
 	assert(not filter({ dir = vim.fs.joinpath(vim.env.HOME, "unrelated") }))
 end
 
-T["directory queries"]["does not call on_success as a filter"] = function()
+T["directory queries"]["does not call on_success or on_failure as a filter"] = function()
 	local get_query_fn = require("neoplane.terms.get_query_fn").get_query_fn
 	local filter = get_query_fn({
 		key = "merge",
 		on_success = function()
 			error("on_success must not be called")
+		end,
+		on_failure = function()
+			error("on_failure must not be called")
 		end,
 	})
 

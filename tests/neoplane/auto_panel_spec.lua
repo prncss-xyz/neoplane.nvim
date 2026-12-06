@@ -11,10 +11,26 @@ local T = MiniTest.new_set({
 					filter = { keybindings = { ["<C-n>"] = "next", ["<CR>"] = "accept" } },
 				}
 				package.loaded["neoplane.terms.artifacts.tasks"] = {
+					precedes = require("neoplane.terms.artifacts.tasks").precedes,
+					get = function()
+						return {}
+					end,
 					subscribe = function(listener)
 						tasks_listener = listener
 						return function()
 							tasks_listener = nil
+						end
+					end,
+				}
+				merges = {}
+				package.loaded["neoplane.terms.artifacts.merge_queue"] = {
+					entries = function()
+						return vim.deepcopy(merges)
+					end,
+					subscribe = function(listener)
+						merge_listener = listener
+						return function()
+							merge_listener = nil
 						end
 					end,
 				}
@@ -64,6 +80,61 @@ T["lists upcoming auto steps in order and opens the step file"] = function()
 		assert(vim.deep_equal(lines(), { "auto mode: off", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
 		vim.api.nvim_feedkeys("q", "x", false)
 		assert(vim.bo.filetype ~= "neoplane-auto-panel" and tasks_listener == nil)
+	]])
+end
+
+T["lists running and waiting merges by target and refreshes on merge queue changes"] = function()
+	child.lua([[
+		local function merge(parts, state, target, reason)
+			return { task = { project = parts[1], parts = parts, path = "/" .. table.concat(parts, "/") .. "/task.md" }, state = state, target = target, reason = reason }
+		end
+		merges = {
+			merge({ "sample", "b" }, "waiting", "main", "held: dirty /p/main"),
+			merge({ "sample", "a" }, "waiting", "main"),
+			merge({ "other", "x" }, "waiting", "main"),
+			merge({ "sample", "c" }, "running", "main"),
+			merge({ "sample", "d" }, "skipped", "main"),
+			merge({ "sample", "e" }, "waiting", "develop"),
+		}
+		require("neoplane.auto_panel").toggle()
+		local expected = {
+			"auto mode: off",
+			"merge queue:",
+			"  other → main",
+			"    x  waiting",
+			"  sample → develop",
+			"    e  waiting",
+			"  sample → main",
+			"●   c  running",
+			"    a  waiting",
+			"    b  waiting  held: dirty /p/main",
+			"count: 5",
+		}
+		assert(vim.deep_equal(lines(), expected), vim.inspect(lines()))
+		assert(vim.api.nvim_win_get_cursor(0)[1] == 4)
+		vim.api.nvim_win_set_cursor(0, { 10, 0 })
+		vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+		assert(vim.deep_equal(opened, { "/sample/b/task.md" }), vim.inspect(opened))
+		upcoming = {
+			{ task = { parts = { "sample", "z" } }, step = { name = "plan" }, file = "/z/task.md", checkouts = {}, cwd = "/p/main" },
+		}
+		merges = { merge({ "sample", "c" }, "running", "main") }
+		merge_listener()
+		assert(vim.deep_equal(lines(), {
+			"auto mode: off",
+			"sample/",
+			"  z  plan  → main",
+			"merge queue:",
+			"  sample → main",
+			"●   c  running",
+			"count: 2",
+		}), vim.inspect(lines()))
+		merges = { merge({ "sample", "d" }, "skipped", "main") }
+		upcoming = {}
+		merge_listener()
+		assert(vim.deep_equal(lines(), { "auto mode: off", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
+		vim.api.nvim_feedkeys("q", "x", false)
+		assert(merge_listener == nil)
 	]])
 end
 

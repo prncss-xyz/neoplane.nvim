@@ -750,4 +750,180 @@ T["failed forks disappear and can be retried"] = function()
 	]])
 end
 
+T["worktree steps are hidden while the task is in the merge queue"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local cwd = vim.fs.joinpath(projects, "sample", "main")
+		local folder = vim.fs.joinpath(artifacts, "sample", "scope", "feature")
+		local source = vim.fs.joinpath(folder, "task.md")
+		local flat = vim.fs.joinpath(folder, "flat.task.md")
+		vim.fn.mkdir(cwd, "p")
+		vim.fn.mkdir(folder, "p")
+		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "flat" }, flat)
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+		}
+		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
+		local commands = require("neoplane.terms.artifacts.commands")
+		local branch = require("neoplane.terms.artifacts.paths").source(source).branch
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", branch), "p")
+		local steps = {
+			{ name = "diff", fork = "fork", source = "task.md", command = "echo diff" },
+			{ name = "rebase", fork = "required", source = "task.md", command = "echo rebase" },
+			{ name = "note", source = "task.md", command = "echo note" },
+			{ name = "plain", fork = "default", source = "task.md", command = "echo plain" },
+		}
+		local function offered(file)
+			return vim.tbl_map(function(item)
+				return item.name:match("^[^:]+")
+			end, commands.for_file({ cwd = cwd, file = file or source, steps = steps }))
+		end
+		assert(vim.deep_equal(offered(), { "diff", "rebase", "note", "plain" }), vim.inspect(offered()))
+		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "mergeable.txt"))
+		assert(vim.deep_equal(offered(), { "note", "plain" }), vim.inspect(offered()))
+		assert(vim.deep_equal(offered(flat), { "note", "plain" }), vim.inspect(offered(flat)))
+		assert(not commands.is_enabled({ cwd = cwd, file = source, step = steps[1] }))
+		assert(commands.is_enabled({ cwd = cwd, file = source, step = steps[3] }))
+		vim.fn.writefile({ "---", "fork: false", "---", "task" }, source)
+		assert(vim.deep_equal(offered(), { "diff", "rebase", "note", "plain" }), vim.inspect(offered()))
+		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "abc" }, vim.fs.joinpath(folder, "merged.txt"))
+		assert(vim.deep_equal(offered(), { "diff", "rebase", "note", "plain" }), vim.inspect(offered()))
+	]])
+end
+
+T["a presence-based step refused while queued fires once the task leaves the queue"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		vim.env.XDG_STATE_HOME = vim.fs.joinpath(root, "state")
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local folder = vim.fs.joinpath(artifacts, "sample", "scope", "feature")
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", "main"), "p")
+		vim.fn.mkdir(folder, "p")
+		vim.fn.writefile({ "task" }, vim.fs.joinpath(folder, "task.md"))
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+			tasks = {},
+			steps = {
+				{ name = "review", fork = "fork", source = "task.md", target = "review.md", auto = { "go.txt" }, command = { cmd = "review" } },
+				{ name = "note", source = "task.md", target = "note.md", auto = { "go.txt" }, command = { cmd = "note" } },
+			},
+		}
+		local started = {}
+		package.loaded["neoplane.terms"] = {
+			fork = function() return {} end,
+			finish_fork = function() end,
+			start = function(definition) table.insert(started, definition.name:match("^[^:]+")) end,
+		}
+		package.loaded["neoplane.git"] = {
+			ensure_project = function(project, callback) callback(vim.fs.joinpath(projects, project, "main")) end,
+			ensure_worktree = function(_, callback) callback(true) end,
+		}
+		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
+		local branch = require("neoplane.terms.artifacts.paths").source(vim.fs.joinpath(folder, "task.md")).branch
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", branch), "p")
+		local function task()
+			local present = {}
+			for name in vim.fs.dir(folder) do
+				present[name] = true
+			end
+			return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), present = present, flat = false }
+		end
+		local auto = require("neoplane.terms.artifacts.auto")
+		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "mergeable.txt"))
+		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "go.txt"))
+		auto.check({ task() })
+		auto.check({ task() })
+		assert(vim.deep_equal(started, { "note" }), vim.inspect(started))
+		vim.fn.delete(vim.fs.joinpath(folder, "mergeable.txt"))
+		auto.check({ task() })
+		auto.check({ task() })
+		assert(vim.deep_equal(started, { "note", "review" }), vim.inspect(started))
+	]])
+end
+
+T["a step that fired before the task was queued does not fire again when it leaves the queue"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		vim.env.XDG_STATE_HOME = vim.fs.joinpath(root, "state")
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local folder = vim.fs.joinpath(artifacts, "sample", "scope", "feature")
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", "main"), "p")
+		vim.fn.mkdir(folder, "p")
+		vim.fn.writefile({ "task" }, vim.fs.joinpath(folder, "task.md"))
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+			tasks = {},
+			steps = {
+				{ name = "review", fork = "fork", source = "task.md", target = "review.md", auto = { "go.txt" }, command = { cmd = "review" } },
+			},
+		}
+		local started = {}
+		package.loaded["neoplane.terms"] = {
+			fork = function() return {} end,
+			finish_fork = function() end,
+			start = function(definition) table.insert(started, definition.name:match("^[^:]+")) end,
+		}
+		package.loaded["neoplane.git"] = {
+			ensure_project = function(project, callback) callback(vim.fs.joinpath(projects, project, "main")) end,
+			ensure_worktree = function(_, callback) callback(true) end,
+		}
+		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
+		local branch = require("neoplane.terms.artifacts.paths").source(vim.fs.joinpath(folder, "task.md")).branch
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", branch), "p")
+		local function task()
+			local present = {}
+			for name in vim.fs.dir(folder) do
+				present[name] = true
+			end
+			return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), present = present, flat = false }
+		end
+		local auto = require("neoplane.terms.artifacts.auto")
+		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "go.txt"))
+		auto.check({ task() })
+		assert(vim.deep_equal(started, { "review" }), vim.inspect(started))
+		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "mergeable.txt"))
+		auto.check({ task() })
+		auto.check({ task() })
+		vim.fn.delete(vim.fs.joinpath(folder, "mergeable.txt"))
+		auto.check({ task() })
+		assert(vim.deep_equal(started, { "review" }), vim.inspect(started))
+	]])
+end
+
+T["source_branch resolves to the first default branch with a local ref"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local cwd = vim.fs.joinpath(projects, "sample", "master")
+		local source = vim.fs.joinpath(artifacts, "sample", "scope", "feature", "task.md")
+		vim.fn.mkdir(vim.fs.dirname(source), "p")
+		vim.fn.writefile({ "task" }, source)
+		local output = vim.fn.system({ "git", "init", "-b", "master", cwd })
+		assert(vim.v.shell_error == 0, output)
+		output = vim.fn.system({ "git", "-C", cwd, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial" })
+		assert(vim.v.shell_error == 0, output)
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main", "master" },
+		}
+		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
+		local definitions = require("neoplane.terms.artifacts.commands").for_file({
+			cwd = cwd,
+			file = source,
+			steps = { { name = "show", source = "task.md", command = { cmd = "show {source_branch}" } } },
+		})
+		assert(#definitions == 1 and definitions[1].cmd == "show master", vim.inspect(definitions))
+	]])
+end
+
 return T

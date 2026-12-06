@@ -872,4 +872,100 @@ T["toggle_layout switches away from the layout of the shown host"] = function()
 	assert.same("split", child.lua_get([[host_layout(terminal)]]))
 end
 
+T["a job that cannot start reports a failure through on_failure, or raises without it"] = function()
+	child.lua([[
+		local failures, events = {}, {}
+		local term = Term:new({
+			cmd = { vim.fs.joinpath(root, "missing-command") },
+			exit_policy = "keep",
+			on_failure = function(code, reason)
+				table.insert(failures, { code = code, reason = reason })
+			end,
+		}, function(event)
+			table.insert(events, event.type == "status" and event.value or event.type)
+		end)
+		local before = vim.api.nvim_list_bufs()
+		local function attempt()
+			local ok = pcall(term.focus, term)
+			vim.wait(50)
+			return {
+				ok = ok,
+				mode = vim.api.nvim_get_mode().mode,
+				bufnr = term.terminal.bufnr,
+				window = term.terminal.window,
+				buffers = #vim.api.nvim_list_bufs() - #before,
+			}
+		end
+		local first = attempt()
+		local second = attempt()
+		local plain = Term:new({ cmd = { vim.fs.joinpath(root, "missing-command") }, exit_policy = "keep" }, function() end)
+		local plain_ok, plain_err = pcall(plain.focus, plain)
+		result = {
+			first = first,
+			second = second,
+			failures = failures,
+			events = events,
+			plain_ok = plain_ok,
+			plain_not_executable = tostring(plain_err):find("not executable", 1, true) ~= nil,
+		}
+	]])
+	local result = child.lua_get("result")
+	for _, attempt in ipairs({ result.first, result.second }) do
+		assert.same({ ok = true, mode = "n", buffers = 0 }, attempt)
+	end
+	assert.same(2, #result.failures)
+	for _, failure in ipairs(result.failures) do
+		assert.same(nil, failure.code)
+		assert(failure.reason:find("not executable", 1, true), failure.reason)
+	end
+	assert.same({ "failure", "failure" }, result.events)
+	assert.same(false, result.plain_ok)
+	assert.same(true, result.plain_not_executable)
+end
+
+T["put on a term whose job cannot start sends nothing and raises nothing"] = function()
+	child.lua([[
+		local failures, sent = 0, 0
+		local chan_send = vim.api.nvim_chan_send
+		vim.api.nvim_chan_send = function(...)
+			sent = sent + 1
+			return chan_send(...)
+		end
+		local term = Term:new({
+			cmd = { vim.fs.joinpath(root, "missing-command") },
+			exit_policy = "keep",
+			on_failure = function()
+				failures = failures + 1
+			end,
+		}, function() end)
+		vim.v.errmsg = ""
+		local ok = pcall(term.put, term, "hello", true)
+		vim.wait(50)
+		result = { ok = ok, failures = failures, sent = sent, errmsg = vim.v.errmsg, mode = vim.api.nvim_get_mode().mode }
+	]])
+	assert.same({ ok = true, failures = 1, sent = 0, errmsg = "", mode = "n" }, child.lua_get("result"))
+end
+
+T["a job that cannot start leaves the previously shown terminal in the host"] = function()
+	child.lua([[
+		local shown = Term:new({ cmd = "cat" }, function() end)
+		shown:focus()
+		local failing = Term:new({
+			cmd = { vim.fs.joinpath(root, "missing-command") },
+			exit_policy = "keep",
+			on_failure = function() end,
+		}, function() end)
+		local opened = failing:focus()
+		local window = shown.terminal.window
+		result = {
+			opened = opened,
+			window_valid = window ~= nil and vim.api.nvim_win_is_valid(window),
+			shows_buffer = window ~= nil and vim.api.nvim_win_get_buf(window) == shown.terminal.bufnr,
+			current = require("neoplane.terms.host").current() == shown.terminal,
+			failing_window = failing.terminal.window,
+		}
+	]])
+	assert.same({ opened = false, window_valid = true, shows_buffer = true, current = true }, child.lua_get("result"))
+end
+
 return T

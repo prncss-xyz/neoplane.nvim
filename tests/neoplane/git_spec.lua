@@ -109,4 +109,28 @@ T["remove_worktree forcibly removes the given worktree"] = function()
 	]])
 end
 
+T["default_branch_ref, worktree and dirty read the local repository"] = function()
+	child.lua([[
+		local repo = vim.fs.joinpath(projects, "sample", "master")
+		local feature = vim.fs.joinpath(projects, "sample", "feature")
+		local function git_run(...)
+			local output = vim.fn.system({ "git", "-c", "user.name=test", "-c", "user.email=test@example.com", ... })
+			assert(vim.v.shell_error == 0, output)
+		end
+		git_run("init", "-b", "master", repo)
+		assert(git.default_branch_ref(repo) == nil)
+		git_run("-C", repo, "commit", "--allow-empty", "-m", "initial")
+		git_run("-C", repo, "worktree", "add", "-b", "feature", feature)
+		assert(git.default_branch_ref(feature) == "master")
+		git_run("-C", repo, "branch", "main")
+		assert(git.default_branch_ref(feature) == "main")
+		assert(vim.uv.fs_realpath(git.worktree(feature, "master")) == vim.uv.fs_realpath(repo))
+		assert(vim.uv.fs_realpath(git.worktree(repo, "feature")) == vim.uv.fs_realpath(feature))
+		assert(git.worktree(repo, "main") == nil)
+		assert(not git.dirty(repo) and not git.dirty(feature))
+		vim.fn.writefile({ "new" }, vim.fs.joinpath(feature, "untracked.txt"))
+		assert(git.dirty(feature) and not git.dirty(repo))
+	]])
+end
+
 return T

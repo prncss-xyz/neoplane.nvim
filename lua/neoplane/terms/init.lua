@@ -236,6 +236,7 @@ local function create_and_notify(item, cb, forking)
 		detect_urls = config.detect_urls,
 		auto_scroll = item.auto_scroll,
 		on_success = item.on_success,
+		on_failure = item.on_failure,
 	}, function(event)
 		if event.type == "cwd" then
 			item.cwd = event.value

@@ -32,7 +32,7 @@ end
 function M.get_query_fn(query)
 	return function(item)
 		for k, v in pairs(query) do
-			if k == "prompt" or k == "on_success" then
+			if k == "prompt" or k == "on_success" or k == "on_failure" then
 			elseif type(v) == "function" then
 				if not v(item) then
 					return false

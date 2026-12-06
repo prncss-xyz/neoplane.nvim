@@ -7,7 +7,6 @@ local namespace = vim.api.nvim_create_namespace("neoplane-auto-panel")
 local function close()
 	if state then
 		state.unsubscribe()
-		state.unsubscribe_auto()
 		if vim.api.nvim_win_is_valid(state.win) then
 			vim.api.nvim_win_close(state.win, false)
 		end
@@ -54,17 +53,67 @@ local function create_rows(upcoming, filter, active)
 	return rows, #tasks
 end
 
+local function merge_group(entry)
+	return entry.task.project .. " → " .. (entry.target or "?")
+end
+
+local function create_merge_rows(entries, filter)
+	local precedes = require("neoplane.terms.artifacts.tasks").precedes
+	table.sort(entries, function(left, right)
+		if merge_group(left) ~= merge_group(right) then
+			return merge_group(left) < merge_group(right)
+		end
+		if left.state ~= right.state then
+			return left.state == "running"
+		end
+		return precedes(left.task.parts, right.task.parts)
+	end)
+	local items = panel_utils.filter_rows(
+		vim.tbl_map(function(entry)
+			local details = "  " .. entry.state .. (entry.reason and "  " .. entry.reason or "")
+			return {
+				text = table.concat(entry.task.parts, "/") .. details,
+				name = table.concat(entry.task.parts, "/", 2),
+				details = details,
+				group = merge_group(entry),
+				file = entry.task.path,
+				working = entry.state == "running",
+			}
+		end, entries),
+		filter
+	)
+	local rows = {}
+	local previous
+	for _, item in ipairs(items) do
+		if previous == nil then
+			table.insert(rows, { text = "merge queue:", header = true })
+		end
+		if item.group ~= previous then
+			table.insert(rows, { text = "  " .. item.group, directory = true })
+			previous = item.group
+		end
+		item.text = (item.working and "●   " or "    ") .. item.name .. item.details
+		table.insert(rows, item)
+	end
+	return rows, #items
+end
+
 local function render()
 	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
 		return
 	end
 	local auto = require("neoplane.terms.artifacts.auto")
 	local rows, count = create_rows(auto.upcoming(), state.filter, require("neoplane.terms.artifacts.active"))
+	local merges = vim.tbl_filter(function(entry)
+		return entry.state ~= "skipped"
+	end, require("neoplane.terms.artifacts.merge_queue").entries(require("neoplane.terms.artifacts.tasks").get()))
+	local merge_rows, merge_count = create_merge_rows(merges, state.filter)
 	table.insert(rows, 1, { text = "auto mode: " .. (auto.is_enabled() and "on" or "off"), header = true })
-	if #rows == 1 then
+	if #rows == 1 and merge_count == 0 then
 		table.insert(rows, { text = "No upcoming auto steps" })
 	end
-	table.insert(rows, { text = "count: " .. count })
+	vim.list_extend(rows, merge_rows)
+	table.insert(rows, { text = "count: " .. count + merge_count })
 	state.rows = rows
 	vim.bo[state.buf].modifiable = true
 	vim.api.nvim_buf_set_lines(
@@ -126,12 +175,20 @@ function M.toggle()
 			render()
 		end
 	end
+	local unsubscribers = {
+		require("neoplane.terms.artifacts.tasks").subscribe(refresh),
+		require("neoplane.terms.artifacts.auto").subscribe_auto(refresh),
+		require("neoplane.terms.artifacts.merge_queue").subscribe(refresh),
+	}
 	state = {
 		win = win,
 		buf = buf,
 		rows = {},
-		unsubscribe = require("neoplane.terms.artifacts.tasks").subscribe(refresh),
-		unsubscribe_auto = require("neoplane.terms.artifacts.auto").subscribe_auto(refresh),
+		unsubscribe = function()
+			for _, unsubscribe in ipairs(unsubscribers) do
+				unsubscribe()
+			end
+		end,
 	}
 	local panel = state
 	vim.bo[buf].buftype = "nofile"
@@ -156,7 +213,6 @@ function M.toggle()
 		callback = function()
 			if state == panel then
 				panel.unsubscribe()
-				panel.unsubscribe_auto()
 				state = nil
 			end
 		end,

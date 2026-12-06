@@ -155,12 +155,18 @@ vim.api.nvim_create_autocmd("ExitPre", {
 	end,
 })
 
+---@class neoplane.TermOpts
+---@field on_success? fun(output: table) called with an output reader when the job exits with code 0
+---@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, `reason` when the job could not start
+
+---@param opts neoplane.TermOpts|table
 function Term:new(opts, send, prepare, min_runtime, notify)
 	local instance = setmetatable({
 		send = send,
 		notify = notify,
 		exit_policy = opts.exit_policy or "keep_on_error",
 		on_success = opts.on_success,
+		on_failure = opts.on_failure,
 		cwd = opts.cwd or vim.fn.getcwd(),
 		screen_manifest = opts.screen_manifest,
 		osc_status = opts.osc_status,
@@ -189,6 +195,10 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		end,
 		on_exit = function(terminal, job_id, exit_code)
 			instance:on_exit(terminal, job_id, exit_code)
+		end,
+		on_start_failure = instance.on_failure and function(reason)
+			instance.send({ type = "status", value = "failure" })
+			instance.on_failure(nil, reason)
 		end,
 	})
 
@@ -339,6 +349,9 @@ function Term:on_exit(terminal, _, exit_code)
 		local should_restart = self.restart_requested
 		self.restart_requested = false
 		self.kill_requested = false
+		if not should_restart and self.on_failure then
+			self.on_failure(exit_code)
+		end
 		vim.schedule(function()
 			if terminal.bufnr and vim.api.nvim_buf_is_valid(terminal.bufnr) then
 				vim.bo[terminal.bufnr].modified = false
@@ -361,6 +374,8 @@ function Term:on_exit(terminal, _, exit_code)
 	})
 	if exit_code == 0 and self.on_success then
 		self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
+	elseif exit_code ~= 0 and self.on_failure then
+		self.on_failure(exit_code)
 	end
 	local runtime = self.started_at and (vim.uv.hrtime() - self.started_at) / 1000000 or 0
 	if self.exit_policy ~= "restart" or exit_code == 0 or runtime < self.min_runtime or self.restart_scheduled then
@@ -385,13 +400,16 @@ function Term:toggle()
 	self.terminal:toggle()
 end
 
+---Show the terminal, opening it when it is not visible.
+---@return boolean shown false when its job could not start
 function Term:focus()
-	if not is_visible(self.terminal.window) then
-		if vim.uv.fs_stat(self.cwd) then
-			ensure_dir(self.cwd)
-		end
-		self.terminal:open()
+	if is_visible(self.terminal.window) then
+		return true
 	end
+	if vim.uv.fs_stat(self.cwd) then
+		ensure_dir(self.cwd)
+	end
+	return self.terminal:open()
 end
 
 function Term:is_in_view()
@@ -399,7 +417,9 @@ function Term:is_in_view()
 end
 
 function Term:put(str, start_insert)
-	self:focus()
+	if not self:focus() then
+		return
+	end
 	vim.schedule(function()
 		vim.api.nvim_chan_send(self.terminal.job_id, "\27[200~" .. str .. "\27[201~")
 		if start_insert then

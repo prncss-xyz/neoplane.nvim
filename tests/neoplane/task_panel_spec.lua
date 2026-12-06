@@ -27,6 +27,18 @@ local T = MiniTest.new_set({
 						return {}
 					end,
 				}
+				merge_states = {}
+				package.loaded["neoplane.terms.artifacts.merge_queue"] = {
+					state = function(task)
+						return merge_states[task.cwd]
+					end,
+					subscribe = function(listener)
+						merge_listener = listener
+						return function()
+							merge_listener = nil
+						end
+					end,
+				}
 				package.loaded["neoplane.terms.artifacts.tasks"] = {
 					precedes = require("neoplane.terms.artifacts.tasks").precedes,
 					get = function()
@@ -99,6 +111,102 @@ T["orders tasks like the auto panel and counts tasks without directory rows"] = 
 			"󰉋 10-last",
 			"count: 7",
 		}), vim.inspect(lines))
+	]])
+end
+
+T["marks queued tasks with their merge state and refreshes on merge queue changes"] = function()
+	child.lua([[
+		vim.cmd.cd(checkout("sample", "main"))
+		local tasks = {}
+		for _, name in ipairs({ "held", "plain", "running", "skipped" }) do
+			table.insert(tasks, {
+				parts = { "sample", name },
+				cwd = vim.fs.joinpath(artifacts, "sample", name),
+				status = "ready",
+				logical_status = "ready",
+			})
+		end
+		require("neoplane.terms.artifacts.tasks").get = function() return tasks end
+		require("neoplane.terms.artifacts.statuses").modes = function()
+			return { focus = { "ready" } }
+		end
+		require("neoplane.terms.artifacts.statuses").order = function()
+			return { ready = 1 }
+		end
+		local function at(name)
+			return vim.fs.joinpath(artifacts, "sample", name)
+		end
+		merge_states = {
+			[at("held")] = { state = "waiting", reason = "held: dirty /p/main" },
+			[at("running")] = { state = "waiting" },
+			[at("skipped")] = { state = "skipped" },
+		}
+		require("neoplane.task_panel").toggle()
+		local function rows()
+			return vim.api.nvim_buf_get_lines(0, 2, 6, false)
+		end
+		assert(vim.deep_equal(rows(), {
+			"󰉋 held  [merge waiting, held: dirty /p/main]",
+			"󰉋 plain",
+			"󰉋 running  [merge waiting]",
+			"󰉋 skipped  [merge skipped]",
+		}), vim.inspect(rows()))
+		merge_states[at("running")] = { state = "running" }
+		merge_listener()
+		assert(vim.api.nvim_buf_get_lines(0, 4, 5, false)[1] == "󰉋 running  [merge running]", vim.inspect(rows()))
+		require("neoplane.task_panel").toggle()
+		assert(merge_listener == nil)
+	]])
+end
+
+T["accepting a filtered row finds it after its merge marker changes"] = function()
+	child.lua([[
+		vim.cmd.cd(checkout("sample", "main"))
+		local config = package.loaded["neoplane.config"]
+		config.task_panel.keybindings["/"] = "filter"
+		config.filter = { keybindings = { ["<CR>"] = "accept" } }
+		local tasks = {}
+		for _, name in ipairs({ "alpha", "beta" }) do
+			table.insert(tasks, {
+				parts = { "sample", name },
+				cwd = vim.fs.joinpath(artifacts, "sample", name),
+				status = "ready",
+				logical_status = "ready",
+			})
+		end
+		local index = require("neoplane.terms.artifacts.tasks")
+		index.get = function() return tasks end
+		index.latest = function(candidates, predicate)
+			for _, task in ipairs(candidates) do
+				if predicate(task) then
+					return { path = vim.fs.joinpath(task.cwd, "task.md") }
+				end
+			end
+		end
+		require("neoplane.terms.artifacts.statuses").modes = function()
+			return { focus = { "ready" } }
+		end
+		require("neoplane.terms.artifacts.statuses").order = function()
+			return { ready = 1 }
+		end
+		local opened = {}
+		require("neoplane.helpers.file_windows").open = function(path)
+			table.insert(opened, path)
+		end
+		local alpha = vim.fs.joinpath(artifacts, "sample", "alpha")
+		merge_states = { [alpha] = { state = "waiting" } }
+		require("neoplane.task_panel").toggle()
+		local panel_buf = vim.api.nvim_get_current_buf()
+		press("/")
+		local input = vim.api.nvim_get_current_buf()
+		vim.api.nvim_buf_set_lines(input, 0, -1, false, { "alpha" })
+		vim.api.nvim_exec_autocmds("TextChangedI", { buffer = input })
+		assert(vim.wait(500, function()
+			return vim.api.nvim_buf_get_lines(panel_buf, -2, -1, false)[1] == "count: 1"
+		end))
+		merge_states[alpha] = { state = "running" }
+		assert(vim.fn.maparg("<CR>", "i", false, true).callback)()
+		assert(vim.deep_equal(opened, { vim.fs.joinpath(alpha, "task.md") }), vim.inspect(opened))
 	]])
 end
 

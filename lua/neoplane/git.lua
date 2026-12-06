@@ -479,6 +479,43 @@ function M.merge_to_default()
 	end)
 end
 
+---First of `default_branches` with a local ref in the repository of `cwd`, or nil when none has one.
+---@param cwd string
+---@return string|nil
+function M.default_branch_ref(cwd)
+	for _, branch in ipairs(config.default_branches) do
+		vim.fn.system({ "git", "-C", cwd, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
+		if vim.v.shell_error == 0 then
+			return branch
+		end
+	end
+end
+
+---Worktree of the repository of `cwd` that has `branch` checked out, or nil when none has.
+---@param cwd string
+---@param branch string
+---@return string|nil
+function M.worktree(cwd, branch)
+	local output = vim.fn.systemlist({ "git", "-C", cwd, "worktree", "list", "--porcelain" })
+	assert(vim.v.shell_error == 0, "Cannot list worktrees of " .. cwd)
+	local path
+	for _, line in ipairs(output) do
+		path = line:match("^worktree (.+)$") or path
+		if line == "branch refs/heads/" .. branch then
+			return path
+		end
+	end
+end
+
+---Whether the worktree at `path` has uncommitted changes, untracked files included.
+---@param path string
+---@return boolean
+function M.dirty(path)
+	local output = vim.fn.system({ "git", "-C", path, "status", "--porcelain" })
+	assert(vim.v.shell_error == 0, "Cannot read the status of " .. path)
+	return output ~= ""
+end
+
 function M.create_worktree_from_input(cb)
 	vim.ui.input({ prompt = "Branch name: " }, function(branch)
 		if not branch or branch == "" then

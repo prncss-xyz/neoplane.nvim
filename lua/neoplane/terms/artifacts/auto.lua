@@ -120,16 +120,25 @@ local function trigger(step, task, source)
 	end
 end
 
+---Fire presence-based auto steps for `tasks` and run the merge queue, in the instance holding the auto lock.
+---A step refused because its task is in the merge queue keeps its fired mark as it was.
+---@param tasks table[] indexed tasks
 function M.check(tasks)
 	local steps = auto_steps()
-	local leading = #steps > 0 and acquire()
+	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
+	local merging = merge_queue.enabled()
+	local leading = (#steps > 0 or merging) and acquire()
+	local commands = require("neoplane.terms.artifacts.commands")
 	local next_fired = {}
 	for _, task in ipairs(tasks) do
 		if not task.flat then
+			local queued = merge_queue.is_queued(task.path)
 			for _, step in ipairs(steps) do
 				local source = ready_source(step, task)
-				if source then
-					local key = task.path .. "\0" .. step.name
+				local key = task.path .. "\0" .. step.name
+				if source and queued and commands.forks(step, source) then
+					next_fired[key] = fired[key]
+				elseif source then
 					next_fired[key] = true
 					if leading and not fired[key] then
 						local ok, err = pcall(trigger, step, task, source)
@@ -145,6 +154,9 @@ function M.check(tasks)
 		end
 	end
 	fired = next_fired
+	if leading and merging then
+		merge_queue.evaluate(tasks)
+	end
 end
 
 function M.start()

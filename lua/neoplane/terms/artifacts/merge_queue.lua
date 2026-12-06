@@ -1,0 +1,385 @@
+local M = {}
+
+---@class neoplane.MergeConfig
+---@field cmd? string|string[] Command run in the task worktree; enables the merge queue. Its strings may use `{target_branch}`, `{branch}`, `{message}` and `{cwd}`.
+---@field max_parallel? integer Running merges across all merge targets; defaults to 4.
+---@field poll_interval? integer Milliseconds between re-evaluations while a merge is held; defaults to 30000.
+---@field on_success? fun(vars: { target_branch: string, branch: string, message: string, cwd: string }, output: table) Called after `merged.txt` is written.
+
+---A queued task as the scheduler sees it. Entries sharing `project` and `target` share a merge target.
+---@class neoplane.MergeEntry
+---@field path string
+---@field project string
+---@field branch string
+---@field target? string
+---@field mtime { sec: integer, nsec: integer }
+---@field status? "running"|"skipped"
+---@field cwd? string task worktree, not read by `schedule`
+---@field target_cwd? string worktree with the target checked out, not read by `schedule`
+
+---@class neoplane.MergeState
+---@field task table
+---@field target? string
+---@field state "waiting"|"running"|"skipped"
+---@field reason? string
+
+local running = {}
+local skipped = {}
+local held = {}
+local listeners = {}
+local timer
+
+---Merge settings from `config.merge`, with defaults applied.
+---@return { cmd?: string|string[], max_parallel: integer, poll_interval: integer, on_success?: function }
+function M.settings()
+	---@type neoplane.MergeConfig
+	local merge = require("neoplane.config").merge or {}
+	local function positive(name, default)
+		local value = merge[name] == nil and default or merge[name]
+		assert(
+			type(value) == "number" and value >= 1 and value % 1 == 0,
+			"merge." .. name .. " must be a positive integer"
+		)
+		return value
+	end
+	assert(
+		merge.cmd == nil or type(merge.cmd) == "string" or vim.islist(merge.cmd),
+		"merge.cmd must be a string or an array"
+	)
+	assert(merge.on_success == nil or type(merge.on_success) == "function", "merge.on_success must be a function")
+	return {
+		cmd = merge.cmd,
+		max_parallel = positive("max_parallel", 4),
+		poll_interval = positive("poll_interval", 30000),
+		on_success = merge.on_success,
+	}
+end
+
+---Whether the merge queue runs merges: `merge.cmd` is configured.
+---@return boolean
+function M.enabled()
+	return M.settings().cmd ~= nil
+end
+
+---Whether the task at `task_path` is in the merge queue: a folder task whose folder has `mergeable.txt` and no
+---`merged.txt` on disk. Flat tasks are never queued.
+---@param task_path string
+---@return boolean
+function M.is_queued(task_path)
+	local folder = vim.fs.dirname(task_path)
+	return vim.fs.basename(task_path) == "task.md"
+		and vim.uv.fs_stat(vim.fs.joinpath(folder, "mergeable.txt")) ~= nil
+		and vim.uv.fs_stat(vim.fs.joinpath(folder, "merged.txt")) == nil
+end
+
+local function older(left, right)
+	if left.mtime.sec ~= right.mtime.sec then
+		return left.mtime.sec < right.mtime.sec
+	end
+	if left.mtime.nsec ~= right.mtime.nsec then
+		return left.mtime.nsec < right.mtime.nsec
+	end
+	return left.path < right.path
+end
+
+---Entries to start now. At most one merge runs per (project, target) and `max_parallel` overall. An entry whose
+---branch is the target of another entry waits for it; skipped entries never start. Candidates go oldest
+---`mergeable.txt` first; `hold` is asked only about a candidate that would start, and a held one takes no slot.
+---@param entries neoplane.MergeEntry[]
+---@param max_parallel integer
+---@param hold fun(entry: neoplane.MergeEntry): string|nil reason to hold the entry
+---@return { start: neoplane.MergeEntry[], held: table<string, string> } `held` maps entry paths to reasons
+function M.schedule(entries, max_parallel, hold)
+	local busy = {}
+	local targets = {}
+	local count = 0
+	for _, entry in ipairs(entries) do
+		if entry.target then
+			targets[entry.project .. "\0" .. entry.target] = true
+			if entry.status == "running" then
+				busy[entry.project .. "\0" .. entry.target] = true
+			end
+		end
+		if entry.status == "running" then
+			count = count + 1
+		end
+	end
+	local candidates = vim.tbl_filter(function(entry)
+		return entry.target ~= nil and entry.status == nil and not targets[entry.project .. "\0" .. entry.branch]
+	end, entries)
+	table.sort(candidates, older)
+	local result = { start = {}, held = {} }
+	for _, entry in ipairs(candidates) do
+		if count >= max_parallel then
+			break
+		end
+		local target = entry.project .. "\0" .. entry.target
+		if not busy[target] then
+			local reason = hold(entry)
+			if reason then
+				result.held[entry.path] = reason
+			else
+				busy[target] = true
+				count = count + 1
+				table.insert(result.start, entry)
+			end
+		end
+	end
+	return result
+end
+
+local function notify_listeners()
+	for listener in pairs(listeners) do
+		listener()
+	end
+end
+
+---@param listener fun()
+---@return fun() unsubscribe
+function M.subscribe(listener)
+	listeners[listener] = true
+	return function()
+		listeners[listener] = nil
+	end
+end
+
+local function stamp(path)
+	local stat = vim.uv.fs_stat(vim.fs.joinpath(vim.fs.dirname(path), "mergeable.txt"))
+	return stat and { sec = stat.mtime.sec, nsec = stat.mtime.nsec }
+end
+
+local function stamp_key(mtime)
+	return mtime.sec .. "." .. mtime.nsec
+end
+
+local function is_skipped(entry)
+	return skipped[entry.path] == stamp_key(entry.mtime)
+end
+
+local function skip(entry, reason)
+	running[entry.path] = nil
+	skipped[entry.path] = stamp_key(entry.mtime)
+	vim.notify(
+		string.format("Merge of %s skipped: %s", entry.task.path, reason),
+		vim.log.levels.ERROR,
+		{ title = "Merge queue" }
+	)
+	notify_listeners()
+end
+
+local function refresh()
+	vim.schedule(function()
+		require("neoplane.terms.artifacts.auto").check(require("neoplane.terms.artifacts.tasks").get())
+	end)
+end
+
+---Queue entry of a queued `task`, with the problem that prevents merging it, if any.
+local function resolve_target(task)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local git = require("neoplane.git")
+	local identity = paths.source(task.path)
+	local entry = {
+		task = task,
+		path = task.path,
+		project = task.project,
+		branch = identity.branch,
+		mtime = assert(stamp(task.path), "mergeable.txt disappeared for " .. task.path),
+	}
+	entry.cwd = paths.checkout(task.project, entry.branch)
+	if identity.default or not require("neoplane.terms.artifacts.tasks").fork(task.path) then
+		return entry, "the task does not fork"
+	end
+	if not paths.is_directory(entry.cwd) then
+		return entry, "worktree " .. entry.cwd .. " is missing"
+	end
+	local target = git.default_branch_ref(entry.cwd)
+	if not target then
+		return entry, "no default branch in " .. entry.cwd
+	end
+	entry.target = target
+	entry.target_cwd = git.worktree(entry.cwd, target)
+	if not entry.target_cwd then
+		return entry, "no worktree has " .. target .. " checked out"
+	end
+	return entry
+end
+
+local function entries_for(tasks)
+	local entries = {}
+	local seen = {}
+	for _, task in ipairs(tasks) do
+		if M.is_queued(task.path) then
+			local entry, problem = resolve_target(task)
+			seen[entry.path] = true
+			if running[entry.path] then
+				entry = running[entry.path]
+			else
+				if problem and not is_skipped(entry) then
+					skip(entry, problem)
+				end
+				entry.status = is_skipped(entry) and "skipped" or nil
+			end
+			table.insert(entries, entry)
+		end
+	end
+	for path, entry in pairs(running) do
+		if not seen[path] then
+			table.insert(entries, entry)
+		end
+	end
+	for path, key in pairs(skipped) do
+		local mtime = stamp(path)
+		if not mtime or stamp_key(mtime) ~= key then
+			skipped[path] = nil
+		end
+	end
+	return entries
+end
+
+local function fail(entry, reason)
+	if running[entry.path] == entry then
+		skip(entry, reason)
+		refresh()
+	end
+end
+
+local function finish(entry, settings, vars, output)
+	if running[entry.path] ~= entry then
+		return
+	end
+	local line = vim.trim(output.last_line() or "")
+	if not (#line == 40 or #line == 64) or line:find("%X") then
+		return fail(entry, "the last output line is not a commit hash: " .. line)
+	end
+	local merged = vim.fs.joinpath(entry.task.cwd, "merged.txt")
+	assert(vim.fn.writefile({ line }, merged) == 0, "Could not write " .. merged)
+	running[entry.path] = nil
+	notify_listeners()
+	if settings.on_success then
+		settings.on_success(vars, output)
+	end
+	refresh()
+end
+
+local function expand_cmd(cmd, vars)
+	local apply_template = require("neoplane.terms.artifacts.commands").apply_template
+	if type(cmd) == "table" then
+		return vim.tbl_map(function(item)
+			return apply_template(item, vars)
+		end, cmd)
+	end
+	return apply_template(cmd, vars)
+end
+
+local function launch(entry, settings)
+	local vars = {
+		target_branch = entry.target,
+		branch = entry.branch,
+		message = require("neoplane.terms.artifacts.paths").commit_message(entry.path),
+		cwd = entry.cwd,
+	}
+	entry.status = "running"
+	running[entry.path] = entry
+	local name = "merge:" .. entry.branch
+	local ok, err = pcall(require("neoplane.terms").start, {
+		name = name,
+		key = name,
+		display_name = name,
+		cmd = expand_cmd(settings.cmd, vars),
+		cmd_expanded = true,
+		cwd = entry.cwd,
+		exit_policy = "keep",
+		artifact_dir = entry.task.cwd,
+		artifact_source = entry.path,
+		on_success = function(output)
+			finish(entry, settings, vars, output)
+		end,
+		on_failure = function(code, reason)
+			fail(entry, reason and "the command could not start: " .. reason or "the command exited with code " .. code)
+		end,
+	})
+	if not ok then
+		fail(entry, "the merge could not start: " .. tostring(err))
+	end
+end
+
+local function poll(interval)
+	if next(held) == nil then
+		if timer then
+			timer:stop()
+			timer:close()
+			timer = nil
+		end
+		return
+	end
+	if timer == nil then
+		timer = assert(vim.uv.new_timer())
+		timer:start(interval, interval, refresh)
+	end
+end
+
+---Start every merge the scheduler allows for the queued tasks among `tasks`. Call it only in the instance holding
+---the auto lock. While a merge is held by a dirty worktree, the queue is re-evaluated every `merge.poll_interval`.
+---@param tasks table[] indexed tasks
+function M.evaluate(tasks)
+	local settings = M.settings()
+	assert(settings.cmd, "The merge queue requires merge.cmd")
+	local dirty = {}
+	local function is_dirty(path)
+		if dirty[path] == nil then
+			dirty[path] = require("neoplane.git").dirty(path)
+		end
+		return dirty[path]
+	end
+	local result = M.schedule(entries_for(tasks), settings.max_parallel, function(entry)
+		for _, path in ipairs({ entry.target_cwd, entry.cwd }) do
+			if is_dirty(path) then
+				return "dirty " .. path
+			end
+		end
+	end)
+	local changed = not vim.deep_equal(held, result.held) or #result.start > 0
+	held = result.held
+	for _, entry in ipairs(result.start) do
+		launch(entry, settings)
+	end
+	poll(settings.poll_interval)
+	if changed then
+		notify_listeners()
+	end
+end
+
+---Merge queue state of the indexed `task`, or nil when it is not queued. Only the instance holding the auto lock
+---knows about running, skipped and held merges; elsewhere every queued task is waiting.
+---@param task table
+---@return neoplane.MergeState|nil
+function M.state(task)
+	if running[task.path] then
+		return { task = task, target = running[task.path].target, state = "running" }
+	end
+	if not M.is_queued(task.path) then
+		return nil
+	end
+	local mtime = stamp(task.path)
+	if mtime and skipped[task.path] == stamp_key(mtime) then
+		return { task = task, state = "skipped" }
+	end
+	return { task = task, state = "waiting", reason = held[task.path] and "held: " .. held[task.path] }
+end
+
+---Merge queue state of every queued or running task among `tasks`, with its merge target when it resolves.
+---@param tasks table[]
+---@return neoplane.MergeState[]
+function M.entries(tasks)
+	local result = {}
+	for _, task in ipairs(tasks) do
+		local state = M.state(task)
+		if state then
+			state.target = state.target or resolve_target(task).target
+			table.insert(result, state)
+		end
+	end
+	return result
+end
+
+return M

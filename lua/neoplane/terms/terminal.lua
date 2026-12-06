@@ -13,6 +13,7 @@ local filetype = "neoplane-terminal"
 ---@field on_open? fun(terminal: neoplane.Terminal)
 ---@field on_create? fun(terminal: neoplane.Terminal)
 ---@field on_exit? fun(terminal: neoplane.Terminal, job_id: integer, exit_code: integer)
+---@field on_start_failure? fun(reason: string) reports a job that cannot start, after the terminal is shut down so the next open retries; without it, starting raises instead
 
 ---@class neoplane.Terminal: neoplane.TerminalOpts
 ---@field dir string
@@ -38,6 +39,7 @@ function M.new(opts)
 		on_open = opts.on_open,
 		on_create = opts.on_create,
 		on_exit = opts.on_exit,
+		on_start_failure = opts.on_start_failure,
 	}, Terminal)
 end
 
@@ -92,27 +94,48 @@ local function handle_exit(terminal, bufnr, job_id, exit_code)
 	end
 end
 
+---@return boolean started false when the job could not start and `on_start_failure` is set
+---@return string? reason why the job could not start
 local function start(terminal)
 	local bufnr = terminal.bufnr
-	terminal.job_id = vim.api.nvim_buf_call(bufnr, function()
-		return vim.fn.jobstart(terminal.cmd or vim.o.shell, {
-			term = true,
-			cwd = terminal.dir,
-			env = terminal.env,
-			on_exit = function(job_id, exit_code)
-				handle_exit(terminal, bufnr, job_id, exit_code)
-			end,
-			on_stdout = terminal.auto_scroll and function()
-				scroll_bottom(terminal)
-			end or nil,
-		})
-	end)
-	assert(terminal.job_id > 0, "Failed to start terminal job")
+	local function jobstart()
+		return vim.api.nvim_buf_call(bufnr, function()
+			return vim.fn.jobstart(terminal.cmd or vim.o.shell, {
+				term = true,
+				cwd = terminal.dir,
+				env = terminal.env,
+				on_exit = function(job_id, exit_code)
+					handle_exit(terminal, bufnr, job_id, exit_code)
+				end,
+				on_stdout = terminal.auto_scroll and function()
+					scroll_bottom(terminal)
+				end or nil,
+			})
+		end)
+	end
+	if terminal.on_start_failure then
+		local ok, job_id = pcall(jobstart)
+		if not ok or job_id <= 0 then
+			terminal.job_id = nil
+			return false, ok and "jobstart returned " .. job_id or tostring(job_id)
+		end
+		terminal.job_id = job_id
+	else
+		terminal.job_id = jobstart()
+		assert(terminal.job_id > 0, "Failed to start terminal job")
+	end
 	vim.bo[bufnr].filetype = filetype
 	vim.bo[bufnr].buflisted = false
 	if terminal.on_create then
 		terminal.on_create(terminal)
 	end
+	return true
+end
+
+local function report_start_failure(terminal, reason)
+	terminal:shutdown()
+	terminal.bufnr = nil
+	terminal.on_start_failure(reason)
 end
 
 ---Start the job in the background, reusing the buffer while it is valid.
@@ -120,22 +143,36 @@ function Terminal:spawn()
 	if not has_buffer(self) then
 		create_buffer(self)
 	end
-	start(self)
+	local started, reason = start(self)
+	if not started then
+		report_start_failure(self, reason)
+	end
 end
 
----Show the terminal in the host window, starting a job first when it has no buffer.
+---Show the terminal in the host window, starting a job first when it has no buffer. When the job cannot start,
+---the host shows again what it showed before, and the failure goes to `on_start_failure`.
+---@return boolean shown false when the job could not start
 function Terminal:open()
 	local created = not has_buffer(self)
 	if created then
 		create_buffer(self)
 	end
+	local previous = host.current()
 	host.show(self)
 	if created then
-		start(self)
+		local started, reason = start(self)
+		if not started then
+			if previous and previous ~= self and has_buffer(previous) then
+				host.show(previous)
+			end
+			report_start_failure(self, reason)
+			return false
+		end
 	end
 	if self.on_open then
 		self.on_open(self)
 	end
+	return true
 end
 
 ---Close the host window when it shows this terminal.

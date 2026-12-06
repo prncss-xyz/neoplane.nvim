@@ -63,6 +63,14 @@ local function logical_status(task, status_names)
 		or task.logical_status
 end
 
+local function merge_marker(task)
+	local merge = task and require("neoplane.terms.artifacts.merge_queue").state(task)
+	if not merge then
+		return ""
+	end
+	return "  [merge " .. merge.state .. (merge.reason and ", " .. merge.reason or "") .. "]"
+end
+
 local function create_rows(tasks, statuses, status_names, root_parts)
 	local result = {}
 	local mode_statuses = {}
@@ -120,8 +128,10 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 					local has_children = not vim.tbl_isempty(child.children)
 					local function append_row(task)
 						local icon = task and task.flat and "󰈙" or "󰉋"
+						local label = string.rep("  ", depth) .. icon .. " " .. name
 						table.insert(result, {
-							text = string.rep("  ", depth) .. icon .. " " .. name,
+							text = label .. merge_marker(task),
+							label = label,
 							status = group.name,
 							broken = group.broken,
 							parts = child_parts,
@@ -360,7 +370,7 @@ local function filter_panel()
 			return state == panel
 		end,
 		same = function(row, selected)
-			return row.text == selected.text and row.status == selected.status
+			return (row.label or row.text) == (selected.label or selected.text) and row.status == selected.status
 		end,
 		accept = open_selected,
 	})
@@ -396,11 +406,17 @@ function M.toggle()
 	local panel = state
 	local file_win = get_last_file_win()
 	state.active_file = file_win and vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(file_win)) or nil
-	state.unsubscribe = require("neoplane.terms.artifacts.tasks").subscribe(function()
+	local function refresh()
 		if state == panel and vim.api.nvim_win_is_valid(panel.win) then
 			render()
 		end
-	end)
+	end
+	local unsubscribe_tasks = require("neoplane.terms.artifacts.tasks").subscribe(refresh)
+	local unsubscribe_merges = require("neoplane.terms.artifacts.merge_queue").subscribe(refresh)
+	state.unsubscribe = function()
+		unsubscribe_tasks()
+		unsubscribe_merges()
+	end
 	vim.bo[buf].buftype = "nofile"
 	vim.bo[buf].bufhidden = "wipe"
 	vim.bo[buf].filetype = "neoplane-task-panel"

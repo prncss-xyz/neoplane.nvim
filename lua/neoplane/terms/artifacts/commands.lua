@@ -4,7 +4,12 @@ local paths = require("neoplane.terms.artifacts.paths")
 
 local M = {}
 
-local function apply_template(t, vars)
+---Expand a step template: a function receives `vars`; in a string, each `{key}` becomes `vars[key]`, and keys
+---without a value are left as they are.
+---@param t string|fun(vars: table): any
+---@param vars table
+---@return any
+function M.apply_template(t, vars)
 	if type(t) == "function" then
 		return t(vars)
 	end
@@ -35,7 +40,7 @@ local function resolve_command(command, source, target, step, name, variant, cwd
 	}
 	local function resolve(value)
 		if type(value) == "function" then
-			return resolve(apply_template(value, vars))
+			return resolve(M.apply_template(value, vars))
 		end
 		if type(value) == "table" then
 			local result = {}
@@ -54,16 +59,10 @@ local function resolve_command(command, source, target, step, name, variant, cwd
 			vars.branch = assert(paths.current_branch(cwd), "Cannot determine current branch")
 		end
 		if value:find("{source_branch}", 1, true) then
-			for _, branch in ipairs(config.default_branches) do
-				vim.fn.system({ "git", "-C", cwd, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
-				if vim.v.shell_error == 0 then
-					vars.source_branch = branch
-					break
-				end
-			end
-			assert(rawget(vars, "source_branch"), "Cannot determine default branch")
+			vars.source_branch =
+				assert(require("neoplane.git").default_branch_ref(cwd), "Cannot determine default branch")
 		end
-		return apply_template(value, vars)
+		return M.apply_template(value, vars)
 	end
 	setmetatable(vars, {
 		__index = function(_, key)
@@ -82,13 +81,21 @@ local function task_file(identity)
 	return vim.fs.joinpath(identity.folder, identity.identifier .. ".task.md")
 end
 
+---Whether `step` runs in the forked checkout of the task owning `source`.
+---@param step table
+---@param source string
+---@return boolean
+function M.forks(step, source)
+	local task_forks = require("neoplane.terms.artifacts.tasks").fork(source)
+	return (step.fork == "fork" or step.fork == "required") and task_forks
+end
+
 local function build_step(step, source, target, current_cwd, name, variant)
 	source = vim.fs.abspath(source)
 	target = target and vim.fs.abspath(target) or nil
 	local cwd = current_cwd
 	local identity = paths.source(source, step.source)
-	local task_forks = require("neoplane.terms.artifacts.tasks").fork(source)
-	local fork = (step.fork == "fork" or step.fork == "required") and task_forks
+	local fork = M.forks(step, source)
 	local branch = fork and paths.branch(identity) or paths.default_branch(identity.project)
 	cwd = paths.checkout(identity.project, branch)
 	local result, vars = resolve_command(step.command, source, target, name, step.name, variant, current_cwd)
@@ -228,6 +235,9 @@ local function is_available(step, source, checkout_branch, related)
 		return false
 	end
 	if identity.default and (step.fork == "fork" or step.fork == "required") then
+		return false
+	end
+	if M.forks(step, source) and require("neoplane.terms.artifacts.merge_queue").is_queued(identity.task) then
 		return false
 	end
 	if

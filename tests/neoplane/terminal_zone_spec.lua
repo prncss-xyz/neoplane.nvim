@@ -41,15 +41,21 @@ T["terminal directory change only visits a directory with an open file buffer"] 
 	package.loaded["neoplane.terms.create_term"] = nil
 	local ok, err = pcall(function()
 		local successes = 0
+		local failures = {}
 		local term = require("neoplane.terms.create_term"):new({
 			on_success = function()
 				successes = successes + 1
 			end,
+			on_failure = function(code)
+				table.insert(failures, code)
+			end,
 		}, function() end)
 		term:on_exit({}, 0, 1)
 		assert.same(0, successes)
+		assert.same({ 1 }, failures)
 		term:on_exit({}, 0, 0)
 		assert.same(1, successes)
+		assert.same({ 1 }, failures)
 		local osc = "\27]7;file://localhost" .. dir .. "\7"
 		term:handle_osc(0, osc)
 		vim.wait(100, function()
@@ -65,6 +71,14 @@ T["terminal directory change only visits a directory with an open file buffer"] 
 		end)
 		assert.same(1, ensured)
 		vim.api.nvim_buf_delete(buf, { force = true })
+		local stopped = { shutdown = function() end, spawn = function() end }
+		term.restart_requested = true
+		term:on_exit(stopped, 0, 143)
+		assert.same({ 1 }, failures)
+		term.kill_requested = true
+		term:on_exit(stopped, 0, 143)
+		assert.same({ 1, 143 }, failures)
+		vim.wait(20)
 	end)
 	for _, name in ipairs(modules) do
 		package.loaded[name] = original[name]

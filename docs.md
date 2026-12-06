@@ -13,3 +13,32 @@ require("neoplane").toggle_layout()
 
 `set_layout()` accepts `"float"` or `"split"`; `toggle_layout()` switches between them. After `setup()`, the `:NeoplaneToggleLayout` command does the same. A visible terminal moves to the new layout without restarting its job; later terminal shows use the selected layout. The configured layout remains unchanged. A float terminal hides when focus moves to another non-floating window, such as by clicking it; a split terminal stays open.
 
+
+## Term start flow
+
+`terms.start(query)` (`lua/neoplane/terms/init.lua`) reaches a running job through this chain:
+
+```
+terms.start
+  └─ git.ensure_worktree(cwd)                       async when the worktree must be created
+     └─ get_query_commands ─▶ get_commands           direct match on configured commands returns at once;
+        │                                            otherwise templates.add_commands, async for make, mise, npm
+        └─ make_item                                 confirm prompt and middlewares may be async
+           └─ create_and_notify ─▶ Term:new          history "create" event; Term:new spawns at once only when preparing
+              └─ Term:focus ─▶ Terminal:open ─▶ start ─▶ jobstart
+```
+
+- **Async points:** every step after `terms.start` can run in a later event-loop tick. A `pcall` around `terms.start` catches only errors raised before the first async point. A job-start failure can surface after `terms.start` has returned, so report it through the term's `on_failure` (see below), never through the caller's stack.
+- **Entry paths into a start:**
+  - `Terminal:open`: a shown term with no buffer (first focus, `Term:focus`, `Term:put`, `toggle`).
+  - `Terminal:spawn`: a background start (preparing, `exit_policy = "restart"`, restart without reopen).
+  - `Term:on_exit` restart: `shutdown`, then `open` or `spawn` again.
+  - `Term:new` schedules `attach_status` for the next tick, after `bufnr` exists.
+- **Start failure:**
+  - Without `on_failure`, a failed `jobstart` raises, as it always has.
+  - With `on_failure`, `start` returns false. The terminal shuts down and clears `bufnr`, so the next `open` retries with a fresh buffer. The host shows again the item it showed before (`Terminal:open`), and the term reports `status = "failure"` then `on_failure(nil, reason)`. `Terminal:open` and `Term:focus` return false, and `Term:put` sends nothing.
+- **Host invariants** (`lua/neoplane/terms/host.lua`):
+  - At most one item is shown. `host.current()` returns it, and it is the only item with a `window`.
+  - `host.show(item)` reuses the host window when one is open (the previous item loses `window`), otherwise opens one. Either way it moves the cursor into the host window.
+  - `host.hide()` closes the host window, or blanks it when closing would exit the editor. A `WinClosed` autocmd forgets the shown item when its window closes by other means.
+  - `Terminal:shutdown` hides the host only when this terminal is the one shown, then deletes its buffer.
