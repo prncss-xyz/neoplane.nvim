@@ -252,6 +252,28 @@ T["keeps the focus when the new cwd project is inside the focus"] = function()
 	]])
 end
 
+T["keeps the focus when the cwd changes to the repo of an opened artifact"] = function()
+	child.lua([[
+		local notes = checkout("notes", "main")
+		artifacts = vim.fs.joinpath(notes, "dev", "artifacts")
+		require("neoplane.config").dirs.artifacts = artifacts
+		local project = checkout("first", "main")
+		vim.cmd.cd(project)
+		vim.cmd.edit(vim.fs.joinpath(project, "source.lua"))
+		local file_win = vim.api.nvim_get_current_win()
+		assert(panel_root() == "first")
+		local panel_win = vim.api.nvim_get_current_win()
+		vim.api.nvim_set_current_win(file_win)
+		local file = vim.fs.joinpath(artifacts, "first", "fix-store", "task.md")
+		vim.fn.mkdir(vim.fs.dirname(file), "p")
+		vim.fn.writefile({ "task" }, file)
+		vim.cmd.edit(file)
+		vim.cmd.cd(notes)
+		vim.api.nvim_set_current_win(panel_win)
+		assert(panel_header():match("^(.-) %[") == "first")
+	]])
+end
+
 T["opens on all artifacts for an artifact file without a checkout"] = function()
 	child.lua([[
 		local file = vim.fs.joinpath(artifacts, "orphan", "fix-store", "task.md")

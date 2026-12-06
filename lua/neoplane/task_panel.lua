@@ -483,7 +483,8 @@ function M.toggle()
 	vim.api.nvim_create_autocmd("DirChanged", {
 		group = events,
 		callback = function(args)
-			if state ~= panel then
+			local artifact_cwd = require("neoplane.terms.artifacts.cwd")
+			if state ~= panel or artifact_cwd.contains(vim.api.nvim_buf_get_name(0)) then
 				return
 			end
 			local dir = vim.fs.abspath(args.file)
@@ -491,7 +492,7 @@ function M.toggle()
 			if relative == nil or relative == "." then
 				return
 			end
-			local project_artifacts = require("neoplane.terms.artifacts.cwd").for_project(dir)
+			local project_artifacts = artifact_cwd.for_project(dir)
 			if vim.fs.relpath(panel.root, project_artifacts) == nil then
 				panel.root = project_artifacts
 				render()
