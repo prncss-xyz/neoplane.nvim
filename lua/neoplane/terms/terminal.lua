@@ -13,7 +13,7 @@ local filetype = "neoplane-terminal"
 ---@field on_open? fun(terminal: neoplane.Terminal)
 ---@field on_create? fun(terminal: neoplane.Terminal)
 ---@field on_exit? fun(terminal: neoplane.Terminal, job_id: integer, exit_code: integer)
----@field on_start_failure? fun(reason: string) reports a job that cannot start, after the terminal is shut down so the next open retries; without it, starting raises instead
+---@field on_start_failure? fun(reason: string) reports a job that cannot start; a fresh buffer is deleted so the next open retries, while a reused buffer is retained; without it, starting raises instead
 
 ---@class neoplane.Terminal: neoplane.TerminalOpts
 ---@field dir string
@@ -132,19 +132,22 @@ local function start(terminal)
 	return true
 end
 
-local function report_start_failure(terminal, reason)
-	terminal:shutdown()
+local function report_start_failure(terminal, reason, preserve_buffer)
+	if not preserve_buffer then
+		terminal:shutdown()
+	end
 	terminal.on_start_failure(reason)
 end
 
 ---Start the job in the background, reusing the buffer while it is valid.
 function Terminal:spawn()
-	if not has_buffer(self) then
+	local reused = has_buffer(self)
+	if not reused then
 		create_buffer(self)
 	end
 	local started, reason = start(self)
 	if not started then
-		report_start_failure(self, reason)
+		report_start_failure(self, reason, reused)
 	end
 end
 

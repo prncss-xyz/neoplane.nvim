@@ -372,13 +372,17 @@ function Term:on_exit(terminal, _, exit_code)
 		type = "status",
 		value = exit_code == 0 and "success" or "failure",
 	})
+	local runtime = self.started_at and (vim.uv.hrtime() - self.started_at) / 1000000 or 0
+	local should_restart = self.exit_policy == "restart"
+		and exit_code ~= 0
+		and runtime >= self.min_runtime
+		and not self.restart_scheduled
 	if exit_code == 0 and self.on_success then
 		self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
-	elseif exit_code ~= 0 and self.on_failure then
+	elseif exit_code ~= 0 and not should_restart and self.on_failure then
 		self.on_failure(exit_code)
 	end
-	local runtime = self.started_at and (vim.uv.hrtime() - self.started_at) / 1000000 or 0
-	if self.exit_policy ~= "restart" or exit_code == 0 or runtime < self.min_runtime or self.restart_scheduled then
+	if not should_restart then
 		return
 	end
 	self.restart_scheduled = true
@@ -417,7 +421,7 @@ function Term:is_in_view()
 end
 
 function Term:put(str, start_insert)
-	if not self:focus() then
+	if not self:focus() or not self.terminal.job_id then
 		return
 	end
 	vim.schedule(function()

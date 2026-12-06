@@ -428,19 +428,96 @@ end
 
 T["create_term"]["restarts failed processes in the same buffer"] = function()
 	child.lua([[local marker = vim.fn.tempname()
+		local failures = {}
 		local instance = require("neoplane.terms.create_term"):new({
 			cmd = "test -e " .. marker .. " && cat || { touch " .. marker .. "; exit 1; }",
 			exit_policy = "restart",
+			on_failure = function(code) table.insert(failures, code) end,
 		}, function() end, true, 0)
 		local first = { bufnr = instance.terminal.bufnr, job_id = instance.terminal.job_id }
 		wait_for(function() return instance.terminal.job_id ~= first.job_id end)
 		result = {
 			same_buffer = instance.terminal.bufnr == first.bufnr,
 			new_job_running = is_running(instance.terminal.job_id),
+			failures = failures,
 		}
 	]])
 
-	assert.same({ same_buffer = true, new_job_running = true }, child.lua_get("result"))
+	assert.same({ same_buffer = true, new_job_running = true, failures = {} }, child.lua_get("result"))
+end
+
+T["create_term"]["retains output and reports one failure when a restart cannot start"] = function()
+	child.lua([[
+		local dir = vim.fn.tempname()
+		vim.fn.mkdir(dir, "p")
+		local failures = {}
+		local instance = require("neoplane.terms.create_term"):new({
+			cmd = "printf 'last output\\n'; cd /; rmdir " .. vim.fn.shellescape(dir) .. "; exit 7",
+			cwd = dir,
+			exit_policy = "restart",
+			on_failure = function(code, reason)
+				table.insert(failures, { code = code, reason = reason })
+			end,
+		}, function() end)
+		instance:focus()
+		local bufnr = instance.terminal.bufnr
+		wait_for(function() return #failures > 0 end)
+		vim.wait(100)
+		local valid = vim.api.nvim_buf_is_valid(bufnr)
+		result = {
+			failures = failures,
+			same_buffer = instance.terminal.bufnr == bufnr,
+			output = valid and table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n") or "",
+			visible = instance.terminal:is_open(),
+		}
+	]])
+	local result = child.lua_get("result")
+	assert.same(1, #result.failures)
+	assert.same(nil, result.failures[1].code)
+	assert(type(result.failures[1].reason) == "string")
+	assert.same(true, result.same_buffer)
+	assert(result.output:find("last output", 1, true))
+	assert.same(true, result.visible)
+end
+
+T["create_term"]["put tolerates a retained buffer after a failed restart"] = function()
+	child.lua([[
+		local dir = vim.fn.tempname()
+		vim.fn.mkdir(dir, "p")
+		local failures = 0
+		local instance = require("neoplane.terms.create_term"):new({
+			cmd = "printf 'last output\\n'; cd /; rmdir " .. vim.fn.shellescape(dir) .. "; exit 7",
+			cwd = dir,
+			exit_policy = "restart",
+			on_failure = function() failures = failures + 1 end,
+		}, function() end)
+		instance:focus()
+		local bufnr = instance.terminal.bufnr
+		wait_for(function() return failures == 1 end)
+		local sent = 0
+		local chan_send = vim.api.nvim_chan_send
+		vim.api.nvim_chan_send = function(...)
+			sent = sent + 1
+			return chan_send(...)
+		end
+		result = {}
+		for _, hidden in ipairs({ false, true }) do
+			if hidden then instance.terminal:close() end
+			vim.v.errmsg = ""
+			local ok = pcall(instance.put, instance, "hello", true)
+			vim.wait(100)
+			table.insert(result, {
+				ok = ok,
+				errmsg = vim.v.errmsg,
+				sent = sent,
+				visible = instance.terminal:is_open(),
+				same_buffer = instance.terminal.bufnr == bufnr,
+				output = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n"):find("last output", 1, true) ~= nil,
+			})
+		end
+	]])
+	local expected = { ok = true, errmsg = "", sent = 0, visible = true, same_buffer = true, output = true }
+	assert.same({ expected, expected }, child.lua_get("result"))
 end
 
 T["create_term"]["does not restart successful or short-lived processes"] = function()
@@ -448,17 +525,23 @@ T["create_term"]["does not restart successful or short-lived processes"] = funct
 		result = {}
 		for _, case in ipairs({ { cmd = "exit 0", min_runtime = 0 }, { cmd = "exit 1", min_runtime = 100000 } }) do
 			local exited = false
-			local instance = Term:new({ cmd = case.cmd, exit_policy = "restart" }, function(event)
+			local failures = {}
+			local instance = Term:new({ cmd = case.cmd, exit_policy = "restart", on_failure = function(code)
+				table.insert(failures, code)
+			end }, function(event)
 				exited = exited or event.type == "status"
 			end, true, case.min_runtime)
 			local job_id = instance.terminal.job_id
 			wait_for(function() return exited end)
 			vim.wait(50)
-			table.insert(result, instance.terminal.job_id ~= job_id)
+			table.insert(result, { restarted = instance.terminal.job_id ~= job_id, failures = failures })
 		end
 	]])
 
-	assert.same({ false, false }, child.lua_get("result"))
+	assert.same(
+		{ { restarted = false, failures = {} }, { restarted = false, failures = { 1 } } },
+		child.lua_get("result")
+	)
 end
 
 T["create_term"]["handles OSC 7501 queries and root status reports"] = function()

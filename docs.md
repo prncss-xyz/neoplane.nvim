@@ -36,7 +36,7 @@ terms.start
   - `Term:new` schedules `attach_status` for the next tick, after `bufnr` exists.
 - **Start failure:**
   - Without `on_failure`, a failed `jobstart` raises, as it always has.
-  - With `on_failure`, `start` returns false. The terminal shuts down and clears `bufnr`, so the next `open` retries with a fresh buffer. The host shows again the item it showed before (`Terminal:open`), and the term reports `status = "failure"` then `on_failure(nil, reason)`. `Terminal:open` and `Term:focus` return false, and `Term:put` sends nothing.
+  - With `on_failure`, `start` returns false. A fresh terminal shuts down and clears `bufnr`, so the next `open` retries with a fresh buffer. The host shows again the item it showed before (`Terminal:open`), and the term reports `status = "failure"` then `on_failure(nil, reason)`. `Terminal:open` and `Term:focus` return false, and `Term:put` sends nothing. An automatic restart that cannot start preserves the exited buffer and reports only `on_failure(nil, reason)`.
 - **Host invariants** (`lua/neoplane/terms/host.lua`):
   - At most one item is shown. `host.current()` returns it, and it is the only item with a `window`.
   - `host.show(item)` reuses the host window when one is open (the previous item loses `window`), otherwise opens one. Either way it moves the cursor into the host window.
