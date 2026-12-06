@@ -124,7 +124,10 @@ end
 
 local function notify_listeners()
 	for listener in pairs(listeners) do
-		pcall(listener)
+		local ok, err = pcall(listener)
+		if not ok then
+			vim.notify("Task index listener failed: " .. tostring(err), vim.log.levels.ERROR)
+		end
 	end
 end
 

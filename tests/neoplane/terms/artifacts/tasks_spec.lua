@@ -99,4 +99,24 @@ T["project index follows checkout and git marker creation and deletion"] = funct
 	]])
 end
 
+T["listener errors are reported without preventing other listeners"] = function()
+	child.lua([[
+		local notifications = {}
+		vim.notify = function(message, level)
+			table.insert(notifications, { message = message, level = level })
+		end
+		local calls = 0
+		local unsubscribe = tasks.subscribe(function() error("listener failure") end)
+		tasks.subscribe(function() calls = calls + 1 end)
+		tasks.start()
+		assert(vim.wait(3000, function() return calls == 1 and #notifications == 1 end, 20))
+		assert(notifications[1].message:find("listener failure", 1, true))
+		assert(notifications[1].level == vim.log.levels.ERROR)
+		unsubscribe()
+		write("task.md", { "task" })
+		assert(vim.wait(3000, function() return calls >= 2 end, 20))
+		assert(#notifications == 1)
+	]])
+end
+
 return T
