@@ -35,5 +35,9 @@ _Avoid_: Merge step
 The branch a queued task merges into.
 _Avoid_: Source branch, destination
 
+**Held merge**:
+A queued task whose turn to merge has come but that waits because its worktree or its merge target's worktree has uncommitted changes. It is still waiting, not skipped, and starts once both are clean.
+_Avoid_: Blocked merge, paused merge
+
 **Skipped merge**:
 A queued task whose last merge attempt failed or could not start; it is left out of scheduling until it is marked mergeable again.
