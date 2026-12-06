@@ -423,7 +423,7 @@ T["queue"]["a dirty worktree holds its task and polling starts it once clean"] =
 		local state = queue.state(indexed(feature))
 		assert(state.state == "waiting" and state.reason == "held: dirty " .. main, vim.inspect(state))
 		local listed = queue.entries({ indexed(feature) })
-		assert(#listed == 1 and listed[1].state == "waiting" and listed[1].target == "main", vim.inspect(listed))
+		assert(#listed == 1 and listed[1].state == "waiting", vim.inspect(listed))
 		assert(#timers == 1 and timers[1].running and timers[1].interval == 500, vim.inspect(timers))
 		dirty[main] = nil
 		dirty[worktree] = true
@@ -438,6 +438,72 @@ T["queue"]["a dirty worktree holds its task and polling starts it once clean"] =
 		assert(started[2].cwd == worktree, started[2].cwd)
 		assert(not timers[1].running and timers[1].closed, vim.inspect(timers))
 		assert(#errors() == 0, vim.inspect(notifications))
+	]])
+end
+
+T["queue"]["listing resolves targets asynchronously and refreshes them with the task index"] = function()
+	child.lua([[
+		local feature = folder_task("sample", "feature")
+		mark(feature)
+		local cwd = vim.fs.joinpath(projects, "sample", feature.branch)
+		local function git(...)
+			local args = { "git", "-C", cwd }
+			vim.list_extend(args, { ... })
+			local result = vim.fn.system(args)
+			assert(vim.v.shell_error == 0, result)
+		end
+		git("init", "-b", "main")
+		git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
+		git("branch", "develop")
+		local config = package.loaded["neoplane.config"]
+		config.default_branches = { "missing", "main", "develop" }
+		local sync_system, sync_systemlist = vim.fn.system, vim.fn.systemlist
+		vim.fn.system = function() error("synchronous system call while listing") end
+		vim.fn.systemlist = function() error("synchronous system call while listing") end
+		local tasks = { indexed(feature) }
+		local updates = 0
+		local unsubscribe = queue.subscribe(function() updates = updates + 1 end)
+		assert(queue.entries(tasks)[1].target == nil)
+		for _ = 1, 3 do assert(queue.entries(tasks)[1].target == nil) end
+		assert(vim.wait(3000, function() return queue.entries(tasks)[1].target == "main" end))
+		assert(updates == 1)
+		for _ = 1, 3 do assert(queue.entries(tasks)[1].target == "main") end
+		vim.fn.system, vim.fn.systemlist = sync_system, sync_systemlist
+		git("checkout", "develop")
+		git("branch", "-D", "main")
+		vim.fn.system = function() error("synchronous system call while listing") end
+		vim.fn.systemlist = function() error("synchronous system call while listing") end
+		tasks = { indexed(feature) }
+		assert(queue.entries(tasks)[1].target == nil)
+		assert(vim.wait(3000, function() return queue.entries(tasks)[1].target == "develop" end))
+		assert(updates == 2)
+		unsubscribe()
+		vim.fn.system, vim.fn.systemlist = sync_system, sync_systemlist
+	]])
+end
+
+T["queue"]["an old target lookup cannot overwrite a newer task index"] = function()
+	child.lua([[
+		local feature = folder_task("sample", "feature")
+		mark(feature)
+		local callbacks = {}
+		vim.system = function(_, _, callback)
+			table.insert(callbacks, callback)
+		end
+		local first = { indexed(feature) }
+		local second = { indexed(feature) }
+		local updates = 0
+		local unsubscribe = queue.subscribe(function() updates = updates + 1 end)
+		assert(queue.entries(first)[1].target == nil)
+		assert(queue.entries(second)[1].target == nil)
+		assert(#callbacks == 2)
+		callbacks[1]({ code = 0 })
+		vim.wait(20)
+		assert(queue.entries(second)[1].target == nil and updates == 0)
+		callbacks[2]({ code = 0 })
+		assert(vim.wait(1000, function() return queue.entries(second)[1].target == "main" end))
+		assert(updates == 1)
+		unsubscribe()
 	]])
 end
 

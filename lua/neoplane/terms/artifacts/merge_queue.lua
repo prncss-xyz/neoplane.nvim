@@ -28,6 +28,8 @@ local skipped = {}
 local held = {}
 local listeners = {}
 local timer
+local target_tasks
+local targets = {}
 
 ---Merge settings from `config.merge`, with defaults applied.
 ---@return { cmd?: string|string[], max_parallel: integer, poll_interval: integer, on_success?: function }
@@ -367,15 +369,61 @@ function M.state(task)
 	return { task = task, state = "waiting", reason = held[task.path] and "held: " .. held[task.path] }
 end
 
+local function panel_target(task)
+	local cached = targets[task.path]
+	if cached then
+		return cached.target
+	end
+	cached = {}
+	targets[task.path] = cached
+	local paths = require("neoplane.terms.artifacts.paths")
+	local identity = paths.source(task.path)
+	local cwd = paths.checkout(task.project, identity.branch)
+	if
+		identity.default
+		or not require("neoplane.terms.artifacts.tasks").fork(task.path)
+		or not paths.is_directory(cwd)
+	then
+		return nil
+	end
+	local branches = vim.deepcopy(require("neoplane.config").default_branches)
+	local function find(index)
+		local branch = branches[index]
+		if not branch then
+			return
+		end
+		vim.system(
+			{ "git", "-C", cwd, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch },
+			{},
+			vim.schedule_wrap(function(result)
+				if targets[task.path] ~= cached then
+					return
+				end
+				if result.code == 0 then
+					cached.target = branch
+					notify_listeners()
+				else
+					find(index + 1)
+				end
+			end)
+		)
+	end
+	find(1)
+end
+
 ---Merge queue state of every queued or running task among `tasks`, with its merge target when it resolves.
 ---@param tasks table[]
 ---@return neoplane.MergeState[]
 function M.entries(tasks)
+	if target_tasks ~= tasks then
+		target_tasks = tasks
+		targets = {}
+	end
 	local result = {}
 	for _, task in ipairs(tasks) do
 		local state = M.state(task)
 		if state then
-			state.target = state.target or resolve_target(task).target
+			state.target = state.target or panel_target(task)
 			table.insert(result, state)
 		end
 	end
