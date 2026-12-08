@@ -137,9 +137,6 @@ function M.create(opts, send)
 	end
 
 	function term:toggle()
-		if host.yield_to(view) then
-			return
-		end
 		if view:is_open() then
 			view:close()
 		else

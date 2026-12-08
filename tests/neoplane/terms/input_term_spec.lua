@@ -243,7 +243,7 @@ T["keeps the draft across hide and show by key, toggle, count, picker and term_p
 	}, child.lua_get("result"))
 end
 
-T["hides when a real term is toggled while it is shown"] = function()
+T["replaces the shown item when toggling between input and real terms"] = function()
 	child.lua([[
 		item = open_input()
 		local view = host.current()
@@ -252,22 +252,21 @@ T["hides when a real term is toggled while it is shown"] = function()
 		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
 		real:toggle()
 		result = {
-			hidden = view.window == nil and host.current() == nil,
+			real_shown = host.current() == real.terminal and view.window == nil,
 			draft = lines(buf),
 		}
-		real:toggle()
-		result.real_shown = host.current() == real.terminal
 		item.term:toggle()
-		result.real_hidden_by_input = host.current() == nil
+		result.input_shown = host.current() == view and real.terminal.window == nil
+		result.draft_after_switch = lines(buf)
 		item.term:toggle()
-		result.input_shown = host.current() == view
+		result.closed = host.current() == nil
 	]])
 	assert.same({
-		hidden = true,
-		draft = { "draft" },
 		real_shown = true,
-		real_hidden_by_input = true,
+		draft = { "draft" },
 		input_shown = true,
+		draft_after_switch = { "draft" },
+		closed = true,
 	}, child.lua_get("result"))
 end
 

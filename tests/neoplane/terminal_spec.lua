@@ -299,10 +299,12 @@ for _, case in ipairs(layouts) do
 			b:toggle()
 			result.toggle = {
 				a_window = a.terminal.window,
-				b_window = b.terminal.window,
+				shows_b = vim.api.nvim_win_get_buf(b.terminal.window) == b.terminal.bufnr,
 				visible = visible(),
-				current = current(),
+				current_is_b = current() == b.terminal,
 			}
+			b:toggle()
+			result.closed = { visible = visible(), current = current() }
 			a:toggle()
 			result.show = {
 				current_is_a = current() == a.terminal,
@@ -317,7 +319,8 @@ for _, case in ipairs(layouts) do
 
 		assert.same({
 			focus = { same_host = true, shows_b = true, visible = 1, current_is_b = true },
-			toggle = { visible = 0 },
+			toggle = { shows_b = true, visible = 1, current_is_b = true },
+			closed = { visible = 0 },
 			show = { current_is_a = true, visible = 1 },
 			exited = { visible = 0 },
 		}, child.lua_get("result"))

@@ -172,17 +172,6 @@ function M.release(hosted)
 	end
 end
 
----Close the item shown in the host when it is another one than `hosted`.
----@param hosted neoplane.Hosted
----@return boolean yielded true when another item was shown and has been closed
-function M.yield_to(hosted)
-	if shown == nil or shown == hosted then
-		return false
-	end
-	shown:close()
-	return true
-end
-
 local function is_last_window_of_tabpage(window)
 	if vim.api.nvim_win_get_config(window).relative ~= "" then
 		return false
