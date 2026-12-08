@@ -28,7 +28,7 @@ Ending an input term without handing its draft to anyone.
 _Avoid_: Close (closing only hides)
 
 **Merge queue**:
-The tasks of a project waiting to be merged: those marked mergeable and not yet merged. Merges are only ever started from the merge queue.
+The tasks of a project waiting to be merged: those marked mergeable and not yet merged. Merges are only ever started from the merge queue. A task is marked mergeable at a commit hash, and only a machine whose task worktree has that commit checked out merges it; elsewhere it waits without being skipped.
 _Avoid_: Merge step
 
 **Merge target**:

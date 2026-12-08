@@ -161,7 +161,11 @@ T["queue"] = MiniTest.new_set({
 					end,
 				}
 				dirty = {}
+				heads = {}
 				package.loaded["neoplane.git"] = {
+					head = function(path)
+						return heads[path] or hash
+					end,
 					default_branch_ref = function()
 						return "main"
 					end,
@@ -225,7 +229,7 @@ T["queue"] = MiniTest.new_set({
 				end
 				function mark(task, name, sec)
 					local path = vim.fs.joinpath(task.cwd, name or "mergeable.txt")
-					vim.fn.writefile({ "" }, path)
+					vim.fn.writefile({ hash }, path)
 					if sec then
 						assert(vim.uv.fs_utime(path, sec, sec))
 					end
@@ -323,24 +327,53 @@ end
 T["queue"]["tasks that cannot merge notify once and are skipped"] = function()
 	child.lua([[
 		local unforked = folder_task("sample", "unforked", { task = { "---", "fork: false", "---", "task" } })
-		local missing = folder_task("sample", "missing", { worktree = false })
+		local unhashed = folder_task("sample", "unhashed")
 		local orphan = folder_task("orphan", "feature")
 		vim.fn.delete(vim.fs.joinpath(projects, "orphan", "main"), "d")
-		index = { unforked, missing, orphan }
+		index = { unforked, unhashed, orphan }
 		for _, task in ipairs(index) do
 			mark(task)
 		end
+		vim.fn.writefile({ "abc" }, vim.fs.joinpath(unhashed.cwd, "mergeable.txt"))
 		check()
 		check()
 		assert(#started == 0, vim.inspect(started))
 		local messages = vim.tbl_map(function(item) return item.message end, errors())
 		assert(#messages == 3, vim.inspect(messages))
 		assert(messages[1]:find("does not fork", 1, true), messages[1])
-		assert(messages[2]:find("is missing", 1, true), messages[2])
+		assert(messages[2]:find("does not hold a commit hash: abc", 1, true), messages[2])
 		assert(messages[3]:find("no worktree has main checked out", 1, true), messages[3])
 		for _, task in ipairs(index) do
 			assert(queue.state(indexed(task)).state == "skipped")
 		end
+	]])
+end
+
+T["queue"]["a task whose worktree is missing or at another commit waits quietly for this machine to match"] = function()
+	child.lua([[
+		local missing = folder_task("sample", "missing", { worktree = false })
+		local moved = folder_task("sample", "moved")
+		local worktree = vim.fs.joinpath(projects, "sample", moved.branch)
+		heads[worktree] = string.rep("b", 40)
+		index = { missing, moved }
+		mark(missing)
+		mark(moved)
+		local calls = 0
+		queue.subscribe(function() calls = calls + 1 end)
+		check()
+		check()
+		assert(#started == 0 and #notifications == 0, vim.inspect({ started, notifications }))
+		assert(calls == 1, calls)
+		local state = queue.state(indexed(moved))
+		assert(state.state == "waiting" and state.reason:find("is not at " .. hash, 1, true), vim.inspect(state))
+		state = queue.state(indexed(missing))
+		assert(state.state == "waiting" and state.reason:find("no worktree", 1, true), vim.inspect(state))
+		heads[worktree] = nil
+		check()
+		assert(#started == 1 and started[1].artifact_source == moved.path, vim.inspect(started))
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", missing.branch), "p")
+		check()
+		assert(#started == 1 and queue.state(indexed(missing)).reason == nil, vim.inspect(started))
 	]])
 end
 

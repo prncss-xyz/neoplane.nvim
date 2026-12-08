@@ -507,6 +507,15 @@ function M.worktree(cwd, branch)
 	end
 end
 
+---Commit hash checked out in the worktree at `path`.
+---@param path string
+---@return string
+function M.head(path)
+	local output = vim.fn.system({ "git", "-C", path, "rev-parse", "HEAD" })
+	assert(vim.v.shell_error == 0, "Cannot read HEAD of " .. path)
+	return vim.trim(output)
+end
+
 ---Whether the worktree at `path` has uncommitted changes, untracked files included.
 ---@param path string
 ---@return boolean

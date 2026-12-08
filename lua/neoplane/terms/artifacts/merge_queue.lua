@@ -26,6 +26,7 @@ local M = {}
 local running = {}
 local skipped = {}
 local held = {}
+local elsewhere = {}
 local listeners = {}
 local timer
 local target_tasks
@@ -64,7 +65,8 @@ function M.enabled()
 end
 
 ---Whether the task at `task_path` is in the merge queue: a folder task whose folder has `mergeable.txt` and no
----`merged.txt` on disk. Flat tasks are never queued.
+---`merged.txt` on disk. Flat tasks are never queued. `mergeable.txt` holds the commit hash to merge; only the
+---machine whose task worktree has that commit checked out merges it.
 ---@param task_path string
 ---@return boolean
 function M.is_queued(task_path)
@@ -175,7 +177,12 @@ local function refresh()
 	end)
 end
 
----Queue entry of a queued `task`, with the problem that prevents merging it, if any.
+local function is_hash(text)
+	return (#text == 40 or #text == 64) and not text:find("%X")
+end
+
+---Queue entry of a queued `task`, with the problem that prevents merging it, if any, or the reason this machine
+---leaves it to another one.
 local function resolve_target(task)
 	local paths = require("neoplane.terms.artifacts.paths")
 	local git = require("neoplane.git")
@@ -191,8 +198,15 @@ local function resolve_target(task)
 	if identity.default or not require("neoplane.terms.artifacts.tasks").fork(task.path) then
 		return entry, "the task does not fork"
 	end
+	local wanted = vim.trim(vim.fn.readfile(vim.fs.joinpath(task.cwd, "mergeable.txt"))[1] or "")
+	if not is_hash(wanted) then
+		return entry, "mergeable.txt does not hold a commit hash: " .. wanted
+	end
 	if not paths.is_directory(entry.cwd) then
-		return entry, "worktree " .. entry.cwd .. " is missing"
+		return entry, nil, "no worktree " .. entry.cwd
+	end
+	if git.head(entry.cwd) ~= wanted then
+		return entry, nil, entry.cwd .. " is not at " .. wanted
 	end
 	local target = git.default_branch_ref(entry.cwd)
 	if not target then
@@ -209,19 +223,25 @@ end
 local function entries_for(tasks)
 	local entries = {}
 	local seen = {}
+	elsewhere = {}
 	for _, task in ipairs(tasks) do
 		if M.is_queued(task.path) then
-			local entry, problem = resolve_target(task)
+			local entry, problem, absent = resolve_target(task)
 			seen[entry.path] = true
 			if running[entry.path] then
 				entry = running[entry.path]
+			elseif absent then
+				elsewhere[entry.path] = absent
+				entry = nil
 			else
 				if problem and not is_skipped(entry) then
 					skip(entry, problem)
 				end
 				entry.status = is_skipped(entry) and "skipped" or nil
 			end
-			table.insert(entries, entry)
+			if entry then
+				table.insert(entries, entry)
+			end
 		end
 	end
 	for path, entry in pairs(running) do
@@ -250,7 +270,7 @@ local function finish(entry, settings, vars, output)
 		return
 	end
 	local line = vim.trim(output.last_line() or "")
-	if not (#line == 40 or #line == 64) or line:find("%X") then
+	if not is_hash(line) then
 		return fail(entry, "the last output line is not a commit hash: " .. line)
 	end
 	local merged = vim.fs.joinpath(entry.task.cwd, "merged.txt")
@@ -333,6 +353,7 @@ function M.evaluate(tasks)
 		end
 		return dirty[path]
 	end
+	local previous = elsewhere
 	local result = M.schedule(entries_for(tasks), settings.max_parallel, function(entry)
 		for _, path in ipairs({ entry.target_cwd, entry.cwd }) do
 			if is_dirty(path) then
@@ -340,7 +361,9 @@ function M.evaluate(tasks)
 			end
 		end
 	end)
-	local changed = not vim.deep_equal(held, result.held) or #result.start > 0
+	local changed = not vim.deep_equal(held, result.held)
+		or not vim.deep_equal(previous, elsewhere)
+		or #result.start > 0
 	held = result.held
 	for _, entry in ipairs(result.start) do
 		launch(entry, settings)
@@ -366,7 +389,9 @@ function M.state(task)
 	if mtime and skipped[task.path] == stamp_key(mtime) then
 		return { task = task, state = "skipped" }
 	end
-	return { task = task, state = "waiting", reason = held[task.path] and "held: " .. held[task.path] }
+	local reason = held[task.path] and "held: " .. held[task.path]
+		or elsewhere[task.path] and "elsewhere: " .. elsewhere[task.path]
+	return { task = task, state = "waiting", reason = reason }
 end
 
 local function panel_target(task)
