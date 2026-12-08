@@ -36,7 +36,6 @@ return function(opts, callback)
 						desc = value.description ~= "" and value.description or nil,
 						cmd = { "mise", "run", name },
 						cwd = cwd,
-						exit_policy = "keep",
 					})
 				end
 				callback(definitions)

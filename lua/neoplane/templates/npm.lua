@@ -106,7 +106,6 @@ return function(opts, callback)
 									name = manager .. " install",
 									cmd = { manager, "install" },
 									cwd = root,
-									exit_policy = "keep",
 								})
 								callback(definitions)
 							end

@@ -193,7 +193,7 @@ end
 local function executable_definition(path, cwd)
 	local relative = assert(vim.fs.relpath(dirs.artifacts, path), "Executable must be inside the artifact directory")
 	local name = "script:" .. vim.fs.dirname(relative) .. " " .. vim.fs.basename(relative)
-	return { name = name, cmd = { path }, cwd = cwd, exit_policy = "keep" }
+	return { name = name, cmd = { path }, cwd = cwd }
 end
 
 local function add_task_executables(definitions, task_source, cwd, checkout_branch, related, executables)

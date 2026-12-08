@@ -310,7 +310,6 @@ local function launch(entry, settings)
 		cmd = expand_cmd(settings.cmd, vars),
 		cmd_expanded = true,
 		cwd = entry.cwd,
-		exit_policy = "keep",
 		artifact_dir = entry.task.cwd,
 		artifact_source = entry.path,
 		on_success = function(output)

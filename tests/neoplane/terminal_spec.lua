@@ -65,7 +65,7 @@ T["creates, shows, hides and exits terminals"] = function()
 		require("neoplane.terms")
 		local a = Term:new({ cmd = "cat" }, function() end)
 		local statuses = {}
-		local b = Term:new({ cmd = "read line" }, function(event)
+		local b = Term:new({ cmd = "read line", exit_policy = "keep_on_error" }, function(event)
 			if event.type == "status" then
 				table.insert(statuses, event.value)
 			end
@@ -895,7 +895,6 @@ T["a job that cannot start reports a failure through on_failure, or raises witho
 		local failures, events = {}, {}
 		local term = Term:new({
 			cmd = { vim.fs.joinpath(root, "missing-command") },
-			exit_policy = "keep",
 			on_failure = function(code, reason)
 				table.insert(failures, { code = code, reason = reason })
 			end,
@@ -916,7 +915,7 @@ T["a job that cannot start reports a failure through on_failure, or raises witho
 		end
 		local first = attempt()
 		local second = attempt()
-		local plain = Term:new({ cmd = { vim.fs.joinpath(root, "missing-command") }, exit_policy = "keep" }, function() end)
+		local plain = Term:new({ cmd = { vim.fs.joinpath(root, "missing-command") } }, function() end)
 		local plain_ok, plain_err = pcall(plain.focus, plain)
 		result = {
 			first = first,
@@ -951,7 +950,6 @@ T["put on a term whose job cannot start sends nothing and raises nothing"] = fun
 		end
 		local term = Term:new({
 			cmd = { vim.fs.joinpath(root, "missing-command") },
-			exit_policy = "keep",
 			on_failure = function()
 				failures = failures + 1
 			end,
@@ -970,7 +968,6 @@ T["a job that cannot start leaves the previously shown terminal in the host"] = 
 		shown:focus()
 		local failing = Term:new({
 			cmd = { vim.fs.joinpath(root, "missing-command") },
-			exit_policy = "keep",
 			on_failure = function() end,
 		}, function() end)
 		local opened = failing:focus()

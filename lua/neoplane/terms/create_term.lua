@@ -164,7 +164,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 	local instance = setmetatable({
 		send = send,
 		notify = notify,
-		exit_policy = opts.exit_policy or "keep_on_error",
+		exit_policy = opts.exit_policy or "keep",
 		on_success = opts.on_success,
 		on_failure = opts.on_failure,
 		cwd = opts.cwd or vim.fn.getcwd(),

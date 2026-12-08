@@ -270,7 +270,7 @@ T["queue"]["mergeable starts the merge command without a prompt, and success rec
 		assert(#started == 1, vim.inspect(started))
 		local definition = started[1]
 		local worktree = vim.fs.joinpath(projects, "sample", feature.branch)
-		assert(definition.confirm == nil and definition.exit_policy == "keep", vim.inspect(definition))
+		assert(definition.confirm == nil, vim.inspect(definition))
 		assert(definition.cwd == worktree, definition.cwd)
 		assert(vim.deep_equal(definition.cmd, {
 			"merge", "main", feature.branch, "feat(scope): feature\n\nDid it.", worktree, "{unknown}",

@@ -24,7 +24,6 @@ return function(opts, callback)
 									name = "scripts/" .. script_name,
 									cmd = { path },
 									cwd = cwd,
-									exit_policy = "keep",
 								})
 							end
 						end

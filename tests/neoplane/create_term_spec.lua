@@ -80,7 +80,7 @@ T["create_term"]["reports process exit status"] = function()
 	child.lua([[local events = {}
 		local Term = require("neoplane.terms.create_term")
 		for _, cmd in ipairs({ "exit 0", "exit 1" }) do
-			Term:new({ cmd = cmd, exit_policy = "keep" }, function(event)
+			Term:new({ cmd = cmd }, function(event)
 				table.insert(events, event)
 			end, true)
 			local count = #events
@@ -96,7 +96,7 @@ T["create_term"]["reports process exit status"] = function()
 end
 
 for _, case in ipairs({
-	{ policy = nil, cmd = "exit 0", kept = false },
+	{ policy = nil, cmd = "exit 0", kept = true },
 	{ policy = nil, cmd = "exit 1", kept = true },
 	{ policy = "keep_on_error", cmd = "exit 0", kept = false },
 	{ policy = "keep_on_error", cmd = "exit 1", kept = true },
@@ -309,6 +309,7 @@ T["create_term"]["reattaches status and URL detection when the exited buffer is 
 		local instance = require("neoplane.terms.create_term"):new({
 			cmd = [==[printf 'http://localhost:3000/output\n'; read line]==],
 			detect_urls = true,
+			exit_policy = "keep_on_error",
 		}, function(event)
 			table.insert(events, event)
 		end, true)
