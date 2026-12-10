@@ -42,4 +42,12 @@ T["claude enables OSC status without screen heuristics"] = function()
 	assert.same({ true, true, { "claude" } }, child.lua_get("result"))
 end
 
+T["agents keep their terminal open on error"] = function()
+	child.lua([[
+		package.loaded["neoplane.config"] = { agents = { { name = "claude" } } }
+		result = require("neoplane.middlewares.agents")({ tag = "agent" }).exit_policy
+	]])
+	assert.same("keep_on_error", child.lua_get("result"))
+end
+
 return T

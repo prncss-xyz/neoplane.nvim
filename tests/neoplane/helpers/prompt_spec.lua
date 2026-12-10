@@ -181,4 +181,57 @@ T["creates a task from a visual selection without an input term"] = function()
 	assert.same({ created = "selected text", input_buffers = 0 }, child.lua_get("result"))
 end
 
+T["mark_mergeable writes the checkout head to mergeable.txt once confirmed"] = function()
+	child.lua([[
+		dir = vim.fn.tempname()
+		stub_cwd({
+			context_dir = function() return "/checkout" end,
+			for_checkout = function() return dir end,
+		})
+		package.loaded["neoplane.git"] = { head = function(path) assert(path == "/checkout") return "deadbeef" end }
+		answers = { "n", "y" }
+		vim.ui.input = function(opts, cb)
+			asked = opts.prompt
+			cb(table.remove(answers, 1))
+		end
+		local prompt = require("neoplane.helpers.prompt")
+		prompt.mark_mergeable()
+		result = { declined = vim.uv.fs_stat(dir .. "/mergeable.txt") == nil }
+		prompt.mark_mergeable()
+		result.lines = vim.fn.readfile(dir .. "/mergeable.txt")
+		result.asked = asked
+	]])
+
+	assert.same(
+		{ declined = true, lines = { "deadbeef" }, asked = "Mark current task as mergeable at deadbee? [y/N]: " },
+		child.lua_get("result")
+	)
+end
+
+T["mark_mergeable asks again only when the head moved"] = function()
+	child.lua([[
+		dir = vim.fn.tempname()
+		vim.fn.mkdir(dir, "p")
+		vim.fn.writefile({ "old" }, dir .. "/mergeable.txt")
+		stub_cwd({
+			context_dir = function() return "/checkout" end,
+			for_checkout = function() return dir end,
+		})
+		head = "old"
+		package.loaded["neoplane.git"] = { head = function() return head end }
+		asked = 0
+		vim.ui.input = function(_, cb)
+			asked = asked + 1
+			cb("y")
+		end
+		local prompt = require("neoplane.helpers.prompt")
+		prompt.mark_mergeable()
+		head = "new"
+		prompt.mark_mergeable()
+		result = { asked = asked, lines = vim.fn.readfile(dir .. "/mergeable.txt") }
+	]])
+
+	assert.same({ asked = 1, lines = { "new" } }, child.lua_get("result"))
+end
+
 return T

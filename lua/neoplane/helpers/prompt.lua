@@ -79,6 +79,31 @@ function M.create_artifact_file(filename)
 	end, "Artifact " .. filename)
 end
 
+---After confirmation, mark the current task mergeable at the commit checked out in its checkout: write that hash
+---to `mergeable.txt` in the task's artifact directory. Does nothing when the task is already mergeable at that hash.
+function M.mark_mergeable()
+	local cwd = require("neoplane.terms.artifacts.cwd")
+	local checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
+	local directory = cwd.for_checkout(checkout)
+	local path = vim.fs.joinpath(directory, "mergeable.txt")
+	local hash = require("neoplane.git").head(checkout)
+	if vim.uv.fs_stat(path) and vim.trim(vim.fn.readfile(path)[1] or "") == hash then
+		vim.notify(path .. " already holds " .. hash, vim.log.levels.WARN)
+		return
+	end
+	require("neoplane.helpers.confirm")(
+		"Mark current task as mergeable at " .. hash:sub(1, 7) .. "?",
+		function(confirmed)
+			if not confirmed then
+				return
+			end
+			vim.fn.mkdir(directory, "p")
+			assert(vim.fn.writefile({ hash }, path) == 0, "Failed to write " .. path)
+			vim.notify("Created " .. path, vim.log.levels.INFO)
+		end
+	)
+end
+
 function M.sender(prefix)
 	return function(input, prompt, new_agent, query)
 		input(prompt, function(contents)

@@ -31,7 +31,7 @@ return function(opts)
 	end
 	return vim.tbl_extend("force", {
 		cmd = config.builder(resolved),
-    exit_polity = "keep_on_error",
+		exit_policy = "keep_on_error",
 		auto_scroll = false,
 		writable_dirs = config.writable_dirs,
 		screen_manifest = config.screen_manifest,
