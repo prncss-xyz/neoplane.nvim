@@ -556,6 +556,29 @@ T["deleting its buffer from the last window releases the host"] = function()
 	assert.same({ released = true, real_shown = true, file_kept = true, set_layout = true }, child.lua_get("result"))
 end
 
+T["wiping a real term from the last window releases the host"] = MiniTest.new_set({
+	parametrize = { { "bdelete" }, { "bwipeout" } },
+})
+
+T["wiping a real term from the last window releases the host"]["after deletion"] = function(command)
+	child.lua(string.format([[
+		require("neoplane").set_layout("split")
+		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		real:toggle()
+		vim.cmd.only()
+		vim.cmd.%s({ bang = true, args = { tostring(real.terminal.bufnr) } })
+		next_tick()
+		result = { released = host.current() == nil, closed = not real.terminal:is_open() }
+		vim.cmd.edit(vim.fs.joinpath(dir, "file.txt"))
+		local file_buf = vim.api.nvim_get_current_buf()
+		real:toggle()
+		result.real_shown = host.current() == real.terminal
+		result.file_kept = vim.api.nvim_buf_is_valid(file_buf) and #vim.fn.win_findbuf(file_buf) == 1
+		result.set_layout = pcall(require("neoplane").set_layout, "float")
+	]], command))
+	assert.same({ released = true, closed = true, real_shown = true, file_kept = true, set_layout = true }, child.lua_get("result"))
+end
+
 T["queries scoped by tag or another key skip it"] = function()
 	child.lua([[
 		local picked = {}

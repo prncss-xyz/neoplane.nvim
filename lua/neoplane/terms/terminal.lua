@@ -61,6 +61,7 @@ local function create_buffer(terminal)
 		buffer = bufnr,
 		once = true,
 		callback = function()
+			host.release(terminal)
 			by_bufnr[bufnr] = nil
 		end,
 	})
