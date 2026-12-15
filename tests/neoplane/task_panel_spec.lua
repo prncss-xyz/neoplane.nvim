@@ -252,6 +252,19 @@ T["keeps the focus when the new cwd project is inside the focus"] = function()
 	]])
 end
 
+T["up at the top root focuses the current project"] = function()
+	child.lua([[
+		local project = checkout("utils-mono", "main")
+		vim.cmd.cd(checkout("other", "main"))
+		vim.cmd.edit(vim.fs.joinpath(project, "source.lua"))
+		assert(panel_root() == "other")
+		press("u")
+		assert(panel_header():match("^(.-) %[") == ".")
+		press("u")
+		assert(panel_header() == "utils-mono [focus]")
+	]])
+end
+
 T["keeps the focus when the cwd changes to the repo of an opened artifact"] = function()
 	child.lua([[
 		local notes = checkout("notes", "main")

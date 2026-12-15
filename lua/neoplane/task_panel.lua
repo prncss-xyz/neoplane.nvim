@@ -309,6 +309,7 @@ end
 
 local function up_root()
 	if state.root == state.artifacts then
+		project_root()
 		return
 	end
 	state.root = vim.fs.dirname(state.root)
