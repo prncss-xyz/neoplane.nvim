@@ -192,7 +192,12 @@ T["queue"] = MiniTest.new_set({
 					},
 				}
 				timers = {}
+				local original_new_timer = vim.uv.new_timer
 				vim.uv.new_timer = function()
+					local caller = debug.getinfo(2, "S").source
+					if not caller:find("/lua/neoplane/terms/artifacts/merge_queue.lua", 1, true) then
+						return original_new_timer()
+					end
 					local timer = { running = false }
 					function timer:start(timeout, interval, callback)
 						self.running, self.timeout, self.interval, self.callback = true, timeout, interval, callback

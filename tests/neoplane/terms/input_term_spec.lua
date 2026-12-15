@@ -36,6 +36,9 @@ local T = MiniTest.new_set({
 					end
 					return terms.input(opts)
 				end
+				function open_real_term()
+					return require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+				end
 				function lines(buf)
 					return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 				end
@@ -171,7 +174,7 @@ T["follows the split layout and toggle_layout, keeping its winbar"] = function()
 		result.float_winbar = vim.wo[view.window].winbar:find("Task", 1, true) ~= nil
 		result.current = vim.api.nvim_get_current_win() == view.window
 		local window = view.window
-		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		local real = open_real_term()
 		real:focus()
 		result.reused = real.terminal.window == window
 		result.real_winbar = vim.wo[window].winbar
@@ -249,7 +252,7 @@ T["replaces the shown item when toggling between input and real terms"] = functi
 		local view = host.current()
 		local buf = view.bufnr
 		vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "draft" })
-		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		local real = open_real_term()
 		real:toggle()
 		result = {
 			real_shown = host.current() == real.terminal and view.window == nil,
@@ -520,7 +523,7 @@ T["cancelling it from a second window on its buffer exits insert mode"]["when th
 	elseif state == "taken by another term" then
 		child.lua([[
 			local second = vim.api.nvim_get_current_win()
-			local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+			local real = open_real_term()
 			real:focus()
 			next_tick()
 			vim.cmd.stopinsert()
@@ -547,7 +550,7 @@ T["deleting its buffer from the last window releases the host"] = function()
 		result = { released = host.current() == nil }
 		vim.cmd.edit(vim.fs.joinpath(dir, "file.txt"))
 		local file_buf = vim.api.nvim_get_current_buf()
-		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		local real = open_real_term()
 		real:toggle()
 		result.real_shown = host.current() == real.terminal
 		result.file_kept = vim.api.nvim_buf_is_valid(file_buf) and #vim.fn.win_findbuf(file_buf) == 1
@@ -563,7 +566,7 @@ T["wiping a real term from the last window releases the host"] = MiniTest.new_se
 T["wiping a real term from the last window releases the host"]["after deletion"] = function(command)
 	child.lua(string.format([[
 		require("neoplane").set_layout("split")
-		local real = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		local real = open_real_term()
 		real:toggle()
 		vim.cmd.only()
 		vim.cmd.%s({ bang = true, args = { tostring(real.terminal.bufnr) } })
