@@ -113,12 +113,25 @@ end
 
 T["directory queries"] = MiniTest.new_set()
 
-T["directory queries"]["matches HOME exactly"] = function()
+T["directory queries"]["matches HOME and its ancestors only"] = function()
 	local get_query_fn = require("neoplane.terms.get_query_fn").get_query_fn
-	local filter = get_query_fn({ dir = vim.env.HOME })
+	local filter = get_query_fn({ cwd = vim.env.HOME })
 
-	assert(filter({ dir = vim.env.HOME }))
-	assert(not filter({ dir = vim.fs.joinpath(vim.env.HOME, "unrelated") }))
+	assert(filter({ cwd = vim.env.HOME }))
+	assert(filter({ cwd = vim.fs.dirname(vim.env.HOME) }))
+	assert(not filter({ cwd = vim.fs.joinpath(vim.env.HOME, "unrelated") }))
+end
+
+T["directory queries"]["matches descendants and ancestors of the queried directory"] = function()
+	local get_query_fn = require("neoplane.terms.get_query_fn").get_query_fn
+	local filter = get_query_fn({ cwd = "/tmp/project/sub" })
+
+	assert(filter({ cwd = "/tmp/project/sub" }))
+	assert(filter({ cwd = "/tmp/project/sub/deeper" }))
+	assert(filter({ cwd = "/tmp/project" }))
+	assert(filter({ cwd = "/tmp/project/" }))
+	assert(not filter({ cwd = "/tmp/project/other" }))
+	assert(not filter({ cwd = "/tmp/proj" }))
 end
 
 T["directory queries"]["does not call on_success or on_failure as a filter"] = function()

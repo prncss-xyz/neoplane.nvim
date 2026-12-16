@@ -4,20 +4,31 @@ M.any = function()
 	return true
 end
 
-local function is_dir_match(dir, parent)
-	if type(dir) ~= "string" or type(parent) ~= "string" then
+local function normalize_dir(dir)
+	local normalized = vim.fs.normalize(dir)
+	if normalized ~= "/" then
+		normalized = normalized:gsub("/+$", "")
+	end
+	return normalized
+end
+
+local function is_ancestor(ancestor, dir)
+	return ancestor == dir or vim.startswith(dir, ancestor == "/" and "/" or ancestor .. "/")
+end
+
+local function is_dir_match(dir, query_dir)
+	if type(dir) ~= "string" or type(query_dir) ~= "string" then
 		return false
 	end
-	local normalized_dir = vim.fs.normalize(dir)
-	local normalized_parent = vim.fs.normalize(parent)
-	if normalized_parent ~= "/" then
-		normalized_parent = normalized_parent:gsub("/+$", "")
+	local normalized_dir = normalize_dir(dir)
+	local normalized_query = normalize_dir(query_dir)
+	if is_ancestor(normalized_dir, normalized_query) then
+		return true
 	end
-	if type(vim.env.HOME) == "string" and normalized_parent == vim.fs.normalize(vim.env.HOME) then
-		return normalized_dir == normalized_parent
+	if type(vim.env.HOME) == "string" and normalized_query == vim.fs.normalize(vim.env.HOME) then
+		return false
 	end
-	return normalized_dir == normalized_parent
-		or vim.startswith(normalized_dir, normalized_parent == "/" and "/" or normalized_parent .. "/")
+	return is_ancestor(normalized_query, normalized_dir)
 end
 
 local function matches_dir(query_dir, item_dir)
