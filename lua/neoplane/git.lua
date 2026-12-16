@@ -249,6 +249,8 @@ end
 --- @param on_success fun(worktree_path: string)|nil
 --- @param force boolean|nil  Remove even with tracked changes or untracked files
 function M.remove_worktree(worktree_path, on_success, force)
+	local debug_worktree = require("neoplane.debug_worktree")
+	debug_worktree.start(worktree_path)
 	require("neoplane.terms").kill_in_dir(worktree_path)
 	local fallback_dir = vim.fs.dirname(worktree_path)
 	local function inside(dir)
@@ -270,9 +272,15 @@ function M.remove_worktree(worktree_path, on_success, force)
 	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
 		local path = vim.api.nvim_buf_get_name(bufnr)
 		if path ~= "" and vim.startswith(vim.fs.normalize(path), worktree_path .. "/") then
-			config.bdelete(bufnr)
+			debug_worktree.log("bdelete", bufnr, path)
+			local ok, err = xpcall(config.bdelete, debug.traceback, bufnr)
+			debug_worktree.log("  ->", ok and "ok" or ("ERROR " .. err), "loaded", vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_is_loaded(bufnr))
+			if not ok then
+				error(err, 0)
+			end
 		end
 	end
+	debug_worktree.snapshot("after bdelete")
 	if vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modifiable then
 		vim.cmd.enew()
 	end
@@ -282,6 +290,8 @@ function M.remove_worktree(worktree_path, on_success, force)
 	end
 	table.insert(command, worktree_path)
 	run(command, function(removed, result)
+		debug_worktree.log("git worktree remove", removed, result)
+		debug_worktree.snapshot("after git worktree remove")
 		if not removed then
 			vim.notify("Failed to remove worktree: " .. result, vim.log.levels.ERROR)
 			return
