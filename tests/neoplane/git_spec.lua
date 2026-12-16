@@ -58,7 +58,7 @@ end
 T["an existing upstream is cloned into its default branch directory"] = function()
 	child.lua([[
 		upstream = "develop\n"
-		vim.fn.writefile({ "---", "github: someone/sample-repo", "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
+		vim.fn.writefile({ "---", "remote: someone/sample-repo", "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
 		local checkout = vim.fs.joinpath(projects, "sample", "develop")
 		assert(ensure("sample") == checkout)
 		assert(vim.deep_equal(calls, {

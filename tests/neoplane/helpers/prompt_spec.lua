@@ -130,7 +130,7 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 		artifacts = vim.fn.tempname()
 		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.fn.mkdir(artifacts .. "/project", "p")
-		vim.fn.writefile({ "---", "github: owner/repo", "---" }, artifacts .. "/project/index.md")
+		vim.fn.writefile({ "---", "remote: owner/repo", "---" }, artifacts .. "/project/index.md")
 		target = artifacts .. "/project/scope/sub"
 		package.loaded["neoplane.harness"] = {
 			create_artifact = function(contents, filename, root, target, status)

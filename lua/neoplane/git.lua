@@ -105,7 +105,7 @@ local function obtain(repo, repo_dir, callback)
 end
 
 --- Find the default checkout of a project, cloning or creating its repo when missing.
---- The repo comes from the `github` frontmatter field of the project's artifact index.md.
+--- The repo comes from the `remote` frontmatter field of the project's artifact index.md.
 --- @param project string
 --- @param callback fun(checkout: string|nil)
 function M.ensure_project(project, callback)
