@@ -77,7 +77,7 @@ local T = MiniTest.new_set({
 	},
 })
 
-T["orders tasks like the auto panel and counts tasks without directory rows"] = function()
+T["orders tasks like the auto panel and shows a task with subtasks as one row"] = function()
 	child.lua([[
 		vim.cmd.cd(checkout("sample", "main"))
 		local tasks = {}
@@ -105,7 +105,6 @@ T["orders tasks like the auto panel and counts tasks without directory rows"] = 
 			"  󰉋 x",
 			"  󰉋 2-two",
 			"  󰉋 10-ten",
-			"󰉋 a",
 			"󰉋 z",
 			"󰉋 2-first",
 			"󰉋 10-last",

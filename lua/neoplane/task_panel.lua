@@ -140,12 +140,9 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 							task = task,
 						})
 					end
+					append_row(child.task)
 					if has_children then
-						append_row(nil)
 						append(child, depth + 1, child_parts)
-					end
-					if child.task then
-						append_row(child.task)
 					end
 				end
 			end
