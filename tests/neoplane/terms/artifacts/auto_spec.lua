@@ -445,4 +445,14 @@ T["auto mode reports a failed trigger and stops until re-enabled"] = function()
 	]])
 end
 
+T["marker blocked tasks do not start automatically without blocking configuration"] = function()
+	child.lua([[
+		package.loaded["neoplane.config"].tasks.blocking = nil
+		local item = task()
+		item.blocked = true
+		require("neoplane.terms.artifacts.auto").check({ item })
+		assert(#started == 0)
+	]])
+end
+
 return T

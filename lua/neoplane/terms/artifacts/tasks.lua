@@ -318,7 +318,7 @@ local function finish_rebuild(id, directories, next_files, candidates)
 			end
 			if not vim.startswith(task.logical_status, "ERROR:") then
 				local status = task.status or config.default_status
-				local blocked, indirect_error = false, false
+				local blocked, indirect_error = task.blocked, false
 				for _, dependency in ipairs(dependencies) do
 					local dependency_status = dependency.logical_status
 					if vim.startswith(dependency_status, "ERROR:") then
@@ -331,7 +331,7 @@ local function finish_rebuild(id, directories, next_files, candidates)
 				end
 				if indirect_error then
 					task.logical_status = "ERROR:INDIRECT"
-				elseif blocked and order[status] and order[status] < order[blocking.status] then
+				elseif blocked and blocking and order[status] and order[status] < order[blocking.status] then
 					task.logical_status = blocking.status
 				else
 					task.logical_status = status
@@ -377,6 +377,9 @@ local function finish_rebuild(id, directories, next_files, candidates)
 				candidate.present,
 				forked
 			)
+			candidate.block_reasons =
+				require("neoplane.terms.artifacts.blocks").reasons(candidate.block_present or candidate.present)
+			candidate.blocked = #candidate.block_reasons > 0
 			candidate.logical_status = candidate.status
 			candidate.auto = explicit_auto(text)
 			candidate.dependencies = explicit_dependencies(text)
@@ -450,6 +453,25 @@ local function rebuild()
 				for path in pairs(directory_files) do
 					present[vim.fs.basename(path)] = true
 				end
+				local block_files = { [""] = {} }
+				for name in pairs(present) do
+					local branch = name:match("^(.*)%.task%.md$")
+					if branch then
+						block_files[branch] = {}
+					end
+				end
+				for name in pairs(present) do
+					local stem = name:match("^(.+)%.blocked%.md$") or name:match("^(.+)%.unblocked%.md$")
+					if stem then
+						local owner = ""
+						for branch in pairs(block_files) do
+							if branch ~= "" and #branch > #owner and vim.startswith(stem, branch .. ".") then
+								owner = branch
+							end
+						end
+						block_files[owner][name:sub(#owner + (owner == "" and 1 or 2))] = true
+					end
+				end
 				if directory_files[task_file] then
 					table.insert(candidates, {
 						project = parts[1],
@@ -459,6 +481,7 @@ local function rebuild()
 						path = task_file,
 						files = directory_files,
 						present = present,
+						block_present = block_files[""],
 						flat = false,
 					})
 				end
@@ -481,6 +504,7 @@ local function rebuild()
 							path = path,
 							files = { [path] = true },
 							present = flat_present,
+							block_present = block_files[branch],
 							flat = true,
 						})
 					end

@@ -131,7 +131,7 @@ function M.check(tasks)
 	local commands = require("neoplane.terms.artifacts.commands")
 	local next_fired = {}
 	for _, task in ipairs(tasks) do
-		if not task.flat then
+		if not task.flat and not task.blocked then
 			local queued = merge_queue.is_queued(task.path)
 			for _, step in ipairs(steps) do
 				local source = ready_source(step, task)
@@ -215,7 +215,7 @@ end
 
 local function auto_enabled(task)
 	local step = auto_step(task)
-	if step == nil or settled(task) then
+	if step == nil or task.blocked or settled(task) then
 		return false
 	end
 	return require("neoplane.terms.artifacts.commands").is_enabled({

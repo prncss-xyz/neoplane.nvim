@@ -234,4 +234,25 @@ T["mark_mergeable asks again only when the head moved"] = function()
 	assert.same({ asked = 1, lines = { "new" } }, child.lua_get("result"))
 end
 
+T["block and unblock select a task and active reason"] = function()
+	child.lua([[
+		local dir = vim.fn.tempname()
+		vim.fn.mkdir(dir, "p")
+		local item = { cwd = dir, parts = { "project", "task" }, flat = false, block_reasons = { "access" } }
+		package.loaded["neoplane.task_panel"] = { list_tasks = function() return { item } end }
+		local selections = 0
+		vim.ui.select = function(items, opts, callback)
+			selections = selections + 1
+			callback(items[1])
+		end
+		local prompt = require("neoplane.helpers.prompt")
+		local function input(_, callback) callback("Access") end
+		prompt.block_task()(input, "Block")
+		assert(vim.uv.fs_stat(dir .. "/access.blocked.md"))
+		prompt.unblock_task()(input, "Unblock")
+		assert(vim.uv.fs_stat(dir .. "/access.unblocked.md"))
+		assert(selections == 3)
+	]])
+end
+
 return T

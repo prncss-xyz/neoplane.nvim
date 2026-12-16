@@ -119,4 +119,97 @@ T["listener errors are reported without preventing other listeners"] = function(
 	]])
 end
 
+T["block markers are owned by tasks and update their status"] = function()
+	child.lua([[
+		local config = package.loaded["neoplane.config"].tasks
+		config.status = { { name = "ready" }, { name = "blocked" }, { name = "done" } }
+		config.blocking = { status = "blocked", unblock = { "done" } }
+		write("task.md", { "task" })
+		write("flat.task.md", { "flat" })
+		assert(vim.wait(3000, function() return #tasks.get() == 2 end, 20))
+		local function find(flat)
+			for _, task in ipairs(tasks.get()) do if task.flat == flat then return task end end
+		end
+		local blocks = require("neoplane.terms.artifacts.blocks")
+		blocks.block(find(true), "Need access\nDetails")
+		assert(vim.wait(3000, function() return find(true).blocked end, 20))
+		assert(not find(false).blocked)
+		assert(find(true).logical_status == "blocked")
+		local lines = vim.fn.readfile(folder .. "/flat.need-access.blocked.md")
+		assert(lines[2]:match("^created: %d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$"))
+		assert(lines[3] == lines[2]:gsub("created:", "checked:"))
+		assert(lines[6] == "Need access" and lines[7] == "Details")
+		blocks.block(find(true), "Other reason")
+		assert(vim.wait(3000, function() return #find(true).block_reasons == 2 end, 20))
+		blocks.unblock(find(true), "need-access", "Granted")
+		local unblocked = vim.fn.readfile(folder .. "/flat.need-access.unblocked.md")
+		assert(unblocked[2]:match("^created: %d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$"))
+		assert(unblocked[3] == "---" and unblocked[5] == "Granted")
+		assert(vim.wait(3000, function() return #find(true).block_reasons == 1 end, 20))
+		blocks.unblock(find(true), "other-reason", "Resolved")
+		assert(vim.wait(3000, function() return not find(true).blocked end, 20))
+		assert(find(true).logical_status == "ready")
+		blocks.block(find(true), "Need access")
+		assert(vim.wait(3000, function() return find(true).blocked end, 20))
+		assert(vim.uv.fs_stat(folder .. "/flat.need-access.unblocked.md") == nil)
+	]])
+end
+
+T["overlapping flat task prefixes own only their matching markers"] = function()
+	child.lua([[
+		write("task.md", { "directory" })
+		write("a.task.md", { "first" })
+		write("a.b.task.md", { "second" })
+		assert(vim.wait(3000, function() return #tasks.get() == 3 end, 20))
+		local function find(branch, flat)
+			for _, task in ipairs(tasks.get()) do
+				if task.flat == flat and (not flat or task.branch == branch) then return task end
+			end
+		end
+		local blocks = require("neoplane.terms.artifacts.blocks")
+		blocks.block(find("a.b", true), "Access")
+		assert(vim.wait(3000, function() return find("a.b", true).blocked end, 20))
+		assert(not find("a", true).blocked and not find(nil, false).blocked)
+		blocks.block(find("a", true), "Other")
+		assert(vim.wait(3000, function() return find("a", true).blocked end, 20))
+		assert(vim.deep_equal(find("a", true).block_reasons, { "other" }))
+		blocks.unblock(find("a.b", true), "access", "Granted")
+		assert(vim.wait(3000, function() return not find("a.b", true).blocked end, 20))
+		assert(find("a", true).blocked and not find(nil, false).blocked)
+		blocks.block(find("a.b", true), "Access")
+		assert(vim.wait(3000, function() return find("a.b", true).blocked end, 20))
+		assert(vim.deep_equal(find("a", true).block_reasons, { "other" }))
+		assert(not find(nil, false).blocked)
+	]])
+end
+
+T["markers with a reason matching a task name keep their owner"] = function()
+	child.lua([[
+		write("task.md", { "directory" })
+		write("access.task.md", { "access" })
+		write("a.task.md", { "a" })
+		write("a.b.task.md", { "a.b" })
+		assert(vim.wait(3000, function() return #tasks.get() == 4 end, 20))
+		local function find(branch, flat)
+			for _, task in ipairs(tasks.get()) do
+				if task.flat == flat and (not flat or task.branch == branch) then return task end
+			end
+		end
+		local blocks = require("neoplane.terms.artifacts.blocks")
+		blocks.block(find(nil, false), "Access")
+		blocks.block(find("a", true), "B")
+		assert(vim.wait(3000, function() return find(nil, false).blocked and find("a", true).blocked end, 20))
+		assert(not find("access", true).blocked and not find("a.b", true).blocked)
+		assert(vim.deep_equal(find(nil, false).block_reasons, { "access" }))
+		assert(vim.deep_equal(find("a", true).block_reasons, { "b" }))
+		blocks.unblock(find(nil, false), "access", "Resolved")
+		blocks.unblock(find("a", true), "b", "Resolved")
+		assert(vim.wait(3000, function() return not find(nil, false).blocked and not find("a", true).blocked end, 20))
+		blocks.block(find(nil, false), "Access")
+		blocks.block(find("a", true), "B")
+		assert(vim.wait(3000, function() return find(nil, false).blocked and find("a", true).blocked end, 20))
+		assert(not find("access", true).blocked and not find("a.b", true).blocked)
+	]])
+end
+
 return T

@@ -58,6 +58,49 @@ function M.create_task(remove, directory, project_root)
 	end
 end
 
+local function select_task(task, callback)
+	if task then
+		return callback(task)
+	end
+	vim.ui.select(require("neoplane.task_panel").list_tasks(), {
+		prompt = "Select task",
+		format_item = function(item)
+			return table.concat(item.parts, "/")
+		end,
+	}, callback)
+end
+
+function M.block_task(task)
+	return function(input, prompt)
+		select_task(task, function(selected)
+			if not selected then
+				return
+			end
+			input(prompt, function(contents)
+				require("neoplane.terms.artifacts.blocks").block(selected, contents)
+			end, input_term(selected.cwd))
+		end)
+	end
+end
+
+function M.unblock_task(task)
+	return function(input, prompt)
+		select_task(task, function(selected)
+			if not selected then
+				return
+			end
+			vim.ui.select(selected.block_reasons, { prompt = "Select block reason" }, function(reason)
+				if not reason then
+					return
+				end
+				input(prompt, function(contents)
+					require("neoplane.terms.artifacts.blocks").unblock(selected, reason, contents)
+				end, input_term(selected.cwd))
+			end)
+		end)
+	end
+end
+
 ---Prompt for text, then save it as `filename` in the current artifact directory.
 ---@param filename string A single file name; it must not already exist in the directory.
 function M.create_artifact_file(filename)

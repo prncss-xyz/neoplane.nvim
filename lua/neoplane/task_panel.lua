@@ -426,7 +426,21 @@ function M.toggle()
 	vim.wo[win].signcolumn = "no"
 	vim.wo[win].winfixwidth = true
 	vim.wo[win].wrap = false
+	local function block_action(action)
+		local row = state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+		local prompt = require("neoplane.helpers.prompt")
+		require("neoplane.prompts").run(
+			prompt[action](row and row.task),
+			action == "block_task" and "Block" or "Unblock"
+		)
+	end
 	local operations = {
+		block = function()
+			block_action("block_task")
+		end,
+		unblock = function()
+			block_action("unblock_task")
+		end,
 		filter = filter_panel,
 		create = create_task,
 		next_mode = function()
