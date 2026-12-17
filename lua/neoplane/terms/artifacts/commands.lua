@@ -237,7 +237,7 @@ local function is_available(step, source, checkout_branch, related)
 	if identity.default and (step.fork == "fork" or step.fork == "required") then
 		return false
 	end
-	if M.forks(step, source) and require("neoplane.terms.artifacts.merge_queue").is_queued(identity.task) then
+	if (step.fork == "fork" or step.fork == "required") and require("neoplane.terms.artifacts.merge_queue").blocks_writable(identity.project) then
 		return false
 	end
 	if
