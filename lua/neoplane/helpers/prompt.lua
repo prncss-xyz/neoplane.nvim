@@ -3,9 +3,9 @@ local M = {}
 ---A `read` for `prompts.run` inputs that opens an input term scoped to `cwd`.
 ---@param cwd string
 ---@return fun(prompt: string?, callback: fun(contents: string))
-local function input_term(cwd)
+local function input_term(cwd, actions)
 	return function(prompt, callback)
-		require("neoplane.terms").input({ prompt = prompt or "Task", cwd = cwd, on_submit = callback })
+		require("neoplane.terms").input({ prompt = prompt or "Task", cwd = cwd, on_submit = callback, actions = actions })
 	end
 end
 
@@ -47,7 +47,20 @@ function M.create_task(remove, directory, project_root)
 					end
 					harness.create_artifact(contents, "task.md", root, target, status)
 				end)
-			end, input_term(root))
+			end, input_term(root, {
+				["<C-s>"] = function(set_prompt)
+					local paths = require("neoplane.terms.artifacts.paths")
+					local project = assert(paths.artifact_project(target))
+					local project_dir = paths.project_artifacts(project)
+					paths.select_scope(project, function(scope)
+						local relative = assert(vim.fs.relpath(project_dir, target))
+						local parts = vim.split(relative, "/", { plain = true, trimempty = true })
+						parts[1] = scope
+						target = vim.fs.joinpath(project_dir, unpack(parts))
+						set_prompt(task_title(prompt, target))
+					end)
+				end,
+			}))
 		end
 
 		if directory then

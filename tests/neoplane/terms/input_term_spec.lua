@@ -632,4 +632,14 @@ T["job-only operations are no-ops and never reach the job API"] = function()
 	assert.same({ read = {}, status = "idle", working = false }, child.lua_get("result"))
 end
 
+T["actions update the input prompt"] = function()
+	child.lua([[
+		item = open_input({ actions = { ["<C-s>"] = function(set_prompt) set_prompt("Changed") end } })
+		wait_for(function() return shown_input() end)
+	]])
+	child.type_keys("<C-s>")
+	assert.same("Changed", child.lua_get("item.display_name"))
+	assert.same(true, child.lua_get([[vim.wo.winbar:find("Changed", 1, true) ~= nil]]))
+end
+
 return T

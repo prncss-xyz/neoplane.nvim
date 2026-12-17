@@ -45,6 +45,7 @@ function M.start(worktree_path)
 	end
 	local paths = require("neoplane.terms.artifacts.paths")
 	local dir = vim.fs.joinpath(paths.project_artifacts(paths.project(worktree_path)), "fix worktree gitsigns errors")
+	assert(vim.fn.mkdir(dir, "p") == 1, "Failed to create worktree debug directory")
 	log_path = vim.fs.joinpath(dir, "worktree-debug.log")
 	log("######## remove_worktree", worktree_path)
 	M.snapshot("before")
