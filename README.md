@@ -12,7 +12,7 @@ The lifecycle of a task can be understood as build system that creates target ar
 
 The path of a task directory also determines the name of a branch and the commit message. The plugin takes care of creating and merging worktrees as needed.
 
-A terminal panel monitors the status of active terminals, and send notifications when they change status.
+A terminal panel monitors the status of active terminals, and send notifications when they change status. For a non-default branch, it also shows the first non-empty line after frontmatter when exactly one task file matches the checkout.
 
 A task panel lets you navigate tasks by status and by project.
 

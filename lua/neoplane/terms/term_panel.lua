@@ -152,6 +152,43 @@ local function status_age(term)
 	return math.floor(minutes / 60) .. "h"
 end
 
+local function task_subtitle(dir)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local dirs = neoterm_config.dirs
+	local projects = dirs and dirs.projects
+	if not projects or not dirs.artifacts then
+		return nil
+	end
+	local checkout = vim.fs.root(dir, ".git")
+	if not checkout or not vim.fs.relpath(projects, checkout) or paths.is_default(paths.current_branch(checkout)) then
+		return nil
+	end
+	local matches = vim.tbl_filter(function(path)
+		return require("neoplane.helpers.frontmatter").is_task_file(path)
+	end, paths.artifact_files(checkout))
+	if #matches ~= 1 then
+		return nil
+	end
+	local lines = vim.fn.readfile(matches[1])
+	local start = 1
+	if lines[1] == "---" then
+		for index = 2, #lines do
+			if lines[index] == "---" or lines[index] == "..." then
+				start = index + 1
+				break
+			end
+		end
+		if start == 1 then
+			return nil
+		end
+	end
+	for index = start, #lines do
+		if vim.trim(lines[index]) ~= "" then
+			return lines[index]
+		end
+	end
+end
+
 local function create_rows(items, format, git_statuses, width)
 	local root = { children = {}, items = {} }
 	for _, item in ipairs(items) do
@@ -167,6 +204,7 @@ local function create_rows(items, format, git_statuses, width)
 
 	local rows = {}
 	local seen_urls = {}
+	local subtitles = {}
 	local function append_items(node)
 		table.sort(node.items, function(a, b)
 			local a_key = a.key or ""
@@ -197,6 +235,18 @@ local function create_rows(items, format, git_statuses, width)
 					text = item.title,
 					highlight = "Comment",
 					title = true,
+				})
+			end
+			if subtitles[item.cwd] == nil then
+				subtitles[item.cwd] = task_subtitle(item.cwd) or false
+			end
+			if subtitles[item.cwd] then
+				table.insert(rows, {
+					instance_count = item.instance_count,
+					item = item,
+					text = subtitles[item.cwd],
+					highlight = "Comment",
+					task_subtitle = true,
 				})
 			end
 			for _, url in ipairs(item.term.url or {}) do
@@ -415,6 +465,7 @@ local function render(state)
 				row.instance_count == previous_row.instance_count
 				and row.cwd == previous_row.cwd
 				and row.title == previous_row.title
+				and row.task_subtitle == previous_row.task_subtitle
 				and row.url == previous_row.url
 			then
 				target = index
@@ -554,6 +605,7 @@ local function open(query, history, subscribe, create_in_dir)
 					return row.instance_count == selected.instance_count
 						and row.cwd == selected.cwd
 						and row.title == selected.title
+						and row.task_subtitle == selected.task_subtitle
 						and row.url == selected.url
 				end,
 				accept = function()

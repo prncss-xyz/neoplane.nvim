@@ -16,6 +16,51 @@ local T = MiniTest.new_set({
 
 T["terminal panel"] = MiniTest.new_set()
 
+T["terminal panel"]["shows a unique task subtitle below the title"] = function()
+	child.lua([[
+		local dir = vim.fn.tempname()
+		vim.fn.mkdir(dir .. "/.git", "p")
+		local task = dir .. "/task.md"
+		vim.fn.writefile({ "---", "status: ready", "---", "", "Task description" }, task)
+		package.loaded["neoplane.config"] = { dirs = { projects = dir, artifacts = dir }, term_panel = { width = 24, keybindings = {} } }
+		local files = { task }
+		local branch = "feature"
+		package.loaded["neoplane.terms.artifacts.paths"] = {
+			current_branch = function() return branch end,
+			is_default = function(branch) return branch == "main" end,
+			artifact_files = function() return files end,
+		}
+		local item = { key = "shell", instance_count = 1, display_name = "shell", cwd = dir, title = "Shell title", term = {} }
+		local history = { filter = function() return { item } end }
+		local panel = require("neoplane.terms.term_panel")
+		local function subscribe() return function() end end
+		panel.open(history, subscribe)
+		local buf = vim.api.nvim_get_current_buf()
+		local first = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		panel.toggle({}, history, subscribe)
+		files = { task, dir .. "/other.task.md" }
+		panel.open(history, subscribe)
+		local multiple = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+		panel.toggle({}, history, subscribe)
+		files = { task }
+		branch = "main"
+		panel.open(history, subscribe)
+		local default = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+		panel.toggle({}, history, subscribe)
+		branch = "feature"
+		files = {}
+		panel.open(history, subscribe)
+		result = { first = first, multiple = multiple, default = default, none = vim.api.nvim_buf_get_lines(0, 0, -1, false) }
+		vim.fn.delete(dir, "rf")
+	]])
+	local result = child.lua_get("result")
+	assert.same("Shell title", result.first[#result.first - 1])
+	assert.same("Task description", result.first[#result.first])
+	assert.same("Shell title", result.multiple[#result.multiple])
+	assert.same("Shell title", result.default[#result.default])
+	assert.same("Shell title", result.none[#result.none])
+end
+
 T["terminal panel"]["toggles a filtered side panel and focuses the selected terminal"] = function()
 	child.lua([[
 		local focused = {}
