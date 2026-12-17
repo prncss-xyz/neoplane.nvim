@@ -161,6 +161,73 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 	}, child.lua_get("created"))
 end
 
+T["changes task scope from the input term"] = function()
+	child.lua([[
+		stub_cwd({})
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.fn.mkdir(artifacts .. "/project/existing", "p")
+		package.loaded["neoplane.harness"] = {
+			create_artifact = function(_, _, _, target) created = target end,
+		}
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
+		choice = "existing"
+		vim.ui.select = function(items, opts, cb)
+			if opts.prompt == "Select scope" then
+				local index = choice == "new" and #items or 1
+				cb(items[index], index)
+			else cb(items[1], 1) end
+		end
+		vim.ui.input = function(_, cb) cb("new") end
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc/sub", "/root"))
+	]])
+	wait_input()
+	child.type_keys("<C-s>")
+	assert.same(true, child.lua_get([[vim.wo.winbar:find("existing/sub", 1, true) ~= nil]]))
+	child.lua([[choice = "new"]])
+	child.type_keys("<C-s>")
+	assert.same(true, child.lua_get([[vim.wo.winbar:find("new/sub", 1, true) ~= nil]]))
+	child.type_keys("task", "<C-CR>")
+	eventually([[created ~= nil]])
+	assert.same(child.lua_get([[artifacts .. "/project/new/sub"]]), child.lua_get("created"))
+end
+
+T["submits a task to an existing scope named like the new scope option"] = function()
+	child.lua([[
+		stub_cwd({})
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.fn.mkdir(artifacts .. "/project/New scope…", "p")
+		package.loaded["neoplane.harness"] = {
+			create_artifact = function(_, _, _, target) created = target end,
+		}
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
+		vim.ui.select = function(items, _, cb) cb(items[1], 1) end
+		vim.ui.input = function() asked = true end
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc/sub", "/root"))
+	]])
+	wait_input()
+	child.type_keys("<C-s>", "task", "<C-CR>")
+	eventually([[created ~= nil]])
+	assert.same(child.lua_get([[artifacts .. "/project/New scope…/sub"]]), child.lua_get("created"))
+	assert.same(vim.NIL, child.lua_get("asked"))
+end
+
+T["cancelling scope selection creates no directory"] = function()
+	child.lua([[
+		stub_cwd({})
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.ui.select = function(items, _, cb) cb(items[#items], #items) end
+		vim.ui.input = function(_, cb) cb(nil) end
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc", "/root"))
+	]])
+	wait_input()
+	child.type_keys("<C-s>", "<C-c>")
+	eventually([[input_buffers() == 0]])
+	assert.same(true, child.lua_get([[vim.uv.fs_stat(artifacts) == nil]]))
+end
+
 T["creates a task from a visual selection without an input term"] = function()
 	child.lua([[
 		stub_cwd({})

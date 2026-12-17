@@ -60,6 +60,32 @@ function M.task_directory(path)
 	return #parts == 1 and vim.fs.joinpath(path, "misc") or path
 end
 
+function M.select_scope(project, callback)
+	local root = M.project_artifacts(project)
+	local scopes = {}
+	if M.is_directory(root) then
+		for name, kind in vim.fs.dir(root) do
+			if kind == "directory" then
+				table.insert(scopes, name)
+			end
+		end
+	end
+	table.sort(scopes)
+	table.insert(scopes, "New scope…")
+	vim.ui.select(scopes, { prompt = "Select scope" }, function(scope, index)
+		if index == #scopes then
+			vim.ui.input({ prompt = "New scope: " }, function(name)
+				if name and name ~= "" then
+					assert(name ~= "." and name ~= ".." and not name:find("/"), "Scope must be a directory name")
+					callback(name)
+				end
+			end)
+		elseif scope then
+			callback(scope)
+		end
+	end)
+end
+
 function M.github_repo(project)
 	local index = vim.fs.joinpath(M.project_artifacts(project), "index.md")
 	local remote = vim.fn.filereadable(index) == 1 and require("neoplane.yaml").read_file(index).remote or nil

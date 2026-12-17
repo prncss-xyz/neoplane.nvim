@@ -10,6 +10,7 @@ local hide_keys = { "<Esc>", "q" }
 ---@class neoplane.InputTermOpts
 ---@field prompt string shown as the input term's display name and in its winbar
 ---@field cwd? string used for query matching and term_panel grouping; defaults to HOME
+---@field actions? table<string, fun(set_prompt: fun(prompt: string))>
 ---@field on_submit fun(contents: string) receives the draft on Submit, at most once and never after Cancel
 
 ---@param prompt string
@@ -120,6 +121,15 @@ function M.create(opts, send)
 		teardown()
 	end
 
+	local item
+	local function set_prompt(prompt)
+		view.winbar = winbar(prompt)
+		item.display_name = prompt
+		if view:is_open() then
+			vim.wo[view.window].winbar = view.winbar
+		end
+	end
+
 	local term = {}
 
 	---Show the input term in the host and focus it; with `insert`, enter insert mode once displayed.
@@ -216,13 +226,20 @@ function M.create(opts, send)
 		end, { buffer = bufnr, silent = true, nowait = true })
 	end
 
-	return {
+	for key, action in pairs(opts.actions or {}) do
+		vim.keymap.set({ "n", "i" }, key, function()
+			action(set_prompt)
+		end, { buffer = bufnr, silent = true })
+	end
+
+	item = {
 		key = "input",
 		display_name = opts.prompt,
 		cwd = opts.cwd or vim.env.HOME,
 		status = "idle",
 		term = term,
 	}
+	return item
 end
 
 return M
