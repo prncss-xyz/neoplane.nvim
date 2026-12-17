@@ -455,4 +455,23 @@ T["marker blocked tasks do not start automatically without blocking configuratio
 	]])
 end
 
+T["queued merges block writable auto steps across the project until cleared"] = function()
+	child.lua([[
+		local auto = require("neoplane.terms.artifacts.auto")
+		package.loaded["neoplane.config"].steps = {
+			{ name = "write", fork = "fork", source = "task.md", auto = {}, command = { cmd = "write" } },
+		}
+		local other = vim.fs.joinpath(artifacts, "sample", "other")
+		vim.fn.mkdir(other, "p")
+		vim.fn.writefile({ "task" }, vim.fs.joinpath(other, "task.md"))
+		vim.fn.writefile({ "hash" }, vim.fs.joinpath(other, "mergeable.txt"))
+		local queued = { project = "sample", path = vim.fs.joinpath(other, "task.md"), flat = true }
+		auto.check({ task(), queued })
+		assert(#started == 0)
+		vim.fn.delete(vim.fs.joinpath(other, "mergeable.txt"))
+		auto.check({ task(), queued })
+		assert(#started == 1, vim.inspect(started))
+	]])
+end
+
 return T

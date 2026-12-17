@@ -76,6 +76,33 @@ function M.is_queued(task_path)
 		and vim.uv.fs_stat(vim.fs.joinpath(folder, "merged.txt")) == nil
 end
 
+function M.blocks_writable(project)
+	for _, entry in pairs(running) do
+		if entry.project == project then
+			return true
+		end
+	end
+	local function visit(dir)
+		local handle = vim.uv.fs_scandir(dir)
+		if not handle then
+			return false
+		end
+		if vim.uv.fs_stat(vim.fs.joinpath(dir, "task.md")) and M.is_queued(vim.fs.joinpath(dir, "task.md")) then
+			return true
+		end
+		while true do
+			local name, kind = vim.uv.fs_scandir_next(handle)
+			if not name then
+				return false
+			end
+			if kind == "directory" and not vim.startswith(name, ".") and visit(vim.fs.joinpath(dir, name)) then
+				return true
+			end
+		end
+	end
+	return visit(vim.fs.joinpath(require("neoplane.config").dirs.artifacts, project))
+end
+
 local function older(left, right)
 	if left.mtime.sec ~= right.mtime.sec then
 		return left.mtime.sec < right.mtime.sec

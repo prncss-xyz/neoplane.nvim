@@ -21,3 +21,5 @@ When working in an interactive manner, bindings let you send strings and prompts
 Most features of this plugin are not AI specific and can be used as a very configurable terminal manager. For example I use it to launch and restart dev servers.
 
 Tasks can have multiple block reasons. A `{reason}.blocked.md` file marks an active reason until a matching `{reason}.unblocked.md` exists; flat task files prefix both names with the task name. When task names overlap, the longest matching flat task name that leaves a nonempty reason owns the marker. Block markers record UTC `created` and `checked` timestamps, and unblock markers record `created`. Blocking the same reason again removes its unblock marker. The task panel exposes `block` and `unblock` operations for configurable keybindings; the prompt helpers `block_task` and `unblock_task` also select a task when none is supplied. Active blocks stop automatic steps and use the configured blocking status where applicable.
+
+Writable steps (`fork = "fork"` or `fork = "required"`) are unavailable while any task in the project has a queued or running merge. Automatic steps wait until the merge queue clears.
