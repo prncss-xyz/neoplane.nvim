@@ -12,6 +12,7 @@ function M.setup(config)
 	vim.api.nvim_create_user_command("NeoplaneToggleLayout", M.toggle_layout, {
 		desc = "Switch the terminal layout between float and split",
 	})
+	vim.schedule(require("neoplane.debug_worktree").install)
 end
 
 ---Set the terminal layout for every terminal until Neovim exits; the config keeps its default.
