@@ -98,7 +98,7 @@ local function build_step(step, source, target, current_cwd, name, variant)
 	local fork = M.forks(step, source)
 	local branch = fork and paths.branch(identity) or paths.default_branch(identity.project)
 	cwd = paths.checkout(identity.project, branch)
-	local result, vars = resolve_command(step.command, source, target, name, step.name, variant, current_cwd)
+	local result, vars = resolve_command(step.command, source, target, step.name, name, variant, current_cwd)
 	vars.cwd = cwd
 	if step.command == nil then
 		result = {}
@@ -187,6 +187,8 @@ local function definition(step, source, cwd, variant)
 	local name = paths.step_name(identity, step, variant)
 	local task = build_step(step, source, target, cwd, name, variant)
 	task.name = name
+	task.step_source = source
+	task.step_label = variant and step.name .. ":" .. variant or step.name
 	return task
 end
 
@@ -310,7 +312,7 @@ function M.for_file(opts)
 		return definitions
 	end
 	for _, configured_step in ipairs(opts.steps or {}) do
-		local step, selected_source = available_step(configured_step, ctx, opts.ignore_targets)
+		local step, selected_source = available_step(configured_step, ctx)
 		if step then
 			for _, variant in ipairs(step.variants or { false }) do
 				table.insert(definitions, definition(step, selected_source, ctx.cwd, variant or nil))
@@ -332,18 +334,19 @@ function M.for_file(opts)
 	return definitions
 end
 
+local function has_variant(step, variant)
+	if variant == nil then
+		return step.variants == nil
+	end
+	return vim.tbl_contains(step.variants or {}, variant)
+end
+
 ---Whether `step` with `variant` would be offered for `opts.file` from `opts.cwd`, without building it.
 ---@param opts { cwd?: string, file: string, step: table, variant?: string }
 ---@return boolean
 function M.is_enabled(opts)
 	local ctx = context(opts)
-	if ctx == nil or available_step(opts.step, ctx) == nil then
-		return false
-	end
-	if opts.variant == nil then
-		return opts.step.variants == nil
-	end
-	return vim.tbl_contains(opts.step.variants or {}, opts.variant)
+	return ctx ~= nil and available_step(opts.step, ctx) ~= nil and has_variant(opts.step, opts.variant)
 end
 
 local function link(definition)
@@ -356,9 +359,35 @@ local function link(definition)
 	end
 end
 
+---Set the `step` frontmatter entry of the markdown file `path` to `label`. A buffer with unsaved changes is
+---edited in place; otherwise the file is written and a loaded buffer reloaded.
+---@param path string
+---@param label string
+local function record_step(path, label)
+	local yaml = require("neoplane.yaml")
+	local bufnr = vim.fn.bufnr(path)
+	local loaded = bufnr ~= -1 and vim.api.nvim_buf_is_loaded(bufnr)
+	if loaded and vim.bo[bufnr].modified then
+		local frontmatter = yaml.read(bufnr)
+		frontmatter.step = label
+		return yaml.write(bufnr, frontmatter)
+	end
+	local frontmatter = yaml.read_file(path)
+	frontmatter.step = label
+	yaml.write_file(path, frontmatter)
+	if loaded then
+		vim.api.nvim_buf_call(bufnr, function()
+			vim.cmd("silent edit!")
+		end)
+	end
+end
+
 local function run_ready(definition, forking)
 	if definition.refusal then
 		return vim.notify(definition.refusal, vim.log.levels.ERROR)
+	end
+	if definition.step_source and vim.endswith(definition.step_source, ".md") then
+		record_step(definition.step_source, definition.step_label)
 	end
 	if definition.tag == nil and definition.cmd == nil then
 		if definition.on_success then
@@ -425,52 +454,24 @@ function M.run(definition)
 	end)
 end
 
-function M.select_for_current_file(resume)
-	local file = vim.api.nvim_buf_get_name(0)
+local function current_cwd(file)
 	local cwd = require("neoplane.terms.artifacts.cwd").context_dir()
 	if cwd == nil then
 		local project = paths.artifact_project(file)
 		cwd = project and paths.checkout(project, paths.default_branch(project)) or vim.fn.getcwd()
 	end
-	local steps = config.steps
-	if resume then
-		steps = vim.tbl_filter(function(step)
-			return type(step.command) == "table" and step.command.tag == "agent"
-		end, steps)
-	end
-	local definitions = M.for_file({
-		cwd = cwd,
-		file = file,
-		steps = steps,
-		ignore_targets = resume,
-	})
-	if not resume and vim.fn.filereadable(file) == 1 and vim.fn.executable(file) == 1 then
+	return cwd
+end
+
+function M.select_for_current_file()
+	local file = vim.api.nvim_buf_get_name(0)
+	local cwd = current_cwd(file)
+	local definitions = M.for_file({ cwd = cwd, file = file, steps = config.steps })
+	if vim.fn.filereadable(file) == 1 and vim.fn.executable(file) == 1 then
 		table.insert(definitions, { name = "exec", cmd = { vim.fs.abspath(file) }, cwd = cwd })
 	end
-	if resume then
-		definitions = vim.tbl_filter(function(item)
-			return item.tag == "agent"
-		end, definitions)
-		for index, item in ipairs(definitions) do
-			definitions[index] = {
-				tag = item.tag,
-				title = item.title,
-				agent = item.agent,
-				resume = true,
-				name = item.name,
-				cwd = item.cwd,
-				checkout_project = item.checkout_project,
-				checkout_branch = item.checkout_branch,
-				refusal = item.refusal,
-				artifact_dir = item.artifact_dir,
-				artifact_source = item.artifact_source,
-				task_path = item.task_path,
-				task_project = item.task_project,
-			}
-		end
-	end
 	vim.ui.select(definitions, {
-		prompt = resume and "Resume Buffer Step: " or "Start Buffer Step: ",
+		prompt = "Start Buffer Step: ",
 		format_item = function(definition_)
 			return definition_.name
 		end,
@@ -480,6 +481,63 @@ function M.select_for_current_file(resume)
 		end
 		M.run(definition_)
 	end)
+end
+
+---Copy of `configured` whose source is the one name matching `file`, or nil when the step does not take `file`.
+local function step_for_file(configured, file)
+	local step = vim.deepcopy(configured)
+	if step.source == nil then
+		return step
+	end
+	for _, name in ipairs(type(step.source) == "table" and step.source or { step.source }) do
+		if step_matches_source({ source = name, target = step.target }, file) then
+			step.source = name
+			return step
+		end
+	end
+end
+
+---Resume the agent session of the step recorded in the `step` frontmatter entry of the current buffer.
+function M.resume_current_file()
+	local file = vim.fs.abspath(vim.api.nvim_buf_get_name(0))
+	local label = require("neoplane.yaml").read(0).step
+	if label == nil then
+		return vim.notify("No step recorded in " .. file, vim.log.levels.WARN)
+	end
+	assert(type(label) == "string", "Frontmatter step must be a string")
+	local name, variant = label:match("^([^:]+):(.+)$")
+	name = name or label
+	local configured = vim.iter(config.steps or {}):find(function(step)
+		return step.name == name
+	end)
+	if configured == nil then
+		return vim.notify("Unknown step " .. name, vim.log.levels.ERROR)
+	end
+	local ctx = context({ cwd = current_cwd(file), file = file })
+	local step = step_for_file(configured, file)
+	local available = ctx and step and has_variant(step, variant) and available_step(step, ctx, true)
+	if not available then
+		return vim.notify("Step " .. label .. " is not available for " .. file, vim.log.levels.ERROR)
+	end
+	local item = definition(available, ctx.source, ctx.cwd, variant)
+	if item.tag ~= "agent" then
+		return vim.notify("Step " .. label .. " is not an agent step", vim.log.levels.ERROR)
+	end
+	M.run({
+		tag = item.tag,
+		title = item.title,
+		agent = item.agent,
+		resume = true,
+		name = item.name,
+		cwd = item.cwd,
+		checkout_project = item.checkout_project,
+		checkout_branch = item.checkout_branch,
+		refusal = item.refusal,
+		artifact_dir = item.artifact_dir,
+		artifact_source = item.artifact_source,
+		task_path = item.task_path,
+		task_project = item.task_project,
+	})
 end
 
 return M

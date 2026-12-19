@@ -48,10 +48,10 @@ T["expands variants in string and function templates"] = function()
 			cwd = cwd,
 			file = source,
 			steps = {
-				{ name = "var", fork = "fork", source = "task.md", variants = { "a", "b" }, command = { cmd = "echo {variant}", title = "{step}", skill = "{name}" } },
+				{ name = "var", fork = "fork", source = "task.md", variants = { "a", "b" }, command = { cmd = "echo {variant}", title = "{name}", skill = "{step}" } },
 				{ name = "fn", fork = "fork", source = "task.md", variants = { "a", "b" }, command = function(vars)
 					template_vars = vars
-					return { cmd = vars.variant .. " " .. vars.step }
+					return { cmd = vars.variant .. " " .. vars.name }
 				end, on_success = function(vars, output) callback_vars, callback_output = vars, output end },
 			},
 		})
@@ -62,7 +62,7 @@ T["expands variants in string and function templates"] = function()
 		assert(callback_vars == template_vars)
 		assert(definitions[1].skill == "var")
 		assert(definitions[2].skill == "var")
-		assert(template_vars.name == "fn")
+		assert(template_vars.step == "fn")
 		assert(callback_vars.source == '"' .. source .. '"')
 		assert(template_vars.message == "feat(scope): feature")
 		assert(callback_vars.message == "feat(scope): feature")
@@ -124,6 +124,104 @@ T["expands variants in string and function templates"] = function()
 		{ name = "fn:a:<branch>:feature", cmd = "a fn:a:<branch>:feature" },
 		{ name = "fn:b:<branch>:feature", cmd = "b fn:b:<branch>:feature" },
 	}, child.lua_get("result"))
+end
+
+T["running a step records its name and variant in the source frontmatter"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local cwd = vim.fs.joinpath(projects, "sample", "main")
+		local source = vim.fs.joinpath(artifacts, "sample", "feature", "task.md")
+		vim.fn.mkdir(cwd, "p")
+		vim.fn.mkdir(vim.fs.dirname(source), "p")
+		vim.fn.writefile({ "body" }, source)
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+		}
+		local commands = require("neoplane.terms.artifacts.commands")
+		local function run(index)
+			local definitions = commands.for_file({
+				cwd = cwd,
+				file = source,
+				executables = false,
+				steps = {
+					{ name = "plain", source = "task.md" },
+					{ name = "pick", source = "task.md", variants = { "a", "b" } },
+				},
+			})
+			commands.run(definitions[index])
+		end
+		run(2)
+		created = vim.fn.readfile(source)
+		vim.fn.writefile({ "---", "status: ready", "step: old", "---", "", "body" }, source)
+		run(1)
+		overridden = require("neoplane.yaml").read_file(source)
+		vim.cmd.edit(source)
+		run(3)
+		buffer = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+		modified = vim.bo.modified
+		saved = vim.fn.readfile(source)
+		recorded = require("neoplane.yaml").read_file(source).step
+		vim.api.nvim_buf_set_lines(0, -1, -1, false, { "unsaved" })
+		run(1)
+		unsaved_buffer = require("neoplane.yaml").read(0).step
+		unsaved_file = require("neoplane.yaml").read_file(source).step
+	]])
+	MiniTest.expect.equality(child.lua_get("created"), { "---", "step: pick:a", "---", "", "body" })
+	MiniTest.expect.equality(child.lua_get("overridden"), { status = "ready", step = "plain" })
+	MiniTest.expect.equality(child.lua_get("buffer"), child.lua_get("saved"))
+	MiniTest.expect.equality(child.lua_get("modified"), false)
+	MiniTest.expect.equality(child.lua_get("recorded"), "pick:b")
+	MiniTest.expect.equality(child.lua_get("unsaved_buffer"), "plain")
+	MiniTest.expect.equality(child.lua_get("unsaved_file"), "pick:b")
+end
+
+T["resuming reads the step recorded in the current buffer"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local cwd = vim.fs.joinpath(projects, "sample", "main")
+		local source = vim.fs.joinpath(artifacts, "sample", "feature", "task.md")
+		vim.fn.mkdir(cwd, "p")
+		vim.fn.mkdir(vim.fs.dirname(source), "p")
+		vim.fn.writefile({ "body" }, source)
+		vim.fn.writefile({ "done" }, vim.fs.joinpath(vim.fs.dirname(source), "plan.md"))
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+			steps = {
+				{ name = "plan", source = "task.md", target = "plan.md", variants = { "a", "b" }, command = { tag = "agent", title = "{name}", prompt = "plan" } },
+				{ name = "shell", source = "task.md", command = "echo" },
+			},
+		}
+		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return cwd end }
+		local commands = require("neoplane.terms.artifacts.commands")
+		local runs, notified = {}, {}
+		commands.run = function(item) table.insert(runs, item) end
+		vim.notify = function(_, level) table.insert(notified, level) end
+		vim.cmd.edit(source)
+		local function resume(step)
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, step and { "---", "step: " .. step, "---" } or { "body" })
+			commands.resume_current_file()
+		end
+		resume(nil)
+		resume("missing")
+		resume("plan")
+		resume("plan:c")
+		resume("shell")
+		resume("plan:b")
+		result = { notified = notified, runs = vim.tbl_map(function(item)
+			return { name = item.name, title = item.title, resume = item.resume, prompt = item.prompt }
+		end, runs) }
+	]])
+	local levels = child.lua_get("vim.log.levels")
+	MiniTest.expect.equality(child.lua_get("result"), {
+		notified = { levels.WARN, levels.ERROR, levels.ERROR, levels.ERROR, levels.ERROR },
+		runs = { { name = "plan:b:main:feature", title = "plan:b:main:feature", resume = true } },
+	})
 end
 
 T["steps opt into forking and task fork false uses the default checkout"] = function()
@@ -208,17 +306,23 @@ T["required steps refuse the default branch when the task does not fork, includi
 			vim.fn.delete(cwd, "rf")
 			cwd = vim.fs.joinpath(projects, "sample", branch)
 			vim.fn.mkdir(cwd, "p")
-			vim.fn.writefile({ "---", "fork: false", "---", "task" }, source)
+			local lines = { "---", "fork: false", "step: merge", "---", "task" }
+			vim.fn.writefile(lines, source)
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
 			for _, resume in ipairs({ false, true }) do
 				local notified
 				vim.notify = function(message, level) notified = { message, level } end
 				vim.ui.select = function(items, _, callback)
 					assert(#items == 1)
-					assert(items[1].refusal:find("default branch " .. branch, 1, true))
 					callback(items[1])
 				end
-				commands.select_for_current_file(resume)
+				if resume then
+					commands.resume_current_file()
+				else
+					commands.select_for_current_file()
+				end
 				assert(notified and notified[2] == vim.log.levels.ERROR)
+				assert(notified[1]:find("default branch " .. branch, 1, true), notified[1])
 			end
 		end
 		vim.fn.delete(root, "rf")
@@ -267,16 +371,22 @@ T["steps prepare their checkout before starting, including resumes and default b
 			if case.fork == "required" then
 				vim.fn.mkdir(projects .. "/sample/" .. case.branch, "p")
 			end
-			vim.fn.writefile(case.task_fork == false and { "---", "fork: false", "---" } or { "task" }, file)
+			local lines = case.task_fork == false and { "---", "fork: false", "step: do", "---" } or { "---", "step: do", "---" }
+			vim.fn.writefile(lines, file)
 			config.steps = { { name = "do", source = "task.md", fork = case.fork, command = { tag = "agent", prompt = "do" } } }
 			for _, resume in ipairs({ false, true }) do
 				project_ready, checkout_ready, ensured, started = nil, nil, nil, nil
 				vim.api.nvim_buf_set_name(0, file)
+				vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
 				vim.ui.select = function(items, _, callback)
 					assert(#items == 1)
 					callback(items[1])
 				end
-				commands.select_for_current_file(resume)
+				if resume then
+					commands.resume_current_file()
+				else
+					commands.select_for_current_file()
+				end
 				assert(project_ready and not checkout_ready and not started)
 				project_ready(projects .. "/sample/master")
 				assert(ensured == projects .. "/sample/" .. case.branch, ensured)
@@ -415,17 +525,18 @@ T["source arrays prefer the last existing file and target arrays block on any fi
 				vim.tbl_extend("force", step, { command = { tag = "agent", prompt = "implement" } }),
 			}
 			package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return cwd end }
-			vim.api.nvim_buf_set_name(0, task)
-			local selections = 0
-			vim.ui.select = function(items)
-				selections = selections + 1
-				assert(#items == 1)
-				assert(items[1].resume == true)
-				assert(items[1].artifact_source == plan)
-				assert(items[1].prompt == nil)
-			end
-			commands.select_for_current_file(true)
-			assert(selections == 1)
+			vim.cmd.edit(plan)
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { "---", "step: implement", "---" })
+			local runs = {}
+			local run = commands.run
+			commands.run = function(item) table.insert(runs, item) end
+			commands.resume_current_file()
+			commands.run = run
+			assert(#runs == 1)
+			assert(runs[1].resume == true)
+			assert(runs[1].artifact_source == plan)
+			assert(runs[1].prompt == nil)
+			vim.cmd("bwipeout!")
 			vim.fn.delete(path)
 		end
 		vim.fn.delete(plan)
