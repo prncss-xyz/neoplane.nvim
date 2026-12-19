@@ -169,11 +169,24 @@ local function active_task_line()
 	return selected
 end
 
+---Tasks without subtasks: a task with subtasks shows only as an ancestor of its subtasks.
+local function leaf_tasks(tasks)
+	local parents = {}
+	for _, task in ipairs(tasks) do
+		for length = 1, #task.parts - 1 do
+			parents[table.concat(task.parts, "/", 1, length)] = true
+		end
+	end
+	return vim.tbl_filter(function(task)
+		return not parents[table.concat(task.parts, "/")]
+	end, tasks)
+end
+
 local function render()
 	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
 		return
 	end
-	state.tasks = require("neoplane.terms.artifacts.tasks").get()
+	state.tasks = leaf_tasks(require("neoplane.terms.artifacts.tasks").get())
 	local relative_root = assert(vim.fs.relpath(state.artifacts, state.root))
 	local root_parts = relative_root == "." and {} or vim.split(relative_root, "/", { plain = true })
 	local statuses = assert(state.mode_statuses[state.mode], "Unknown task panel mode: " .. state.mode)

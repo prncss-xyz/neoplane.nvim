@@ -77,24 +77,25 @@ local T = MiniTest.new_set({
 	},
 })
 
-T["orders tasks like the auto panel and shows a task with subtasks as one row"] = function()
+T["orders tasks like the auto panel and shows a task with subtasks only as their ancestor"] = function()
 	child.lua([[
 		vim.cmd.cd(checkout("sample", "main"))
 		local tasks = {}
 		for _, path in ipairs({ "10-last", "2-first", "z", "a", "a/10-ten", "a/2-two", "a/x" }) do
+			local status = path == "a" and "done" or "ready"
 			table.insert(tasks, {
 				parts = vim.split("sample/" .. path, "/"),
 				cwd = vim.fs.joinpath(artifacts, "sample", path),
-				status = "ready",
-				logical_status = "ready",
+				status = status,
+				logical_status = status,
 			})
 		end
 		require("neoplane.terms.artifacts.tasks").get = function() return tasks end
 		require("neoplane.terms.artifacts.statuses").modes = function()
-			return { focus = { "ready" } }
+			return { focus = { "ready", "done" } }
 		end
 		require("neoplane.terms.artifacts.statuses").order = function()
-			return { ready = 1 }
+			return { ready = 1, done = 2 }
 		end
 		require("neoplane.task_panel").toggle()
 		local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
@@ -108,7 +109,7 @@ T["orders tasks like the auto panel and shows a task with subtasks as one row"] 
 			"󰉋 z",
 			"󰉋 2-first",
 			"󰉋 10-last",
-			"count: 7",
+			"count: 6",
 		}), vim.inspect(lines))
 	]])
 end

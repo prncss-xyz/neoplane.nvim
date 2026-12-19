@@ -14,7 +14,7 @@ The path of a task directory also determines the name of a branch and the commit
 
 A terminal panel monitors the status of active terminals, and send notifications when they change status. For a non-default branch, it also shows the first non-empty line after frontmatter when exactly one task file matches the checkout.
 
-A task panel lets you navigate tasks by status and by project.
+A task panel lets you navigate tasks by status and by project. A task with subtasks is not listed itself; it only appears as the ancestor of its subtasks.
 
 When working in an interactive manner, bindings let you send strings and prompts to relevant terminals or artifact files.
 
