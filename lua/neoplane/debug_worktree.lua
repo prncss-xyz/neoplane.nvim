@@ -163,9 +163,9 @@ function M.install()
 	})
 end
 
-function M.start(worktree_path)
+function M.start(label, worktree_path)
 	M.install()
-	log("######## remove_worktree", worktree_path)
+	log("########", label, worktree_path)
 	M.snapshot("before")
 end
 

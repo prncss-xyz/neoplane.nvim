@@ -329,6 +329,11 @@ local function launch(entry, settings)
 	}
 	entry.status = "running"
 	running[entry.path] = entry
+	require("neoplane.debug_worktree").start("merge", entry.cwd)
+	local vacated, problem = pcall(require("neoplane.git").vacate_worktree, entry.cwd)
+	if not vacated then
+		return fail(entry, "could not vacate " .. entry.cwd .. ": " .. tostring(problem))
+	end
 	local name = "merge:" .. entry.branch
 	local ok, err = pcall(require("neoplane.terms").start, {
 		name = name,
@@ -337,6 +342,7 @@ local function launch(entry, settings)
 		cmd = expand_cmd(settings.cmd, vars),
 		cmd_expanded = true,
 		cwd = entry.cwd,
+		hidden = true,
 		exit_policy = "keep_on_error",
 		artifact_dir = entry.task.cwd,
 		artifact_source = entry.path,

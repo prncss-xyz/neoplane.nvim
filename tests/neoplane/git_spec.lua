@@ -109,6 +109,34 @@ T["remove_worktree forcibly removes the given worktree"] = function()
 	]])
 end
 
+T["vacate_worktree kills its terminals, moves cwds out and closes only its buffers"] = function()
+	child.lua([[
+		local killed
+		package.loaded["neoplane.terms"] = { kill_in_dir = function(dir) killed = dir end }
+		package.loaded["neoplane.config"].bdelete = function(bufnr)
+			vim.api.nvim_buf_delete(bufnr, { force = true })
+		end
+		local worktree = vim.fs.joinpath(projects, "sample", "feature")
+		local sibling = vim.fs.joinpath(projects, "sample", "feature-other")
+		vim.fn.mkdir(vim.fs.joinpath(worktree, "sub"), "p")
+		vim.fn.mkdir(sibling, "p")
+		vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(sibling, "kept.txt")))
+		local kept = vim.api.nvim_get_current_buf()
+		vim.cmd.split(vim.fn.fnameescape(vim.fs.joinpath(worktree, "sub", "file.txt")))
+		local closed = vim.api.nvim_get_current_buf()
+		vim.cmd.lcd(vim.fn.fnameescape(vim.fs.joinpath(worktree, "sub")))
+		vim.cmd.cd(vim.fn.fnameescape(worktree))
+		git.vacate_worktree(worktree)
+		assert(killed == worktree, killed)
+		assert(not vim.api.nvim_buf_is_valid(closed))
+		assert(vim.api.nvim_buf_is_valid(kept))
+		assert(vim.fn.getcwd(-1, -1) == vim.fs.dirname(worktree), vim.fn.getcwd(-1, -1))
+		for _, win in ipairs(vim.api.nvim_list_wins()) do
+			assert(vim.fn.getcwd(win) == vim.fs.dirname(worktree), vim.fn.getcwd(win))
+		end
+	]])
+end
+
 T["default_branch_ref, worktree and dirty read the local repository"] = function()
 	child.lua([[
 		local repo = vim.fs.joinpath(projects, "sample", "master")

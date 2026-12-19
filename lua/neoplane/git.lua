@@ -244,13 +244,11 @@ function M.create_worktree(branch, on_success)
 	end)
 end
 
---- Remove a worktree: kill its terminals, move windows and cwd out of it, close its buffers.
+--- Prepare a worktree for removal by another process: kill its non-artifact terminals, move windows and cwd out
+--- of it, close its buffers.
 --- @param worktree_path string
---- @param on_success fun(worktree_path: string)|nil
---- @param force boolean|nil  Remove even with tracked changes or untracked files
-function M.remove_worktree(worktree_path, on_success, force)
+function M.vacate_worktree(worktree_path)
 	local debug_worktree = require("neoplane.debug_worktree")
-	debug_worktree.start(worktree_path)
 	require("neoplane.terms").kill_in_dir(worktree_path)
 	local fallback_dir = vim.fs.dirname(worktree_path)
 	local function inside(dir)
@@ -284,6 +282,16 @@ function M.remove_worktree(worktree_path, on_success, force)
 	if vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modifiable then
 		vim.cmd.enew()
 	end
+end
+
+--- Remove a worktree after vacating it (see `vacate_worktree`).
+--- @param worktree_path string
+--- @param on_success fun(worktree_path: string)|nil
+--- @param force boolean|nil  Remove even with tracked changes or untracked files
+function M.remove_worktree(worktree_path, on_success, force)
+	local debug_worktree = require("neoplane.debug_worktree")
+	debug_worktree.start("remove_worktree", worktree_path)
+	M.vacate_worktree(worktree_path)
 	local command = { "git", "-C", worktree_path, "worktree", "remove" }
 	if force then
 		table.insert(command, "--force")

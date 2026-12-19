@@ -162,7 +162,11 @@ T["queue"] = MiniTest.new_set({
 				}
 				dirty = {}
 				heads = {}
+				vacated = {}
 				package.loaded["neoplane.git"] = {
+					vacate_worktree = function(path)
+						table.insert(vacated, { path = path, started = #started })
+					end,
 					head = function(path)
 						return heads[path] or hash
 					end,
@@ -275,8 +279,9 @@ T["queue"]["mergeable starts the merge command without a prompt, and success rec
 		assert(#started == 1, vim.inspect(started))
 		local definition = started[1]
 		local worktree = vim.fs.joinpath(projects, "sample", feature.branch)
-		assert(definition.confirm == nil and definition.exit_policy == "keep_on_error", vim.inspect(definition))
+		assert(definition.confirm == nil and definition.hidden and definition.exit_policy == "keep_on_error", vim.inspect(definition))
 		assert(definition.cwd == worktree, definition.cwd)
+		assert(vim.deep_equal(vacated, { { path = worktree, started = 0 } }), vim.inspect(vacated))
 		assert(vim.deep_equal(definition.cmd, {
 			"merge", "main", feature.branch, "feat(scope): feature\n\nDid it.", worktree, "{unknown}",
 		}), vim.inspect(definition.cmd))
@@ -627,6 +632,21 @@ T["queue"]["a job that fails to start after start returned is skipped once witho
 		assert(vim.v.errmsg == "", vim.v.errmsg)
 		assert(#errors() == 1 and errors()[1].message:find("could not start: .*not executable"), vim.inspect(notifications))
 		assert(#started == 1, vim.inspect(started))
+	]])
+end
+
+T["queue"]["a worktree that cannot be vacated skips its merge without starting it"] = function()
+	child.lua([[
+		local feature = folder_task("sample", "feature")
+		index = { feature }
+		mark(feature)
+		package.loaded["neoplane.git"].vacate_worktree = function()
+			error("unsaved changes")
+		end
+		check()
+		assert(#started == 0, vim.inspect(started))
+		assert(queue.state(indexed(feature)).state == "skipped")
+		assert(#errors() == 1 and errors()[1].message:find("could not vacate .*unsaved changes"), vim.inspect(notifications))
 	]])
 end
 
