@@ -677,6 +677,7 @@ function M.browse()
 	end)
 end
 
+---Start the terminal matching `query` and focus it; with `query.hidden`, start its job in the background without showing it.
 function M.start(query, forking)
 	query = normalize_query(query)
 	local existing = history.find(get_filter(query))
@@ -694,7 +695,7 @@ function M.start(query, forking)
 		get_query_commands(query, get_filter(query), function(commands)
 			local item = any_command(commands)
 				or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
-			make_item(item, function(instance)
+			make_item(item, query.hidden and prepare or function(instance)
 				instance.term:focus()
 			end, query.instance_count, forking)
 		end, true)

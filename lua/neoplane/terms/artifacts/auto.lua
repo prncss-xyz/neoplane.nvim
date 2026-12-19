@@ -116,6 +116,7 @@ local function trigger(step, task, source)
 	local commands = require("neoplane.terms.artifacts.commands")
 	for _, definition in ipairs(commands.for_file({ cwd = cwd, file = source, steps = { step }, executables = false })) do
 		definition.confirm = false
+		definition.hidden = true
 		commands.run(definition)
 	end
 end
@@ -245,7 +246,12 @@ function M.upcoming()
 	end, require("neoplane.terms.artifacts.tasks").auto_tasks(auto_enabled))
 end
 
-function M.trigger_next(predicate)
+---Run the first upcoming auto step whose task satisfies `predicate`, starting its terminal in the background when
+---`hidden`.
+---@param predicate? fun(task: table): boolean
+---@param hidden? boolean
+---@return table? task
+function M.trigger_next(predicate, hidden)
 	local item = vim.iter(M.upcoming()):find(function(candidate)
 		return predicate == nil or predicate(candidate.task)
 	end)
@@ -264,6 +270,7 @@ function M.trigger_next(predicate)
 	local commands = require("neoplane.terms.artifacts.commands")
 	local definitions = commands.for_file({ cwd = item.cwd, file = item.file, steps = { step }, executables = false })
 	assert(#definitions == 1, "Expected one definition for " .. step.name .. " on " .. item.file)
+	definitions[1].hidden = hidden
 	commands.run(definitions[1])
 	return item.task
 end
@@ -289,7 +296,7 @@ local function advance(force)
 	while busy < limit do
 		local ok, result = pcall(M.trigger_next, function(task)
 			return not occupied[task.project]
-		end)
+		end, true)
 		if not ok then
 			vim.notify("Auto mode stopped: " .. tostring(result), vim.log.levels.ERROR)
 			enabled = false

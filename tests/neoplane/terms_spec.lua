@@ -219,4 +219,34 @@ T["task tracking"]["marks a task active from terminal creation until it exits or
 	]])
 end
 
+T["start"] = MiniTest.new_set()
+
+T["start"]["spawns a hidden query in the background and focuses any other"] = function()
+	child.lua([[
+		local spawned, focused = {}, {}
+		package.loaded["neoplane.terms.create_term"] = {
+			new = function(_, opts, _, prepare)
+				spawned[opts.cmd] = prepare
+				return {
+					focus = function() table.insert(focused, opts.cmd) end,
+					is_in_view = function() return false end,
+				}
+			end,
+		}
+		package.loaded["neoplane.config"] = { on_status = function() end, middlewares = {} }
+		package.loaded["neoplane.terms.get_commands"] = {
+			get_commands = function(_, _, callback) callback({}) end,
+		}
+		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return nil end }
+		package.loaded["neoplane.put.path"] = { display = function(path) return path end }
+		package.loaded["neoplane.git"] = { ensure_worktree = function(_, callback) callback(true) end }
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local terms = require("neoplane.terms")
+		terms.start({ key = "auto", name = "auto", cmd = "auto", cmd_expanded = true, cwd = "/tmp", hidden = true })
+		terms.start({ key = "manual", name = "manual", cmd = "manual", cmd_expanded = true, cwd = "/tmp" })
+		assert(vim.deep_equal(spawned, { auto = true, manual = false }), vim.inspect(spawned))
+		assert(vim.deep_equal(focused, { "manual" }), vim.inspect(focused))
+	]])
+end
+
 return T

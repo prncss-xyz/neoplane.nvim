@@ -31,7 +31,7 @@ terms.start
 - **Async points:** every step after `terms.start` can run in a later event-loop tick. A `pcall` around `terms.start` catches only errors raised before the first async point. A job-start failure can surface after `terms.start` has returned, so report it through the term's `on_failure` (see below), never through the caller's stack.
 - **Entry paths into a start:**
   - `Terminal:open`: a shown term with no buffer (first focus, `Term:focus`, `Term:put`, `toggle`).
-  - `Terminal:spawn`: a background start (preparing, `exit_policy = "restart"`, restart without reopen).
+  - `Terminal:spawn`: a background start (preparing, a `hidden` query, `exit_policy = "restart"`, restart without reopen).
   - `Term:on_exit` restart: `shutdown`, then `open` or `spawn` again.
   - `Term:new` schedules `attach_status` for the next tick, after `bufnr` exists.
 - **Start failure:**

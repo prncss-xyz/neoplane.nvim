@@ -214,6 +214,7 @@ T["trigger next runs the first task whose auto step is enabled for it"] = functi
 			local count = #started
 			auto.trigger_next()
 			assert(#started == count + 1, vim.inspect(started))
+			assert(not last_definition.hidden, "Manual triggers are shown")
 			return last_definition.cmd, last_cwd
 		end
 		local flat = entry(folder, { step = "review" }, {
@@ -298,7 +299,8 @@ T["auto mode launches a project's next task only after its active task terminate
 		local auto = require("neoplane.terms.artifacts.auto")
 		local active = require("neoplane.terms.artifacts.active")
 		local triggered = {}
-		auto.trigger_next = function(predicate)
+		auto.trigger_next = function(predicate, hidden)
+			assert(hidden, "Auto mode starts terminals hidden")
 			for _, task in ipairs(all) do
 				if not finished[task.path] and predicate(task) then
 					table.insert(triggered, task.path)

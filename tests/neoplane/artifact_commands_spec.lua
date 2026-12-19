@@ -977,11 +977,14 @@ T["a step that fired before the task was queued does not fire again when it leav
 				{ name = "review", fork = "fork", source = "task.md", target = "review.md", auto = { "go.txt" }, command = { cmd = "review" } },
 			},
 		}
-		local started = {}
+		local started, hidden = {}, nil
 		package.loaded["neoplane.terms"] = {
 			fork = function() return {} end,
 			finish_fork = function() end,
-			start = function(definition) table.insert(started, definition.name:match("^[^:]+")) end,
+			start = function(definition)
+				hidden = definition.hidden
+				table.insert(started, definition.name:match("^[^:]+"))
+			end,
 		}
 		package.loaded["neoplane.git"] = {
 			ensure_project = function(project, callback) callback(vim.fs.joinpath(projects, project, "main")) end,
@@ -1001,6 +1004,7 @@ T["a step that fired before the task was queued does not fire again when it leav
 		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "go.txt"))
 		auto.check({ task() })
 		assert(vim.deep_equal(started, { "review" }), vim.inspect(started))
+		assert(hidden, "Presence-based steps start hidden")
 		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "mergeable.txt"))
 		auto.check({ task() })
 		auto.check({ task() })

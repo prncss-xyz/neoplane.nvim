@@ -8,7 +8,7 @@ A shared artifact repo contains artifact files for every project. It is a common
 
 A simple task can be a simple file. A complex task is a directory containing many files. 
 
-The lifecycle of a task can be understood as build system that creates target artifact files from source artifact files. Code change happens as a side effect of this. The configuration determines rules (steps) for these transformations. Most of the time, it will mean launching a terminal prompted to use a skill on the content of the source artifact, but it can be an arbitrary shell command. Steps can be triggered manually or automatically. A middleware system can be used to wrap the agent in a sandbox or add credential injection. 
+The lifecycle of a task can be understood as build system that creates target artifact files from source artifact files. Code change happens as a side effect of this. The configuration determines rules (steps) for these transformations. Most of the time, it will mean launching a terminal prompted to use a skill on the content of the source artifact, but it can be an arbitrary shell command. Steps can be triggered manually or automatically; a terminal started automatically, from the presence of artifact files or by auto mode, starts hidden. A middleware system can be used to wrap the agent in a sandbox or add credential injection. 
 
 The path of a task directory also determines the name of a branch and the commit message. The plugin takes care of creating and merging worktrees as needed.
 
