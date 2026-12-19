@@ -126,8 +126,16 @@ T["expands variants in string and function templates"] = function()
 	}, child.lua_get("result"))
 end
 
-T["running a step records its name and variant in the source frontmatter"] = function()
+T["running a step records its name, variant and time in the source frontmatter"] = function()
 	child.lua([[
+		local date = os.date
+		local times = { "2026-01-01T00:00:01Z", "2026-01-01T00:00:02Z", "2026-01-01T00:00:03Z", "2026-01-01T00:00:04Z" }
+		os.date = function(format, ...)
+			if format == "!%Y-%m-%dT%H:%M:%SZ" then
+				return table.remove(times, 1)
+			end
+			return date(format, ...)
+		end
 		local root = vim.fn.tempname()
 		local projects = vim.fs.joinpath(root, "projects")
 		local artifacts = vim.fs.joinpath(root, "artifacts")
@@ -154,8 +162,9 @@ T["running a step records its name and variant in the source frontmatter"] = fun
 			commands.run(definitions[index])
 		end
 		run(2)
-		created = vim.fn.readfile(source)
-		vim.fn.writefile({ "---", "status: ready", "step: old", "---", "", "body" }, source)
+		created = require("neoplane.yaml").read_file(source)
+		created_body = vim.list_slice(vim.fn.readfile(source), 4)
+		vim.fn.writefile({ "---", "status: ready", "step: old", "time: old", "---", "", "body" }, source)
 		run(1)
 		overridden = require("neoplane.yaml").read_file(source)
 		vim.cmd.edit(source)
@@ -163,19 +172,21 @@ T["running a step records its name and variant in the source frontmatter"] = fun
 		buffer = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 		modified = vim.bo.modified
 		saved = vim.fn.readfile(source)
-		recorded = require("neoplane.yaml").read_file(source).step
+		recorded = require("neoplane.yaml").read_file(source)
 		vim.api.nvim_buf_set_lines(0, -1, -1, false, { "unsaved" })
 		run(1)
-		unsaved_buffer = require("neoplane.yaml").read(0).step
-		unsaved_file = require("neoplane.yaml").read_file(source).step
+		unsaved_buffer = require("neoplane.yaml").read(0)
+		unsaved_file = require("neoplane.yaml").read_file(source)
 	]])
-	MiniTest.expect.equality(child.lua_get("created"), { "---", "step: pick:a", "---", "", "body" })
-	MiniTest.expect.equality(child.lua_get("overridden"), { status = "ready", step = "plain" })
+	MiniTest.expect.equality(child.lua_get("created"), { step = "pick:a", time = "2026-01-01T00:00:01Z" })
+	MiniTest.expect.equality(child.lua_get("created_body"), { "---", "", "body" })
+	MiniTest.expect.equality(child.lua_get("overridden"), { status = "ready", step = "plain", time = "2026-01-01T00:00:02Z" })
 	MiniTest.expect.equality(child.lua_get("buffer"), child.lua_get("saved"))
 	MiniTest.expect.equality(child.lua_get("modified"), false)
-	MiniTest.expect.equality(child.lua_get("recorded"), "pick:b")
-	MiniTest.expect.equality(child.lua_get("unsaved_buffer"), "plain")
-	MiniTest.expect.equality(child.lua_get("unsaved_file"), "pick:b")
+	local recorded = { status = "ready", step = "pick:b", time = "2026-01-01T00:00:03Z" }
+	MiniTest.expect.equality(child.lua_get("recorded"), recorded)
+	MiniTest.expect.equality(child.lua_get("unsaved_buffer"), { status = "ready", step = "plain", time = "2026-01-01T00:00:04Z" })
+	MiniTest.expect.equality(child.lua_get("unsaved_file"), recorded)
 end
 
 T["resuming reads the step recorded in the current buffer"] = function()

@@ -359,21 +359,23 @@ local function link(definition)
 	end
 end
 
----Set the `step` frontmatter entry of the markdown file `path` to `label`. A buffer with unsaved changes is
----edited in place; otherwise the file is written and a loaded buffer reloaded.
+---Set the `step` frontmatter entry of the markdown file `path` to `label` and its `time` entry to the current UTC
+---timestamp. A buffer with unsaved changes is edited in place; otherwise the file is written and a loaded buffer
+---reloaded.
 ---@param path string
 ---@param label string
 local function record_step(path, label)
 	local yaml = require("neoplane.yaml")
+	local time = os.date("!%Y-%m-%dT%H:%M:%SZ")
 	local bufnr = vim.fn.bufnr(path)
 	local loaded = bufnr ~= -1 and vim.api.nvim_buf_is_loaded(bufnr)
 	if loaded and vim.bo[bufnr].modified then
 		local frontmatter = yaml.read(bufnr)
-		frontmatter.step = label
+		frontmatter.step, frontmatter.time = label, time
 		return yaml.write(bufnr, frontmatter)
 	end
 	local frontmatter = yaml.read_file(path)
-	frontmatter.step = label
+	frontmatter.step, frontmatter.time = label, time
 	yaml.write_file(path, frontmatter)
 	if loaded then
 		vim.api.nvim_buf_call(bufnr, function()

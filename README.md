@@ -24,6 +24,6 @@ Tasks can have multiple block reasons. A `{reason}.blocked.md` file marks an act
 
 Writable steps (`fork = "fork"` or `fork = "required"`) are unavailable while any task in the project has a queued or running merge. Automatic steps wait until the merge queue clears. A merge terminal starts hidden, after neoplane kills the task worktree's terminals, moves windows and working directories out of it and closes its buffers.
 
-Running a step from a markdown source file sets its `step` frontmatter entry to `{step}:{variant}`, or `{step}` for a step without variants, replacing any previous value and creating the frontmatter if needed. `resume_current_file` reads that entry from the current buffer and resumes the agent session of the recorded step.
+Running a step from a markdown source file sets its `step` frontmatter entry to `{step}:{variant}`, or `{step}` for a step without variants, and its `time` entry to the current UTC timestamp (`2026-01-01T00:00:00Z`), replacing any previous values and creating the frontmatter if needed. `resume_current_file` reads that entry from the current buffer and resumes the agent session of the recorded step.
 
 When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The scope is created when the task is submitted.
