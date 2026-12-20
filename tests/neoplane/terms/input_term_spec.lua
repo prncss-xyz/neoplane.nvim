@@ -93,6 +93,27 @@ local function wait_insert()
 	eventually([[vim.api.nvim_get_mode().mode == "i"]])
 end
 
+T["toggle or default hides an open input without starting a terminal"] = function()
+	child.lua([[
+		item = open_input()
+		terms.toggle_or_default()
+		result = { hidden = not shown_input(), buffers = input_buffers() }
+	]])
+	assert.same(child.lua_get("result"), { hidden = true, buffers = 1 })
+end
+
+T["input location templates match agent formatting"] = function()
+	child.lua([[
+		local put = require("neoplane.put.init")
+		local ctx = { path = vim.fs.joinpath(dir, "file.lua"), row = 4, col = 2,
+			selection = { path = vim.fs.joinpath(dir, "file.lua"), linewise = true, start_row = 4, end_row = 6 } }
+		local template = "{path}|{line}|{position}|{selection_span}"
+		result = { input = put.expand(template, ctx, { key = "input" }), agent = put.expand(template, ctx, { tag = "agent" }) }
+	]])
+	assert.same(child.lua_get("result.input"), child.lua_get("result.agent"))
+	assert(child.lua_get("result.input"):find("@", 1, true))
+end
+
 T["opens in the host focused in insert mode with a markdown buffer and a winbar"] = function()
 	child.lua([[
 		item = open_input({ prompt = "New 100% task" })
@@ -317,10 +338,10 @@ T["put inserts the expanded text at the last cursor position by count and as lat
 		result.latest = lines(buf)
 	]])
 	assert.same({
-		by_count = { "a<source.txt>b" },
+		by_count = { "a<@source.txt >b" },
 		focused = true,
 		hidden_on_leave = true,
-		latest = { "a<source.txt>Yb" },
+		latest = { "a<@source.txt >Yb" },
 	}, child.lua_get("result"))
 end
 

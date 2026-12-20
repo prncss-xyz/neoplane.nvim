@@ -63,13 +63,13 @@ end
 function M.span(value, instance)
 	local path = require("neoplane.put.path").format(value.path)
 	if value.linewise then
-		if instance == nil or instance.tag == "agent" then
+		if instance == nil or (instance.tag == "agent" or instance.key == "input") then
 			return string.format("@%s:L%i-L%i", path, value.start_row, value.end_row)
 		end
 		return string.format("%s:%i-%i", path, value.start_row, value.end_row)
 	end
 
-	if instance == nil or instance.tag == "agent" then
+	if instance == nil or (instance.tag == "agent" or instance.key == "input") then
 		return string.format(
 			"@%s:L%iC:%i-L%iC:%i",
 			path,

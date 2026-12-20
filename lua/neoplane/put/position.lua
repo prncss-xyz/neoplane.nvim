@@ -1,7 +1,7 @@
 local M = {}
 
 local function is_agent(instance)
-	return instance == nil or instance.tag == "agent"
+	return instance == nil or (instance.tag == "agent" or instance.key == "input")
 end
 
 local function path(ctx)

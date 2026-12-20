@@ -518,6 +518,12 @@ function M.toggle(query)
 end
 
 function M.toggle_or_default()
+	local input = history.find(function(item)
+		return item.key == "input" and item.term:is_open()
+	end)
+	if input then
+		return input.term:toggle()
+	end
 	local query = normalize_query()
 	local instance = history.find(get_filter(query))
 	if instance then
