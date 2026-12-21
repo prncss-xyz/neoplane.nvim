@@ -52,6 +52,25 @@ T["picker proposes the misc scope instead of raw projects"] = function()
 	]])
 end
 
+T["picker hides dot-prefixed directories"] = function()
+	child.lua([[
+		vim.fn.mkdir(artifacts .. "/other/.hidden/inner", "p")
+		vim.fn.mkdir(artifacts .. "/other/v1.2", "p")
+		vim.fn.mkdir(artifacts .. "/other/scope/.git", "p")
+		vim.fn.mkdir(artifacts .. "/.config", "p")
+		vim.ui.select = function(items)
+			assert(vim.tbl_contains(items, artifacts .. "/other/scope"))
+			assert(vim.tbl_contains(items, artifacts .. "/other/v1.2"))
+			for _, item in ipairs(items) do
+				assert(not ("/" .. vim.fs.relpath(artifacts, item)):find("/%."), item)
+			end
+			selected = true
+		end
+		harness.select_artifact_directory(root .. "/projects/current/main", function() end)
+		assert(selected)
+	]])
+end
+
 T["orphan task naming uses its directory and preserves existing tasks"] = function()
 	child.lua([[
 		vim.fn.mkdir(target .. "/Todo example", "p")

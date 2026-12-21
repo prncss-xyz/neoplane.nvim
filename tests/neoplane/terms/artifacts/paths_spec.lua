@@ -29,6 +29,20 @@ T["is_task_file accepts task files"] = function()
 	)
 end
 
+T["select_scope hides dot-prefixed directories"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		package.loaded["neoplane.config"].dirs.artifacts = root
+		vim.fn.mkdir(root .. "/proj/visible", "p")
+		vim.fn.mkdir(root .. "/proj/.hidden", "p")
+		vim.ui.select = function(items)
+			result = items
+		end
+		paths.select_scope("proj", function() end)
+	]])
+	MiniTest.expect.equality(child.lua_get("result"), { "visible", "New scope…" })
+end
+
 T["is_direct_repo needs a git root and no default branch directory"] = function()
 	child.lua([[
 		local root = vim.fn.tempname()

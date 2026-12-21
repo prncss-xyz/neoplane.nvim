@@ -96,9 +96,12 @@ function M.select_artifact_directory(root, callback)
 	add_directory(project_directory)
 
 	local existing_directories = {}
-	for name, kind in vim.fs.dir(artifacts, { depth = math.huge }) do
+	local function is_visible(name)
+		return not vim.startswith(vim.fs.basename(name), ".")
+	end
+	for name, kind in vim.fs.dir(artifacts, { depth = math.huge, skip = is_visible }) do
 		local path = vim.fs.joinpath(artifacts, name)
-		if kind == "directory" then
+		if kind == "directory" and is_visible(name) then
 			table.insert(existing_directories, path)
 		end
 	end

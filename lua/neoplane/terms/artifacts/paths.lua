@@ -65,7 +65,7 @@ function M.select_scope(project, callback)
 	local scopes = {}
 	if M.is_directory(root) then
 		for name, kind in vim.fs.dir(root) do
-			if kind == "directory" then
+			if kind == "directory" and not vim.startswith(name, ".") then
 				table.insert(scopes, name)
 			end
 		end
