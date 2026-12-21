@@ -1,10 +1,5 @@
 local M = {}
 
-function M.is_task_file(path)
-	local name = vim.fs.basename(path)
-	return name == "task.md" or name:match("^.+%.task%.md$") ~= nil
-end
-
 ---The task file a buffer path stands for: the file itself when it is a task file, the `task.md` beside a file in the artifacts directory, or the task associated to the checkout of a file in a repo.
 ---@param path string
 ---@return string? task
@@ -14,7 +9,8 @@ local function find_task(path)
 		return nil, "Buffer has no file"
 	end
 	path = vim.fs.abspath(path)
-	if M.is_task_file(path) then
+	local paths = require("neoplane.terms.artifacts.paths")
+	if paths.is_task_file(path) then
 		return path
 	end
 	local task
@@ -23,7 +19,7 @@ local function find_task(path)
 		task = vim.fn.filereadable(task) == 1 and task or nil
 	else
 		local checkout = vim.fs.root(path, ".git")
-		task = checkout and require("neoplane.terms.artifacts.paths").checkout_task(checkout)
+		task = checkout and paths.checkout_task(checkout)
 	end
 	if task then
 		return task

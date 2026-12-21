@@ -370,6 +370,13 @@ function M.artifact_files(checkout)
 	return unique_locations(files)
 end
 
+---@param path string
+---@return boolean
+function M.is_task_file(path)
+	local name = vim.fs.basename(path)
+	return name == "task.md" or name:match("^.+%.task%.md$") ~= nil
+end
+
 ---The only task file linked to the non-default branch of `checkout`, a checkout under the projects directory; nil when there is none or several.
 ---@param checkout string
 ---@return string?
@@ -377,9 +384,7 @@ function M.checkout_task(checkout)
 	if not vim.fs.relpath(dirs.projects, checkout) or M.is_default(M.current_branch(checkout)) then
 		return nil
 	end
-	local matches = vim.tbl_filter(function(path)
-		return require("neoplane.helpers.frontmatter").is_task_file(path)
-	end, M.artifact_files(checkout))
+	local matches = vim.tbl_filter(M.is_task_file, M.artifact_files(checkout))
 	return #matches == 1 and matches[1] or nil
 end
 

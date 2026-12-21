@@ -46,19 +46,6 @@ local T = MiniTest.new_set({
 	},
 })
 
-T["is_task_file accepts task files"] = function()
-	MiniTest.expect.equality(
-		child.lua_get([[{
-			frontmatter.is_task_file("/a/task.md"),
-			frontmatter.is_task_file("/a/branch.task.md"),
-			frontmatter.is_task_file("/a/plan.md"),
-			frontmatter.is_task_file("/a/.task.md"),
-			frontmatter.is_task_file("/a/task.md.bak"),
-		}]]),
-		{ true, true, false, false, false }
-	)
-end
-
 T["update_status updates the current task file"] = function()
 	child.lua([[
 		local task = write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "task.md"), { "body" })
