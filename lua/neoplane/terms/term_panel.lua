@@ -160,16 +160,11 @@ local function task_subtitle(dir)
 		return nil
 	end
 	local checkout = vim.fs.root(dir, ".git")
-	if not checkout or not vim.fs.relpath(projects, checkout) or paths.is_default(paths.current_branch(checkout)) then
+	local task = checkout and paths.checkout_task(checkout)
+	if not task then
 		return nil
 	end
-	local matches = vim.tbl_filter(function(path)
-		return require("neoplane.helpers.frontmatter").is_task_file(path)
-	end, paths.artifact_files(checkout))
-	if #matches ~= 1 then
-		return nil
-	end
-	local lines = vim.fn.readfile(matches[1])
+	local lines = vim.fn.readfile(task)
 	local start = 1
 	if lines[1] == "---" then
 		for index = 2, #lines do

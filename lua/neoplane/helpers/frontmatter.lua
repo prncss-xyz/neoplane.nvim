@@ -5,13 +5,74 @@ function M.is_task_file(path)
 	return name == "task.md" or name:match("^.+%.task%.md$") ~= nil
 end
 
-local function assert_task_file(path)
-	assert(M.is_task_file(path), "Not a task file: " .. path)
+---The task file a buffer path stands for: the file itself when it is a task file, the `task.md` beside a file in the artifacts directory, or the task associated to the checkout of a file in a repo.
+---@param path string
+---@return string? task
+---@return string? error
+local function find_task(path)
+	if path == "" then
+		return nil, "Buffer has no file"
+	end
+	path = vim.fs.abspath(path)
+	if M.is_task_file(path) then
+		return path
+	end
+	local task
+	if vim.fs.relpath(require("neoplane.config").dirs.artifacts, path) then
+		task = vim.fs.joinpath(vim.fs.dirname(path), "task.md")
+		task = vim.fn.filereadable(task) == 1 and task or nil
+	else
+		local checkout = vim.fs.root(path, ".git")
+		task = checkout and require("neoplane.terms.artifacts.paths").checkout_task(checkout)
+	end
+	if task then
+		return task
+	end
+	return nil, "No task file found for " .. path
+end
+
+---@return string? task
+local function current_task()
+	local task, err = find_task(vim.api.nvim_buf_get_name(0))
+	if not task then
+		vim.notify(err, vim.log.levels.ERROR)
+	end
+	return task
+end
+
+---Apply `change` to the frontmatter of the markdown file `path`. A loaded buffer with unsaved changes (or the current buffer when `opts.edit_current`) is edited in place; otherwise the file is written and a loaded buffer reloaded.
+---@param path string
+---@param change fun(frontmatter: table)
+---@param opts { edit_current: boolean? }?
+function M.update(path, change, opts)
+	local yaml = require("neoplane.yaml")
+	path = vim.fs.abspath(path)
+	local bufnr
+	for _, candidate in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_loaded(candidate) and vim.api.nvim_buf_get_name(candidate) == path then
+			bufnr = candidate
+		end
+	end
+	if bufnr and (vim.bo[bufnr].modified or (opts and opts.edit_current and bufnr == vim.api.nvim_get_current_buf())) then
+		local frontmatter = yaml.read(bufnr)
+		change(frontmatter)
+		return yaml.write(bufnr, frontmatter)
+	end
+	local frontmatter = yaml.read_file(path)
+	change(frontmatter)
+	yaml.write_file(path, frontmatter)
+	if bufnr then
+		vim.api.nvim_buf_call(bufnr, function()
+			vim.cmd("silent edit!")
+		end)
+	end
 end
 
 function M.add_dependency()
-	local source = vim.api.nvim_buf_get_name(0)
-	assert_task_file(source)
+	local source = current_task()
+	if not source then
+		return
+	end
 	local tasks = require("neoplane.task_panel").list_tasks()
 	local artifacts = require("neoplane.config").dirs.artifacts
 	local project_root = vim.fs.root(artifacts, ".git") or artifacts
@@ -40,17 +101,16 @@ function M.add_dependency()
 		else
 			dependency = task.path
 		end
-		local yaml = require("neoplane.yaml")
-		local frontmatter = yaml.read(0)
-		local dependencies = frontmatter.dependencies
-		if type(dependencies) == "string" then
-			dependencies = { dependencies }
-		elseif type(dependencies) ~= "table" or not vim.islist(dependencies) then
-			dependencies = {}
-		end
-		table.insert(dependencies, dependency)
-		frontmatter.dependencies = dependencies
-		yaml.write(0, frontmatter)
+		M.update(source, function(frontmatter)
+			local dependencies = frontmatter.dependencies
+			if type(dependencies) == "string" then
+				dependencies = { dependencies }
+			elseif type(dependencies) ~= "table" or not vim.islist(dependencies) then
+				dependencies = {}
+			end
+			table.insert(dependencies, dependency)
+			frontmatter.dependencies = dependencies
+		end, { edit_current = true })
 	end)
 end
 
@@ -59,8 +119,10 @@ function M.statuses()
 end
 
 function M.update_status()
-	assert_task_file(vim.api.nvim_buf_get_name(0))
-	local yaml = require("neoplane.yaml")
+	local task = current_task()
+	if not task then
+		return
+	end
 	local remove = "REMOVE"
 	local statuses = M.statuses()
 	table.insert(statuses, remove)
@@ -68,13 +130,13 @@ function M.update_status()
 		if choice == nil then
 			return
 		end
-		local frontmatter = yaml.read(0)
-		if choice == remove then
-			frontmatter.status = nil
-		else
-			frontmatter.status = choice
-		end
-		yaml.write(0, frontmatter)
+		M.update(task, function(frontmatter)
+			if choice == remove then
+				frontmatter.status = nil
+			else
+				frontmatter.status = choice
+			end
+		end, { edit_current = true })
 	end)
 end
 

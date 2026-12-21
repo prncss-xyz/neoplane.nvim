@@ -25,11 +25,10 @@ T["terminal panel"]["shows a unique task subtitle below the title"] = function()
 		package.loaded["neoplane.config"] = { dirs = { projects = dir, artifacts = dir }, term_panel = { width = 24, keybindings = {} } }
 		local files = { task }
 		local branch = "feature"
-		package.loaded["neoplane.terms.artifacts.paths"] = {
-			current_branch = function() return branch end,
-			is_default = function(branch) return branch == "main" end,
-			artifact_files = function() return files end,
-		}
+		local paths = require("neoplane.terms.artifacts.paths")
+		paths.current_branch = function() return branch end
+		paths.is_default = function(branch) return branch == "main" end
+		paths.artifact_files = function() return files end
 		local item = { key = "shell", instance_count = 1, display_name = "shell", cwd = dir, title = "Shell title", term = {} }
 		local history = { filter = function() return { item } end }
 		local panel = require("neoplane.terms.term_panel")
