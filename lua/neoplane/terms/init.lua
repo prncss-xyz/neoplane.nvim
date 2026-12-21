@@ -703,6 +703,7 @@ function M.start(query, forking)
 	query = normalize_query(query)
 	local existing = history.find(get_filter(query))
 	if existing and existing.status == "preparing" and existing ~= forking then
+		M.finish_fork(forking)
 		return abandon(query.on_failure, "a matching terminal is already preparing")
 	end
 	if existing and existing.start then

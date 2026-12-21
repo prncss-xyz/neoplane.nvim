@@ -3,6 +3,8 @@ local M = {}
 local tasks = {}
 local projects = {}
 local listeners = {}
+local auto_owners = {}
+local auto_step_listeners = {}
 
 local function notify()
 	for listener in pairs(listeners) do
@@ -12,8 +14,11 @@ end
 
 ---@param path string task file the terminal's step belongs to
 ---@param project string
----@param owner table terminal item; a task stays active while any owner remains
+---@param owner table terminal item; a task stays active while any owner remains. An owner with `auto_step` set also counts toward `auto_step_count` until removed.
 function M.add(path, project, owner)
+	if owner.auto_step then
+		auto_owners[owner] = true
+	end
 	local entry = tasks[path]
 	if entry == nil then
 		entry = { project = project, owners = {} }
@@ -35,6 +40,12 @@ function M.remove(path, owner)
 		return
 	end
 	entry.owners[owner] = nil
+	if auto_owners[owner] then
+		auto_owners[owner] = nil
+		for listener in pairs(auto_step_listeners) do
+			listener()
+		end
+	end
 	if next(entry.owners) == nil then
 		tasks[path] = nil
 		projects[entry.project] = projects[entry.project] > 1 and projects[entry.project] - 1 or nil
@@ -52,6 +63,21 @@ end
 ---@return table<string, integer>
 function M.projects()
 	return projects
+end
+
+---Terminals started by step-level auto triggers that have not detached or finished.
+---@return integer
+function M.auto_step_count()
+	return vim.tbl_count(auto_owners)
+end
+
+---@param listener fun() called when an auto-step terminal stops counting
+---@return fun() unsubscribe
+function M.subscribe_auto_steps(listener)
+	auto_step_listeners[listener] = true
+	return function()
+		auto_step_listeners[listener] = nil
+	end
 end
 
 ---@param listener fun()

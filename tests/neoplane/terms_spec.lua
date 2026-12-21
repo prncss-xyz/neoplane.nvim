@@ -276,7 +276,7 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		vim.notify = function(message) table.insert(notified, message) end
 		local terms = require("neoplane.terms")
 		local failures = {}
-		local function start(key, extra)
+		local function start(key, extra, forking)
 			terms.start(vim.tbl_extend("force", {
 				key = key,
 				name = key,
@@ -287,7 +287,7 @@ T["start"]["reports through on_failure every start that ends before a term exist
 				on_failure = function(code, reason)
 					table.insert(failures, { key = key, code = code or vim.NIL, reason = reason })
 				end,
-			}, extra or {}))
+			}, extra or {}), forking)
 		end
 		start("started", { instance_count = 7 })
 		start("taken", { instance_count = 7 })
@@ -300,6 +300,12 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		start("declined", { confirm = true })
 		terms.fork({ name = "forked", cmd = "forked", cmd_expanded = true, cwd = "/tmp", hidden = true })
 		start("forked")
+		local active = require("neoplane.terms.artifacts.active")
+		terms.fork({ name = "shared", cmd = "shared", cmd_expanded = true, cwd = "/tmp", hidden = true, task_path = "/a", task_project = "p" })
+		local second = terms.fork({ name = "shared", cmd = "shared", cmd_expanded = true, cwd = "/tmp", hidden = true, task_path = "/b", task_project = "p", auto_step = true })
+		assert(active.auto_step_count() == 1, active.auto_step_count())
+		start("shared", { task_path = "/a" }, second)
+		assert(active.auto_step_count() == 0, active.auto_step_count())
 		assert(#notified == 0, vim.inspect(notified))
 		return failures
 	]])
@@ -309,6 +315,7 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		{ key = "refused", code = vim.NIL, reason = "middleware refused" },
 		{ key = "declined", code = vim.NIL, reason = "the run was not confirmed" },
 		{ key = "forked", code = vim.NIL, reason = "a matching terminal is already preparing" },
+		{ key = "shared", code = vim.NIL, reason = "a matching terminal is already preparing" },
 	})
 end
 

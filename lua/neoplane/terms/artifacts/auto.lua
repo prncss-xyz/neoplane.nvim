@@ -117,11 +117,23 @@ local function trigger(step, task, source)
 	for _, definition in ipairs(commands.for_file({ cwd = cwd, file = source, steps = { step }, executables = false })) do
 		definition.confirm = false
 		definition.hidden = true
+		definition.auto_step = true
 		commands.run(definition)
 	end
 end
 
+local function positive_integer_option(name, default)
+	local value = require("neoplane.config")[name]
+	if value == nil then
+		value = default
+	end
+	assert(type(value) == "number" and value >= 1 and value % 1 == 0, name .. " must be a positive integer")
+	return value
+end
+
 ---Fire presence-based auto steps for `tasks` and run the merge queue, in the instance holding the auto lock.
+---At most `max_parallel_auto_steps` auto-step terminals run at once; a ready step beyond that keeps its unfired mark
+---and starts in task order once a slot frees.
 ---A writable step refused because its project has a queued or running merge keeps its fired mark as it was.
 ---@param tasks table[] indexed tasks
 function M.check(tasks)
@@ -129,8 +141,15 @@ function M.check(tasks)
 	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
 	local merging = merge_queue.enabled()
 	local leading = (#steps > 0 or merging) and acquire()
+	local limit = positive_integer_option("max_parallel_auto_steps", 4)
+	local active = require("neoplane.terms.artifacts.active")
+	local ordered = vim.list_slice(tasks)
+	local precedes = require("neoplane.terms.artifacts.tasks").precedes
+	table.sort(ordered, function(left, right)
+		return precedes(left.parts, right.parts)
+	end)
 	local next_fired = {}
-	for _, task in ipairs(tasks) do
+	for _, task in ipairs(ordered) do
 		if not task.flat and not task.blocked then
 			local queued = merge_queue.blocks_writable(task.project)
 			for _, step in ipairs(steps) do
@@ -139,14 +158,17 @@ function M.check(tasks)
 				if source and queued and (step.fork == "fork" or step.fork == "required") then
 					next_fired[key] = fired[key]
 				elseif source then
-					next_fired[key] = true
-					if leading and not fired[key] then
-						local ok, err = pcall(trigger, step, task, source)
-						if not ok then
-							vim.notify(
-								string.format("Auto step %s failed for %s: %s", step.name, task.cwd, err),
-								vim.log.levels.ERROR
-							)
+					local due = leading and not fired[key]
+					if not (due and active.auto_step_count() >= limit) then
+						next_fired[key] = true
+						if due then
+							local ok, err = pcall(trigger, step, task, source)
+							if not ok then
+								vim.notify(
+									string.format("Auto step %s failed for %s: %s", step.name, task.cwd, err),
+									vim.log.levels.ERROR
+								)
+							end
 						end
 					end
 				end
@@ -179,6 +201,11 @@ function M.start()
 	local tasks = require("neoplane.terms.artifacts.tasks")
 	tasks.subscribe(function()
 		M.check(tasks.get())
+	end)
+	require("neoplane.terms.artifacts.active").subscribe_auto_steps(function()
+		vim.schedule(function()
+			M.check(tasks.get())
+		end)
 	end)
 	tasks.start()
 end
@@ -297,8 +324,7 @@ local function advance(force)
 	if not enabled then
 		return
 	end
-	local limit = require("neoplane.config").max_parallel_flows
-	assert(type(limit) == "number" and limit >= 1 and limit % 1 == 0, "max_parallel_flows must be a positive integer")
+	local limit = positive_integer_option("max_parallel_flows")
 	local occupied = vim.deepcopy(require("neoplane.terms.artifacts.active").projects())
 	for _, project in pairs(pending) do
 		occupied[project] = true

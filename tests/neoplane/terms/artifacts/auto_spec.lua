@@ -24,18 +24,37 @@ local T = MiniTest.new_set({
 					for name in vim.fs.dir(folder) do
 						present[name] = true
 					end
-					return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), present = present, flat = false }
+					return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), parts = { "sample", "feature" }, present = present, flat = false }
+				end
+				function make_task(name)
+					local cwd = vim.fs.joinpath(artifacts, "sample", name)
+					vim.fn.mkdir(cwd, "p")
+					local path = vim.fs.joinpath(cwd, "task.md")
+					vim.fn.writefile({ "task" }, path)
+					return { project = "sample", cwd = cwd, path = path, parts = { "sample", name }, present = { ["task.md"] = true }, flat = false }
 				end
 				notifications = {}
 				vim.notify = function(message, level)
 					table.insert(notifications, { message = message, level = level })
 				end
 				started = {}
+				terminals = {}
+				local active = require("neoplane.terms.artifacts.active")
 				package.loaded["neoplane.terms"] = {
-					fork = function() return {} end,
-					finish_fork = function() end,
-					start = function(definition)
+					fork = function(definition)
+						local item = vim.tbl_extend("force", {}, definition)
+						active.add(item.task_path, item.task_project, item)
+						return item
+					end,
+					finish_fork = function(item)
+						active.remove(item.task_path, item)
+					end,
+					start = function(definition, forking)
 						assert(definition.confirm ~= true, "Auto-triggered steps must not confirm")
+						local terminal = vim.tbl_extend("force", {}, definition)
+						active.add(terminal.task_path, terminal.task_project, terminal)
+						terminals[definition.name] = terminal
+						package.loaded["neoplane.terms"].finish_fork(forking)
 						table.insert(started, definition.name)
 						last_cwd = definition.cwd
 						last_definition = definition
@@ -355,10 +374,11 @@ T["auto mode fills parallel slots across projects and resumes each project indep
 				return statuses[task.path] ~= nil and predicate(task)
 			end, entries)
 		end
-		package.loaded["neoplane.terms"].start = function(definition)
+		package.loaded["neoplane.terms"].start = function(definition, forking)
 			table.insert(runs, definition.cmd)
 			owners[definition.task_path] = definition
 			active.add(definition.task_path, definition.task_project, definition)
+			package.loaded["neoplane.terms"].finish_fork(forking)
 		end
 		local function finish(task)
 			statuses[task.path] = "done"
@@ -446,15 +466,81 @@ T["queued merges block writable auto steps across the project until cleared"] = 
 		package.loaded["neoplane.config"].steps = {
 			{ name = "write", fork = "fork", source = "task.md", auto = {}, command = { cmd = "write" } },
 		}
-		local other = vim.fs.joinpath(artifacts, "sample", "other")
-		vim.fn.mkdir(other, "p")
-		vim.fn.writefile({ "task" }, vim.fs.joinpath(other, "task.md"))
+		local queued = make_task("other")
+		queued.flat = true
+		local other = queued.cwd
 		vim.fn.writefile({ "hash" }, vim.fs.joinpath(other, "mergeable.txt"))
-		local queued = { project = "sample", path = vim.fs.joinpath(other, "task.md"), flat = true }
 		auto.check({ task(), queued })
 		assert(#started == 0)
 		vim.fn.delete(vim.fs.joinpath(other, "mergeable.txt"))
 		auto.check({ task(), queued })
+		assert(#started == 1, vim.inspect(started))
+	]])
+end
+
+T["caps concurrent auto steps and launches the deferred one once a terminal ends"] = function()
+	child.lua([[
+		local auto = require("neoplane.terms.artifacts.auto")
+		local active = require("neoplane.terms.artifacts.active")
+		package.loaded["neoplane.config"].max_parallel_auto_steps = 1
+		package.loaded["neoplane.config"].steps = {
+			{ name = "plan", source = "task.md", auto = {}, command = { cmd = "plan" } },
+		}
+		local first, second = make_task("a-first"), make_task("b-second")
+		local list = { second, first }
+		local tasks = package.loaded["neoplane.terms.artifacts.tasks"]
+		tasks.subscribe = function() end
+		tasks.start = function() end
+		tasks.get = function() return list end
+		auto.start()
+		auto.check(list)
+		assert(#started == 1 and started[1]:find("plan:", 1, true), vim.inspect(started))
+		local first_name = started[1]
+		local first_terminal = terminals[first_name]
+		assert(first_terminal.task_path == first.path, first_terminal.task_path)
+		auto.check(list)
+		auto.check(list)
+		vim.wait(50, function() return false end)
+		assert(#started == 1, vim.inspect(started))
+		active.remove(first_terminal.task_path, first_terminal)
+		vim.wait(200, function() return #started == 2 end)
+		local second_name = started[2]
+		assert(#started == 2 and terminals[second_name].task_path == second.path, vim.inspect(started))
+		vim.wait(50, function() return false end)
+		assert(#started == 2, vim.inspect(started))
+	]])
+end
+
+T["defaults to four concurrent auto steps"] = function()
+	child.lua([[
+		local auto = require("neoplane.terms.artifacts.auto")
+		package.loaded["neoplane.config"].max_parallel_auto_steps = nil
+		package.loaded["neoplane.config"].steps = {
+			{ name = "plan", source = "task.md", auto = {}, command = { cmd = "plan" } },
+		}
+		local list = {}
+		for index = 1, 5 do
+			list[index] = make_task("task" .. index)
+		end
+		auto.check(list)
+		assert(#started == 4, vim.inspect(started))
+	]])
+end
+
+T["a synchronously prepared start launches once through the real subscription"] = function()
+	child.lua([[
+		local auto = require("neoplane.terms.artifacts.auto")
+		package.loaded["neoplane.config"].steps = {
+			{ name = "plan", source = "task.md", auto = {}, command = { cmd = "plan" } },
+		}
+		local list = { make_task("only") }
+		local tasks = package.loaded["neoplane.terms.artifacts.tasks"]
+		tasks.subscribe = function() end
+		tasks.start = function() end
+		tasks.get = function() return list end
+		auto.start()
+		auto.check(list)
+		vim.wait(100, function() return false end)
 		assert(#started == 1, vim.inspect(started))
 	]])
 end
