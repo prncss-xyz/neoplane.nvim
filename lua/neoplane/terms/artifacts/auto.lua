@@ -354,7 +354,6 @@ local function advance(force)
 			end
 		end, 30000)
 	end
-	enabled = enabled and busy > 0
 	if launched or not enabled or force then
 		notify_auto()
 	end
@@ -387,6 +386,9 @@ function M.auto_status()
 				table.insert(names, table.concat(task.parts, "/"))
 			end
 		end
+		if #names == 0 then
+			return "waiting for new tasks"
+		end
 		return "waiting for task " .. table.concat(names, ", ")
 	end
 end
@@ -407,6 +409,7 @@ require("neoplane.terms.artifacts.active").subscribe(function()
 		end
 	end
 	notify_auto()
+	vim.schedule(advance)
 end)
 
 return M

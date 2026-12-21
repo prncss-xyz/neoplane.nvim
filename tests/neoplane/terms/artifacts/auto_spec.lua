@@ -283,7 +283,7 @@ T["upcoming searches each task once, reads Git once per checkout and sees later 
 	]])
 end
 
-T["auto mode launches a project's next task only after its active task terminates"] = function()
+T["auto mode launches a project's next task as soon as its active task terminates"] = function()
 	child.lua([[
 		local tasks = package.loaded["neoplane.terms.artifacts.tasks"]
 		local listener
@@ -326,8 +326,7 @@ T["auto mode launches a project's next task only after its active task terminate
 		assert(#triggered == 1 and auto.auto_status() == "waiting for task sample/one", vim.inspect(triggered))
 		finished["/one/task.md"] = true
 		active.remove("/one/task.md", owner)
-		assert(#triggered == 1, vim.inspect(triggered))
-		listener()
+		assert(vim.wait(100, function() return #triggered == 2 end), vim.inspect(triggered))
 		assert(vim.deep_equal(triggered, { "/one/task.md", "/two/task.md" }), vim.inspect(triggered))
 		auto.auto_trigger_next()
 		assert(auto.auto_status() == nil and not auto.is_enabled())
@@ -337,7 +336,7 @@ T["auto mode launches a project's next task only after its active task terminate
 	]])
 end
 
-T["auto mode fills parallel slots across projects and resumes each project independently"] = function()
+T["auto mode fills parallel slots across projects, resumes each project independently and stays on when idle"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
 		config.max_parallel_flows = 4
@@ -410,7 +409,11 @@ T["auto mode fills parallel slots across projects and resumes each project indep
 			finish(task)
 		end
 		listener()
-		assert(not auto.is_enabled() and #runs == 6)
+		assert(auto.is_enabled() and #runs == 6)
+		assert(auto.auto_status() == "waiting for new tasks", auto.auto_status())
+		local z1 = entry("zeta", "one")
+		listener()
+		assert(vim.deep_equal(runs, expected({ a1, b1, c1, d1, e1, a2, z1 })), vim.inspect(runs))
 	]])
 end
 

@@ -12,7 +12,7 @@ The lifecycle of a task can be understood as build system that creates target ar
 
 Configure `steps` for the ordered task lifecycle and `step_commands` for additional commands with the same schema. Both appear in the step menu, provide templates and artifact names, and can use step-level `auto` triggers. Running a step command does not update the source's `step` or `time` frontmatter. Names must be unique across both lists.
 
-Auto mode queues unblocked, unsettled tasks with at least one enabled entry in `steps`, and runs the first enabled entry in configuration order using its first variant. It checks availability in the project's default checkout using the first present source or the task file. Entries in `step_commands` are never selected by auto mode.
+Auto mode queues unblocked, unsettled tasks with at least one enabled entry in `steps`, and runs the first enabled entry in configuration order using its first variant. It checks availability in the project's default checkout using the first present source or the task file. Entries in `step_commands` are never selected by auto mode. Once enabled, auto mode stays on until toggled off or a trigger fails: it launches the next task as soon as a slot frees or a new task becomes available, and reports `waiting for new tasks` while idle.
 
 Step-level `auto` triggers start at most `max_parallel_auto_steps` terminals at once (a positive integer, default `4`). A terminal counts until it detaches, succeeds or fails. A ready step beyond the limit is deferred, not dropped: it starts in task order when a slot frees. Auto mode flows, manual steps and merges neither count toward the limit nor are held by it.
 
