@@ -7,7 +7,11 @@ return {
 	builder = function(opts)
 		local cmd = { "claude" }
 		if opts.sandbox then
-			table.insert(cmd, "--dangerously-skip-permissions")
+			vim.list_extend(cmd, {
+				"--dangerously-skip-permissions",
+				"--settings",
+				vim.json.encode({ sandbox = { enabled = false } }),
+			})
 		end
 		if opts.resume then
 			if opts.title then
