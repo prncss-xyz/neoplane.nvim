@@ -203,30 +203,43 @@ local function settled(task)
 		and (task.logical_status == blocking.status or vim.tbl_contains(blocking.unblock, task.logical_status))
 end
 
-local function auto_step(task)
-	if task.blocked or settled(task) then
-		return nil
-	end
-	local config = require("neoplane.config")
-	require("neoplane.terms.artifacts.steps").all()
-	return vim.iter(config.steps or {}):find(function(step)
-		return require("neoplane.terms.artifacts.commands").is_enabled({
-			cwd = default_checkout(task),
-			file = auto_file(task, step),
-			step = step,
-			variant = (step.variants or {})[1],
-		})
-	end)
-end
-
 ---Auto steps `trigger_next` would run, in execution order. `checkouts` lists every checkout
 ---matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
 ---@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
 function M.upcoming()
-	local resolve = require("neoplane.terms.artifacts.paths").checkout_resolver()
+	local paths = require("neoplane.terms.artifacts.paths")
+	local commands = require("neoplane.terms.artifacts.commands")
+	local resolve = paths.checkout_resolver()
+	local branches = {}
+	local function current_branch(checkout)
+		branches[checkout] = branches[checkout] or { paths.current_branch(checkout) }
+		return branches[checkout][1]
+	end
+	local validated = false
+	local function auto_step(task)
+		if task.blocked or settled(task) then
+			return nil
+		end
+		if not validated then
+			require("neoplane.terms.artifacts.steps").all()
+			validated = true
+		end
+		local cwd = default_checkout(task)
+		return vim.iter(require("neoplane.config").steps or {}):find(function(step)
+			return commands.is_enabled({
+				cwd = cwd,
+				file = auto_file(task, step),
+				step = step,
+				variant = (step.variants or {})[1],
+				current_branch = current_branch,
+				checkouts = resolve,
+			})
+		end)
+	end
+	local selected = {}
 	return vim.tbl_map(
 		function(task)
-			local step = assert(auto_step(task))
+			local step = assert(selected[task])
 			local file = auto_file(task, step)
 			local checkouts = resolve(file)
 			return {
@@ -239,7 +252,8 @@ function M.upcoming()
 			}
 		end,
 		require("neoplane.terms.artifacts.tasks").auto_tasks(function(task)
-			return auto_step(task) ~= nil
+			selected[task] = auto_step(task)
+			return selected[task] ~= nil
 		end)
 	)
 end

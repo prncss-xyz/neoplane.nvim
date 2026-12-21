@@ -1184,4 +1184,67 @@ T["a plain step in a repository directly under projects runs at its root without
 	assert.same({}, child.lua_get("system_calls"))
 end
 
+T["default and nil branches skip the related checkout lookup for steps and task executables"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local main = vim.fs.joinpath(projects, "sample", "main")
+		local other = vim.fs.joinpath(projects, "sample", "other")
+		local folder = vim.fs.joinpath(artifacts, "sample", "scope", "feature")
+		local source = vim.fs.joinpath(folder, "task.md")
+		vim.fn.mkdir(main, "p")
+		vim.fn.mkdir(folder, "p")
+		vim.fn.writefile({ "task" }, source)
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+		}
+		require("neoplane.terms.artifacts.tasks").executables = function()
+			return { vim.fs.joinpath(folder, "check") }
+		end
+		local paths = require("neoplane.terms.artifacts.paths")
+		local commands = require("neoplane.terms.artifacts.commands")
+		local lookups = 0
+		local checkouts = paths.checkouts
+		paths.checkouts = function(path)
+			lookups = lookups + 1
+			return checkouts(path)
+		end
+		local step = { name = "note", source = "task.md", command = "echo note" }
+		local function offered(cwd, expected)
+			local names = vim.tbl_map(function(item)
+				return item.name:match("^[^:]+")
+			end, commands.for_file({ cwd = cwd, file = source, steps = { step } }))
+			assert(vim.deep_equal(names, expected), vim.inspect(names))
+		end
+		offered(main, { "note", "script" })
+		assert(commands.is_enabled({ cwd = main, file = source, step = step }))
+		assert(lookups == 0, lookups)
+		vim.fn.system({ "git", "init", "-b", "main", main })
+		offered(main, { "note", "script" })
+		assert(commands.is_enabled({ cwd = main, file = source, step = step }))
+		assert(lookups == 0, lookups)
+		vim.fn.system({ "git", "init", "-b", "other", other })
+		offered(other, {})
+		assert(lookups == 1, lookups)
+		paths.link(other, folder, source)
+		offered(other, { "note", "script" })
+		assert(lookups == 2, lookups)
+		local function enabled(branch, matches)
+			return commands.is_enabled({
+				cwd = other,
+				file = source,
+				step = step,
+				current_branch = function() return branch end,
+				checkouts = function() return matches end,
+			})
+		end
+		assert(enabled("main", {}))
+		assert(not enabled("topic", {}))
+		assert(enabled("topic", { other }))
+		assert(lookups == 2, lookups)
+	]])
+end
+
 return T

@@ -259,6 +259,8 @@ local function is_available(step, source, checkout_branch, related)
 end
 
 local function context(opts)
+	local current_branch = opts.current_branch or paths.current_branch
+	local checkouts = opts.checkouts or paths.checkouts
 	local cwd = opts.cwd or vim.fn.getcwd()
 	local relative = vim.fs.relpath(dirs.projects, vim.fs.abspath(cwd))
 	local project = relative and paths.project(cwd) or nil
@@ -267,11 +269,12 @@ local function context(opts)
 	if artifact_dir == nil or vim.fs.relpath(artifact_dir, source) == nil or vim.fn.filereadable(source) == 0 then
 		return nil
 	end
+	local branch = current_branch(cwd)
 	return {
 		cwd = cwd,
 		source = source,
-		checkout_branch = paths.current_branch(cwd),
-		related = vim.tbl_contains(paths.checkouts(source), cwd),
+		checkout_branch = branch,
+		related = not paths.is_default(branch) and vim.tbl_contains(checkouts(source), cwd),
 	}
 end
 
@@ -348,7 +351,9 @@ local function has_variant(step, variant)
 end
 
 ---Whether `step` with `variant` would be offered for `opts.file` from `opts.cwd`, without building it.
----@param opts { cwd?: string, file: string, step: table, variant?: string }
+---`opts.current_branch` and `opts.checkouts` replace `paths.current_branch` and `paths.checkouts`, so a caller
+---checking many steps can share cached Git lookups.
+---@param opts { cwd?: string, file: string, step: table, variant?: string, current_branch?: fun(checkout: string): string?, checkouts?: fun(path: string): string[] }
 ---@return boolean
 function M.is_enabled(opts)
 	local ctx = context(opts)

@@ -198,6 +198,72 @@ T["upcoming selects the first enabled step and excludes commands"] = function()
 	]])
 end
 
+T["upcoming searches each task once, reads Git once per checkout and sees later changes"] = function()
+	child.lua([[
+		local config = package.loaded["neoplane.config"]
+		config.steps = {
+			{ name = "a", source = "task.md", target = "a.md", command = { cmd = "a" } },
+			{ name = "b", source = "task.md", target = "b.md", command = { cmd = "b" } },
+			{ name = "c", source = "task.md", target = "c.md", command = { cmd = "c" } },
+		}
+		config.step_commands = {}
+		write("a.md")
+		write("b.md")
+		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
+			return vim.tbl_filter(predicate, { task() })
+		end
+		local main = vim.fs.joinpath(projects, "sample", "main")
+		local other = vim.fs.joinpath(projects, "sample", "other")
+		local source = vim.fs.joinpath(folder, "task.md")
+		vim.fn.system({ "git", "init", "-b", "topic", main })
+		vim.fn.system({ "git", "init", "-b", "other", other })
+		local paths = require("neoplane.terms.artifacts.paths")
+		paths.link(other, folder, source)
+		local commands = require("neoplane.terms.artifacts.commands")
+		local is_enabled = commands.is_enabled
+		local searched, calls = {}, {}
+		commands.is_enabled = function(opts)
+			table.insert(searched, opts.step.name)
+			return is_enabled(opts)
+		end
+		local system, systemlist = vim.fn.system, vim.fn.systemlist
+		local function counted(run)
+			return function(command, ...)
+				local key = command[4] .. " " .. vim.fs.basename(command[3])
+				calls[key] = (calls[key] or 0) + 1
+				return run(command, ...)
+			end
+		end
+		local function upcoming()
+			searched, calls = {}, {}
+			vim.fn.system, vim.fn.systemlist = counted(system), counted(systemlist)
+			local result = require("neoplane.terms.artifacts.auto").upcoming()
+			vim.fn.system, vim.fn.systemlist = system, systemlist
+			assert(vim.deep_equal(searched, { "a", "b", "c" }), vim.inspect(searched))
+			return vim.tbl_map(function(item)
+				return { step = item.step.name, checkouts = item.checkouts, cwd = item.cwd or false }
+			end, result)
+		end
+		local reads = { ["branch main"] = 2, ["config main"] = 2, ["branch other"] = 1, ["config other"] = 2 }
+		local result = upcoming()
+		assert(vim.deep_equal(result, {}), vim.inspect(result))
+		assert(vim.deep_equal(calls, reads), vim.inspect(calls))
+		system({ "git", "-C", main, "symbolic-ref", "HEAD", "refs/heads/main" })
+		result = upcoming()
+		assert(vim.deep_equal(result, { { step = "c", checkouts = { other }, cwd = other } }), vim.inspect(result))
+		assert(vim.deep_equal(calls, reads), vim.inspect(calls))
+		system({ "git", "-C", main, "symbolic-ref", "HEAD", "refs/heads/topic" })
+		paths.link(main, folder, source)
+		result = upcoming()
+		assert(vim.deep_equal(result, { { step = "c", checkouts = { main, other }, cwd = false } }), vim.inspect(result))
+		assert(vim.deep_equal(calls, reads), vim.inspect(calls))
+		vim.fn.delete(vim.fs.joinpath(projects, "sample"), "rf")
+		result = upcoming()
+		assert(vim.deep_equal(result, { { step = "c", checkouts = {}, cwd = main } }), vim.inspect(result))
+		assert(vim.deep_equal(calls, { ["branch main"] = 1 }), vim.inspect(calls))
+	]])
+end
+
 T["auto mode launches a project's next task only after its active task terminates"] = function()
 	child.lua([[
 		local tasks = package.loaded["neoplane.terms.artifacts.tasks"]
