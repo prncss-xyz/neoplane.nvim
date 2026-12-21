@@ -37,6 +37,7 @@ terms.start
 - **Start failure:**
   - Without `on_failure`, a failed `jobstart` raises, as it always has.
   - With `on_failure`, `start` returns false. A fresh terminal shuts down and clears `bufnr`, so the next `open` retries with a fresh buffer. The host shows again the item it showed before (`Terminal:open`), and the term reports `status = "failure"` then `on_failure(nil, reason)`. `Terminal:open` and `Term:focus` return false, and `Term:put` sends nothing. An automatic restart that cannot start preserves the exited buffer and reports only `on_failure(nil, reason)`.
+- **Abandoned start:** when `terms.start` ends before any term exists (a matching term is already preparing, the requested instance number is taken, the worktree cannot be created, the confirm prompt is declined, or a middleware returns an error), it reports `on_failure(nil, reason)` once and notifies nothing. Without `on_failure`, it behaves as before: it notifies the instance-number and middleware errors and stays silent on the others.
 - **Host invariants** (`lua/neoplane/terms/host.lua`):
   - At most one item is shown. `host.current()` returns it, and it is the only item with a `window`.
   - `host.show(item)` reuses the host window when one is open (the previous item loses `window`), otherwise opens one. Either way it moves the cursor into the host window.

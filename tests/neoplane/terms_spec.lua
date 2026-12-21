@@ -249,4 +249,67 @@ T["start"]["spawns a hidden query in the background and focuses any other"] = fu
 	]])
 end
 
+T["start"]["reports through on_failure every start that ends before a term exists"] = function()
+	local failures = child.lua([[
+		local worktree_ok, middleware_err = true, nil
+		package.loaded["neoplane.terms.create_term"] = {
+			new = function()
+				return { focus = function() end, is_in_view = function() return false end }
+			end,
+		}
+		package.loaded["neoplane.config"] = { on_status = function() end, middlewares = { "fail" } }
+		package.loaded["neoplane.helpers.confirm"] = function(_, callback) callback(false) end
+		package.loaded["neoplane.middlewares.fail"] = function(item, continue)
+			if middleware_err then
+				return continue(nil, middleware_err)
+			end
+			return item
+		end
+		package.loaded["neoplane.terms.get_commands"] = {
+			get_commands = function(_, _, callback) callback({}) end,
+		}
+		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return nil end }
+		package.loaded["neoplane.put.path"] = { display = function(path) return path end }
+		package.loaded["neoplane.git"] = { ensure_worktree = function(_, callback) callback(worktree_ok) end }
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local notified = {}
+		vim.notify = function(message) table.insert(notified, message) end
+		local terms = require("neoplane.terms")
+		local failures = {}
+		local function start(key, extra)
+			terms.start(vim.tbl_extend("force", {
+				key = key,
+				name = key,
+				cmd = key,
+				cmd_expanded = true,
+				cwd = "/tmp",
+				hidden = true,
+				on_failure = function(code, reason)
+					table.insert(failures, { key = key, code = code or vim.NIL, reason = reason })
+				end,
+			}, extra or {}))
+		end
+		start("started", { instance_count = 7 })
+		start("taken", { instance_count = 7 })
+		worktree_ok = false
+		start("no-worktree")
+		worktree_ok = true
+		middleware_err = "middleware refused"
+		start("refused")
+		middleware_err = nil
+		start("declined", { confirm = true })
+		terms.fork({ name = "forked", cmd = "forked", cmd_expanded = true, cwd = "/tmp", hidden = true })
+		start("forked")
+		assert(#notified == 0, vim.inspect(notified))
+		return failures
+	]])
+	MiniTest.expect.equality(failures, {
+		{ key = "taken", code = vim.NIL, reason = "Terminal instance 7 already exists" },
+		{ key = "no-worktree", code = vim.NIL, reason = "no worktree at /tmp" },
+		{ key = "refused", code = vim.NIL, reason = "middleware refused" },
+		{ key = "declined", code = vim.NIL, reason = "the run was not confirmed" },
+		{ key = "forked", code = vim.NIL, reason = "a matching terminal is already preparing" },
+	})
+end
+
 return T

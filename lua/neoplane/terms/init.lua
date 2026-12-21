@@ -248,11 +248,25 @@ local function create_and_notify(item, cb, forking)
 	cb(item)
 end
 
+---Report a start that ends before its job exists: through `on_failure(nil, reason)` when given, otherwise by
+---notifying `reason` as an error when `loud`, or not at all.
+---@param on_failure? fun(exit_code: integer|nil, reason: string|nil)
+---@param reason string
+---@param loud? boolean
+local function abandon(on_failure, reason, loud)
+	if on_failure then
+		on_failure(nil, reason)
+	elseif loud then
+		vim.notify(reason, vim.log.levels.ERROR)
+	end
+end
+
 local function make_item(item, cb, requested_instance, forking)
 	if item.confirm == true then
 		return require("neoplane.helpers.confirm")("Run " .. (item.name or item.key) .. "?", function(confirmed)
 			if not confirmed then
 				M.finish_fork(forking)
+				abandon(item.on_failure, "the run was not confirmed")
 				return
 			end
 			make_item(vim.tbl_extend("force", item, { confirm = false }), cb, requested_instance, forking)
@@ -279,7 +293,7 @@ local function make_item(item, cb, requested_instance, forking)
 				if err then
 					M.finish_fork(forking)
 					release_instance(item)
-					vim.notify(err, vim.log.levels.ERROR)
+					abandon(item.on_failure, err, true)
 					return
 				end
 				item = next_item
@@ -315,6 +329,7 @@ local function make_item(item, cb, requested_instance, forking)
 		else
 			M.finish_fork(forking)
 			release_instance(item)
+			abandon(item.on_failure, "no worktree at " .. item.cwd)
 		end
 	end)
 end
@@ -688,14 +703,17 @@ function M.start(query, forking)
 	query = normalize_query(query)
 	local existing = history.find(get_filter(query))
 	if existing and existing.status == "preparing" and existing ~= forking then
-		return
+		return abandon(query.on_failure, "a matching terminal is already preparing")
 	end
 	if existing and existing.start then
 		return existing.start()
 	end
 	if query.instance_count and history.find(get_filter({ instance_count = query.instance_count })) then
-		vim.notify(string.format("Terminal instance %d already exists", query.instance_count), vim.log.levels.ERROR)
-		return
+		return abandon(
+			query.on_failure,
+			string.format("Terminal instance %d already exists", query.instance_count),
+			true
+		)
 	end
 	local function start_command()
 		get_query_commands(query, get_filter(query), function(commands)
@@ -712,6 +730,7 @@ function M.start(query, forking)
 				start_command()
 			else
 				M.finish_fork(forking)
+				abandon(query.on_failure, "no worktree at " .. query.cwd[1])
 			end
 		end)
 	else
