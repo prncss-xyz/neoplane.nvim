@@ -117,4 +117,42 @@ T["direct worktree creation slugs names and avoids existing branches"] = functio
 	]])
 end
 
+T["worktree picker leaves out artifacts of a repository directly under projects"] = function()
+	child.lua([[
+		vim.fn.mkdir(root .. "/projects/direct/.git", "p")
+		vim.fn.mkdir(root .. "/projects/layout/main", "p")
+		for _, project in ipairs({ "direct", "layout" }) do
+			vim.fn.mkdir(artifacts .. "/" .. project .. "/misc/feature", "p")
+			vim.fn.writefile({ "plan" }, artifacts .. "/" .. project .. "/misc/feature/plan.md")
+		end
+		vim.ui.select = function(items) offered = items end
+		harness.pick_with_worktree(true)
+		assert(vim.wait(1000, function() return offered ~= nil end))
+	]])
+	assert.same({ child.lua_get("artifacts") .. "/layout/misc/feature/plan.md" }, child.lua_get("offered"))
+end
+
+T["with_worktree refuses a repository directly under projects"] = function()
+	child.lua([[
+		vim.fn.mkdir(root .. "/projects/direct/.git", "p")
+		local path = artifacts .. "/direct/misc/feature/plan.md"
+		vim.fn.mkdir(vim.fs.dirname(path), "p")
+		vim.fn.writefile({ "plan" }, path)
+		local system = vim.system
+		vim.system = function(command, opts, callback)
+			assert(command[1] ~= "git" and command[1] ~= "gh", table.concat(command, " "))
+			return system(command, opts, callback)
+		end
+		package.loaded["neoplane.terms"] = { focus = function() error("Unexpected term") end }
+		notified = {}
+		vim.notify = function(message) table.insert(notified, message) end
+		vim.cmd.edit(vim.fn.fnameescape(path))
+		harness.with_worktree()
+	]])
+	assert.same(
+		{ "Project direct is a repository directly under the projects directory; forking needs a branch directory" },
+		child.lua_get("notified")
+	)
+end
+
 return T

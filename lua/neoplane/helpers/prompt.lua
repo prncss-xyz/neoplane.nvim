@@ -140,6 +140,11 @@ end
 function M.mark_mergeable()
 	local cwd = require("neoplane.terms.artifacts.cwd")
 	local checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
+	local paths = require("neoplane.terms.artifacts.paths")
+	local direct = paths.direct_project(checkout)
+	if direct then
+		return vim.notify(paths.direct_repo_message(direct), vim.log.levels.ERROR)
+	end
 	local directory = cwd.for_checkout(checkout)
 	local path = vim.fs.joinpath(directory, "mergeable.txt")
 	local hash = require("neoplane.git").head(checkout)

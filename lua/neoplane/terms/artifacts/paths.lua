@@ -388,6 +388,41 @@ function M.checkout_task(checkout)
 	return #matches == 1 and matches[1] or nil
 end
 
+---Whether `project` is a repository directly under the projects directory, with no branch directory, so it has no
+---layout to fork into.
+---@param project string
+---@return boolean
+function M.is_direct_repo(project)
+	local root = vim.fs.joinpath(dirs.projects, project)
+	if vim.uv.fs_stat(vim.fs.joinpath(root, ".git")) == nil then
+		return false
+	end
+	for _, branch in ipairs(config.default_branches) do
+		if M.is_directory(M.checkout(project, branch)) then
+			return false
+		end
+	end
+	return true
+end
+
+---Project whose direct repository root is `path` (see `is_direct_repo`), or nil.
+---@param path string
+---@return string?
+function M.direct_project(path)
+	local parts = parts_under(dirs.projects, path)
+	return parts and #parts == 1 and M.is_direct_repo(parts[1]) and parts[1] or nil
+end
+
+---Message explaining why `project` cannot fork.
+---@param project string
+---@return string
+function M.direct_repo_message(project)
+	return string.format(
+		"Project %s is a repository directly under the projects directory; forking needs a branch directory",
+		project
+	)
+end
+
 function M.default_checkout(project)
 	for _, branch in ipairs(config.default_branches) do
 		local path = M.checkout(project, branch)

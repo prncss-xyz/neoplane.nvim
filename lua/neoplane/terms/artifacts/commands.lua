@@ -97,7 +97,8 @@ local function build_step(step, source, target, current_cwd, name, variant)
 	local identity = paths.source(source, step.source)
 	local fork = M.forks(step, source)
 	local branch = fork and paths.branch(identity) or paths.default_branch(identity.project)
-	cwd = paths.checkout(identity.project, branch)
+	cwd = not fork and paths.is_direct_repo(identity.project) and paths.default_checkout(identity.project)
+		or paths.checkout(identity.project, branch)
 	local result, vars = resolve_command(step.command, source, target, step.name, name, variant, current_cwd)
 	vars.cwd = cwd
 	if step.command == nil then
@@ -236,10 +237,11 @@ local function is_available(step, source, checkout_branch, related)
 	if not status_reached(step, identity) then
 		return false
 	end
-	if identity.default and (step.fork == "fork" or step.fork == "required") then
+	local writable = step.fork == "fork" or step.fork == "required"
+	if writable and (identity.default or paths.is_direct_repo(identity.project)) then
 		return false
 	end
-	if (step.fork == "fork" or step.fork == "required") and require("neoplane.terms.artifacts.merge_queue").blocks_writable(identity.project) then
+	if writable and require("neoplane.terms.artifacts.merge_queue").blocks_writable(identity.project) then
 		return false
 	end
 	if

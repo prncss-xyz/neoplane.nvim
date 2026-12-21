@@ -250,6 +250,7 @@ end
 
 T["mark_mergeable writes the checkout head to mergeable.txt once confirmed"] = function()
 	child.lua([[
+		require("neoplane.config").dirs = { projects = "/projects", artifacts = "/artifacts" }
 		dir = vim.fn.tempname()
 		stub_cwd({
 			context_dir = function() return "/checkout" end,
@@ -277,6 +278,7 @@ end
 
 T["mark_mergeable asks again only when the head moved"] = function()
 	child.lua([[
+		require("neoplane.config").dirs = { projects = "/projects", artifacts = "/artifacts" }
 		dir = vim.fn.tempname()
 		vim.fn.mkdir(dir, "p")
 		vim.fn.writefile({ "old" }, dir .. "/mergeable.txt")
@@ -320,6 +322,29 @@ T["block and unblock select a task and active reason"] = function()
 		assert(vim.uv.fs_stat(dir .. "/access.unblocked.md"))
 		assert(selections == 3)
 	]])
+end
+
+T["mark_mergeable refuses a repository directly under projects"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local repo = vim.fs.joinpath(root, "projects", "sample")
+		vim.fn.mkdir(vim.fs.joinpath(repo, ".git"), "p")
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = vim.fs.joinpath(root, "artifacts") },
+			default_branches = { "main" },
+		}
+		stub_cwd({ context_dir = function() return repo end })
+		package.loaded["neoplane.git"] = { head = function() error("Unexpected head") end }
+		vim.ui.input = function() error("Unexpected prompt") end
+		notified = {}
+		vim.notify = function(message, level) table.insert(notified, { message, level }) end
+		require("neoplane.helpers.prompt").mark_mergeable()
+	]])
+
+	assert.same(
+		{ { "Project sample is a repository directly under the projects directory; forking needs a branch directory", 4 } },
+		child.lua_get("notified")
+	)
 end
 
 return T

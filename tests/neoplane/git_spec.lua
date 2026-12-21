@@ -238,4 +238,53 @@ T["default_branch_ref, worktree and dirty read the local repository"] = function
 	]])
 end
 
+T["ensure_worktree refuses a repository directly under projects"] = function()
+	child.lua([[
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", ".git"), "p")
+		local dir = vim.fs.joinpath(projects, "sample", "feature")
+		local done, ok = false, nil
+		git.ensure_worktree(dir, function(result) done, ok = true, result end)
+		assert(vim.wait(1000, function() return done end))
+		assert(ok == false)
+		assert(#calls == 0, vim.inspect(calls))
+		assert(#notifications == 1 and notifications[1]:find("sample", 1, true), vim.inspect(notifications))
+	]])
+end
+
+T["create_worktree refuses a repository directly under projects"] = function()
+	child.lua([[
+		local repo = vim.fs.joinpath(projects, "sample")
+		vim.fn.mkdir(repo, "p")
+		vim.fn.system({ "git", "-C", repo, "init" })
+		assert(vim.v.shell_error == 0)
+		vim.cmd.cd(vim.fn.fnameescape(repo))
+		local created = false
+		git.create_worktree("feature", function() created = true end)
+		assert(not created)
+		assert(#calls == 0, vim.inspect(calls))
+		assert(#notifications == 1 and notifications[1]:find("sample", 1, true), vim.inspect(notifications))
+	]])
+end
+
+T["create_worktree is not refused in a repository with a branch directory"] = function()
+	child.lua([[
+		local main = vim.fs.joinpath(projects, "sample", "main")
+		vim.fn.mkdir(main, "p")
+		vim.fn.system({ "git", "-C", main, "init" })
+		assert(vim.v.shell_error == 0)
+		vim.cmd.cd(vim.fn.fnameescape(main))
+		git.create_worktree("feature", function() end)
+		assert(notifications[1] == "No file open", vim.inspect(notifications))
+	]])
+end
+
+T["ensure_project uses a repository directly under projects as its own checkout"] = function()
+	child.lua([[
+		local repo = vim.fs.joinpath(projects, "sample")
+		vim.fn.mkdir(vim.fs.joinpath(repo, ".git"), "p")
+		assert(ensure("sample") == repo)
+		assert(#calls == 0, vim.inspect(calls))
+	]])
+end
+
 return T

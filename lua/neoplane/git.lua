@@ -104,7 +104,8 @@ local function obtain(repo, repo_dir, callback)
 	)
 end
 
---- Find the default checkout of a project, cloning or creating its repo when missing.
+--- Find the default checkout of a project, cloning or creating its repo when missing. A direct repository is its own
+--- default checkout.
 --- The repo comes from the `remote` frontmatter field of the project's artifact index.md.
 --- @param project string
 --- @param callback fun(checkout: string|nil)
@@ -115,6 +116,9 @@ function M.ensure_project(project, callback)
 		if vim.uv.fs_stat(candidate) then
 			return callback(candidate)
 		end
+	end
+	if require("neoplane.terms.artifacts.paths").is_direct_repo(project) then
+		return callback(repo_dir)
 	end
 	obtain(require("neoplane.terms.artifacts.paths").github_repo(project), repo_dir, callback)
 end
@@ -130,6 +134,11 @@ function M.ensure_worktree(dir, callback)
 	local parts = relative and vim.split(relative, "/", { plain = true, trimempty = true }) or {}
 	if #parts ~= 2 then
 		return callback(true)
+	end
+	local paths = require("neoplane.terms.artifacts.paths")
+	if paths.is_direct_repo(parts[1]) then
+		vim.notify(paths.direct_repo_message(parts[1]), vim.log.levels.ERROR)
+		return callback(false)
 	end
 
 	M.ensure_project(parts[1], function(repo_root)
@@ -191,6 +200,12 @@ function M.create_worktree(branch, on_success)
 		return
 	end
 	toplevel = vim.fs.normalize(toplevel)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local direct = paths.direct_project(toplevel)
+	if direct then
+		vim.notify(paths.direct_repo_message(direct), vim.log.levels.ERROR)
+		return
+	end
 
 	local current_file = vim.fn.expand("%:p")
 	if current_file == "" then

@@ -240,7 +240,8 @@ function M.pick_with_worktree(include_dirty)
 		if identity == nil then
 			return false
 		end
-		return include_dirty or vim.fn.isdirectory(paths.checkout(identity.project, identity.branch)) == 0
+		return not paths.is_direct_repo(identity.project)
+			and (include_dirty or vim.fn.isdirectory(paths.checkout(identity.project, identity.branch)) == 0)
 	end, { path = dirs.artifacts, type = "file", limit = math.huge })
 	table.sort(files)
 

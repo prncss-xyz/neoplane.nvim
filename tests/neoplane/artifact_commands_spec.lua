@@ -1052,4 +1052,107 @@ T["source_branch resolves to the first default branch with a local ref"] = funct
 	]])
 end
 
+T["a repository directly under projects offers no writable step"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local repo = vim.fs.joinpath(projects, "sample")
+		local source = vim.fs.joinpath(artifacts, "sample", "scope", "feature", "task.md")
+		vim.fn.mkdir(vim.fs.joinpath(repo, ".git"), "p")
+		vim.fn.mkdir(vim.fs.dirname(source), "p")
+		vim.fn.writefile({ "task" }, source)
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+		}
+		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
+		local commands = require("neoplane.terms.artifacts.commands")
+		local steps = {
+			{ name = "plain", source = "task.md" },
+			{ name = "fork", fork = "fork", source = "task.md" },
+			{ name = "required", fork = "required", source = "task.md" },
+		}
+		local function names(cwd)
+			return vim.tbl_map(function(item) return item.step_label end, commands.for_file({ cwd = cwd, file = source, steps = steps }))
+		end
+		direct = names(repo)
+		direct_enabled = {}
+		for _, step in ipairs(steps) do
+			direct_enabled[step.name] = commands.is_enabled({ cwd = repo, file = source, step = step })
+		end
+		local branch = require("neoplane.terms.artifacts.paths").source(source).branch
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", "main"), "p")
+		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", branch), "p")
+		layout = names(vim.fs.joinpath(projects, "sample", "main"))
+	]])
+	assert.same({ "plain" }, child.lua_get("direct"))
+	assert.same({ plain = true, fork = false, required = false }, child.lua_get("direct_enabled"))
+	assert.same({ "plain", "fork", "required" }, child.lua_get("layout"))
+end
+
+T["resuming a writable step in a repository directly under projects is refused"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		local repo = vim.fs.joinpath(projects, "sample")
+		local source = vim.fs.joinpath(artifacts, "sample", "scope", "feature", "task.md")
+		vim.fn.mkdir(vim.fs.joinpath(repo, ".git"), "p")
+		vim.fn.mkdir(vim.fs.dirname(source), "p")
+		vim.fn.writefile({ "---", "step: implement", "---", "task" }, source)
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+			steps = { { name = "implement", fork = "fork", source = "task.md", command = { tag = "agent" } } },
+		}
+		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return repo end }
+		package.loaded["neoplane.terms"] = { fork = function() error("Unexpected start") end }
+		vim.cmd.edit(vim.fn.fnameescape(source))
+		notified = {}
+		vim.notify = function(message) table.insert(notified, message) end
+		require("neoplane.terms.artifacts.commands").resume_current_file()
+	]])
+	assert.same({ "Step implement is not available for " .. child.lua_get("vim.api.nvim_buf_get_name(0)") }, child.lua_get("notified"))
+end
+
+T["a plain step in a repository directly under projects runs at its root without cloning"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		repo = vim.fs.joinpath(projects, "sample")
+		local source = vim.fs.joinpath(artifacts, "sample", "scope", "feature", "task.md")
+		vim.fn.mkdir(vim.fs.joinpath(repo, ".git"), "p")
+		vim.fn.mkdir(vim.fs.dirname(source), "p")
+		vim.fn.writefile({ "task" }, source)
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+		}
+		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
+		system_calls, started = {}, {}
+		vim.system = function(command) table.insert(system_calls, table.concat(command, " ")) error("Unexpected command") end
+		package.loaded["neoplane.helpers.frontmatter"] = { update = function() end }
+		package.loaded["neoplane.terms"] = {
+			fork = function() return {} end,
+			finish_fork = function() end,
+			start = function(definition) table.insert(started, definition.cwd) end,
+		}
+		local commands = require("neoplane.terms.artifacts.commands")
+		local definitions = commands.for_file({
+			cwd = repo,
+			file = source,
+			steps = { { name = "plain", source = "task.md", command = { cmd = "echo {cwd}" } } },
+		})
+		assert(#definitions == 1)
+		built_cwd = definitions[1].cwd
+		commands.run(definitions[1])
+		assert(vim.wait(1000, function() return #started == 1 end))
+	]])
+	assert.same(child.lua_get("repo"), child.lua_get("built_cwd"))
+	assert.same({ child.lua_get("repo") }, child.lua_get("started"))
+	assert.same({}, child.lua_get("system_calls"))
+end
+
 return T

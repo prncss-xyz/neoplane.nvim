@@ -29,4 +29,35 @@ T["is_task_file accepts task files"] = function()
 	)
 end
 
+T["is_direct_repo needs a git root and no default branch directory"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		package.loaded["neoplane.config"].dirs.projects = root
+		vim.fn.mkdir(root .. "/direct/.git", "p")
+		vim.fn.mkdir(root .. "/layout/main", "p")
+		vim.fn.mkdir(root .. "/bare/.git", "p")
+		vim.fn.mkdir(root .. "/bare/main", "p")
+		vim.fn.mkdir(root .. "/uncloned", "p")
+		result = {
+			direct = paths.is_direct_repo("direct"),
+			layout = paths.is_direct_repo("layout"),
+			bare = paths.is_direct_repo("bare"),
+			uncloned = paths.is_direct_repo("uncloned"),
+			missing = paths.is_direct_repo("missing"),
+			root = paths.direct_project(root .. "/direct"),
+			worktree = paths.direct_project(root .. "/layout/main"),
+			inside = paths.direct_project(root .. "/direct/lua"),
+			outside = paths.direct_project("/elsewhere/direct"),
+		}
+	]])
+	MiniTest.expect.equality(child.lua_get("result"), {
+		direct = true,
+		layout = false,
+		bare = false,
+		uncloned = false,
+		missing = false,
+		root = "direct",
+	})
+end
+
 return T

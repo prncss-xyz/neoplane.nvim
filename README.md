@@ -10,7 +10,7 @@ A simple task can be a simple file. A complex task is a directory containing man
 
 The lifecycle of a task can be understood as build system that creates target artifact files from source artifact files. Code change happens as a side effect of this. The configuration determines rules (steps) for these transformations. Most of the time, it will mean launching a terminal prompted to use a skill on the content of the source artifact, but it can be an arbitrary shell command. Steps can be triggered manually or automatically; a terminal started automatically, from the presence of artifact files or by auto mode, starts hidden. A middleware system can be used to wrap the agent in a sandbox or add credential injection. 
 
-The path of a task directory also determines the name of a branch and the commit message. The plugin takes care of creating and merging worktrees as needed.
+The path of a task directory also determines the name of a branch and the commit message. The plugin takes care of creating and merging worktrees as needed. Projects are laid out as `<projects>/<project>/<branch>`. A repository directly under the projects directory (`<projects>/<project>` holds the `.git` and no default branch directory) cannot fork, and its other steps run at the repository root. Its writable steps (`fork = "fork"` or `fork = "required"`) are unavailable, the worktree pickers leave out its artifacts, and creating a worktree, marking a task mergeable or opening a branch directory of it is refused with an error notification.
 
 A terminal panel monitors the status of active terminals, and send notifications when they change status. For a non-default branch, it also shows the first non-empty line after frontmatter when exactly one task file matches the checkout.
 
