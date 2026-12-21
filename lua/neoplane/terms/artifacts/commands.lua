@@ -189,7 +189,11 @@ local function definition(step, source, cwd, variant)
 	local task = build_step(step, source, target, cwd, name, variant)
 	task.name = name
 	task.step_source = source
-	task.step_label = variant and step.name .. ":" .. variant or step.name
+	local config = require("neoplane.config")
+	require("neoplane.terms.artifacts.steps").all()
+	if not vim.iter(config.step_commands or {}):find(function(command) return command.name == step.name end) then
+		task.step_label = variant and step.name .. ":" .. variant or step.name
+	end
 	return task
 end
 
@@ -377,7 +381,7 @@ local function run_ready(definition, forking)
 	if definition.refusal then
 		return vim.notify(definition.refusal, vim.log.levels.ERROR)
 	end
-	if definition.step_source and vim.endswith(definition.step_source, ".md") then
+	if definition.step_label and definition.step_source and vim.endswith(definition.step_source, ".md") then
 		record_step(definition.step_source, definition.step_label)
 	end
 	if definition.tag == nil and definition.cmd == nil then
@@ -457,7 +461,7 @@ end
 function M.select_for_current_file()
 	local file = vim.api.nvim_buf_get_name(0)
 	local cwd = current_cwd(file)
-	local definitions = M.for_file({ cwd = cwd, file = file, steps = config.steps })
+	local definitions = M.for_file({ cwd = cwd, file = file, steps = require("neoplane.terms.artifacts.steps").all() })
 	if vim.fn.filereadable(file) == 1 and vim.fn.executable(file) == 1 then
 		table.insert(definitions, { name = "exec", cmd = { vim.fs.abspath(file) }, cwd = cwd })
 	end

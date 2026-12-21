@@ -42,7 +42,7 @@ function M.get_commands(filter, cwd, callback, prefer_direct)
 		cwd = cwd,
 		file = vim.api.nvim_buf_get_name(0),
 		filetype = vim.bo.filetype,
-		steps = config.steps,
+		steps = require("neoplane.terms.artifacts.steps").all(),
 	}, function(all_commands)
 		callback(matching(all_commands))
 	end)

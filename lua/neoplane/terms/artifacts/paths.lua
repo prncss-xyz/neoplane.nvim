@@ -116,7 +116,7 @@ end
 local function source_name(path)
 	local filename = vim.fs.basename(path)
 	local names = { "task.md", "plan.md", "design.md", "index.md" }
-	for _, step in ipairs(config.steps or {}) do
+	for _, step in ipairs(require("neoplane.terms.artifacts.steps").all()) do
 		vim.list_extend(names, type(step.source) == "table" and step.source or { step.source })
 		if step.target then
 			vim.list_extend(names, type(step.target) == "table" and step.target or { step.target })

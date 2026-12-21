@@ -49,8 +49,8 @@ local T = MiniTest.new_set({
 					default_branches = { "main" },
 					max_parallel_flows = 1,
 					tasks = { blocking = { status = "blocked", unblock = { "done" } } },
+					step_commands = { { name = "merge", source = "implementation.md", target = "merge.txt", auto = { "small-change.txt" }, command = { confirm = true, cmd = "merge" } } },
 					steps = {
-						{ name = "merge", source = "implementation.md", target = "merge.txt", auto = { "small-change.txt" }, command = { confirm = true, cmd = "merge" } },
 						{ name = "always", source = "task.md", auto = {}, target = "done.txt", command = { cmd = "always" } },
 						{ name = "manual", source = "implementation.md", command = { cmd = "manual" } },
 					},
@@ -176,108 +176,25 @@ T["runs fork steps in the forked checkout like a manual trigger"] = function()
 	]])
 end
 
-T["trigger next runs the first task whose auto step is enabled for it"] = function()
+T["upcoming selects the first enabled step and excludes commands"] = function()
 	child.lua([[
-		package.loaded["neoplane.config"].steps = {
-			{ name = "plan", fork = "fork", source = "task.md", target = "plan.md", variants = { "fast", "slow" }, command = { cmd = "plan {variant}" } },
-			{ name = "merge", source = "implementation.md", target = "merge.txt", command = { cmd = "merge" } },
-			{ name = "review", fork = "fork", source = "implementation.md", command = { cmd = "review {source}" } },
+		local config = package.loaded["neoplane.config"]
+		config.steps = {
+			{ name = "a", source = "task.md", target = "a.md", variants = { "first", "second" }, command = { cmd = "a" } },
+			{ name = "b", source = "task.md", target = "b.md", command = { cmd = "b" } },
 		}
-		local other = vim.fs.joinpath(artifacts, "sample", "other")
-		vim.fn.mkdir(other, "p")
-		vim.fn.writefile({ "task" }, vim.fs.joinpath(other, "task.md"))
-		vim.fn.writefile({ "implementation" }, vim.fs.joinpath(other, "implementation.md"))
-		vim.fn.writefile({ "flat" }, vim.fs.joinpath(folder, "flat.task.md"))
-		vim.fn.writefile({ "implementation" }, vim.fs.joinpath(folder, "flat.implementation.md"))
-		local function entry(cwd, auto, extra)
-			local present = {}
-			for name in vim.fs.dir(cwd) do
-				present[name] = true
-			end
-			return vim.tbl_extend("force", {
-				project = "sample",
-				cwd = cwd,
-				path = vim.fs.joinpath(cwd, "task.md"),
-				present = present,
-				flat = false,
-				auto = auto,
-			}, extra or {})
-		end
-		local entries
+		config.step_commands = { { name = "command", source = "task.md", command = { cmd = "command" } } }
 		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
-			return vim.tbl_filter(predicate, entries)
+			return vim.tbl_filter(predicate, { task() })
 		end
 		local auto = require("neoplane.terms.artifacts.auto")
-		local main = vim.fs.joinpath(projects, "sample", "main")
-		local fork = vim.fs.joinpath(projects, "sample", branch)
-		local function triggered()
-			local count = #started
-			auto.trigger_next()
-			assert(#started == count + 1, vim.inspect(started))
-			assert(not last_definition.hidden, "Manual triggers are shown")
-			return last_definition.cmd, last_cwd
-		end
-		local flat = entry(folder, { step = "review" }, {
-			path = vim.fs.joinpath(folder, "flat.task.md"),
-			present = { ["task.md"] = true, ["implementation.md"] = true },
-			flat = true,
-			branch = "flat",
-		})
-		entries = {
-			entry(folder, { step = "unknown" }),
-			entry(folder, { step = "plan", variant = "other" }),
-			entry(folder, { step = "merge" }),
-			flat,
-			entry(other, { step = "merge" }),
-		}
-		local cmd, cwd = triggered()
-		assert(cmd == 'review "' .. vim.fs.joinpath(folder, "flat.implementation.md") .. '"' and cwd == fork, cmd .. " " .. cwd)
-		table.remove(entries, 4)
-		cmd, cwd = triggered()
-		assert(cmd == "merge" and cwd == main, cmd .. " " .. cwd)
-		table.insert(entries, 1, entry(folder, { step = "plan", variant = "slow" }))
-		cmd, cwd = triggered()
-		assert(cmd == "plan slow" and cwd == fork, cmd .. " " .. cwd)
-		entries[1] = entry(folder, { step = "plan" })
-		cmd, cwd = triggered()
-		assert(cmd == "plan fast" and cwd == fork, cmd .. " " .. cwd)
-		write("plan.md")
-		cmd = triggered()
-		assert(cmd == "merge", cmd)
-		entries = {}
-		auto.trigger_next()
-		assert(notifications[#notifications].message == "No auto task")
-	]])
-end
-
-T["upcoming lists enabled auto tasks with their source file or else the task file"] = function()
-	child.lua([[
-		package.loaded["neoplane.config"].steps = {
-			{ name = "plan", fork = "fork", source = "task.md", target = "plan.md", variants = { "fast", "slow" }, command = { cmd = "plan" } },
-			{ name = "review", fork = "fork", source = { "missing.md", "implementation.md" }, command = { cmd = "review" } },
-		}
-		write("implementation.md")
-		local function entry(auto, status)
-			return vim.tbl_extend("force", task(), { parts = { "sample", auto.step }, auto = auto, logical_status = status or "ready" })
-		end
-		local entries = {
-			entry({ step = "review" }, "done"),
-			entry({ step = "review" }),
-			entry({ step = "unknown" }),
-			entry({ step = "plan" }, "blocked"),
-			entry({ step = "plan" }),
-		}
-		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
-			return vim.tbl_filter(predicate, entries)
-		end
-		local upcoming = vim.tbl_map(function(item)
-			return { item.step.name, item.variant or false, item.file, item.cwd }
-		end, require("neoplane.terms.artifacts.auto").upcoming())
-		local expected = {
-			{ "review", false, vim.fs.joinpath(folder, "implementation.md"), vim.fs.joinpath(projects, "sample", "main") },
-			{ "plan", "fast", vim.fs.joinpath(folder, "task.md"), vim.fs.joinpath(projects, "sample", "main") },
-		}
-		assert(vim.deep_equal(upcoming, expected), vim.inspect(upcoming))
+		local upcoming = auto.upcoming()
+		assert(#upcoming == 1 and upcoming[1].step.name == "a" and upcoming[1].variant == "first")
+		write("a.md")
+		upcoming = auto.upcoming()
+		assert(#upcoming == 1 and upcoming[1].step.name == "b")
+		write("b.md")
+		assert(#auto.upcoming() == 0)
 	]])
 end
 
@@ -353,7 +270,7 @@ T["auto mode fills parallel slots across projects and resumes each project indep
 			vim.fn.writefile({ "task" }, path)
 			local task = {
 				project = project, cwd = cwd, path = path, parts = { project, name },
-				present = { ["task.md"] = true }, flat = false, auto = { step = "plan" },
+				present = { ["task.md"] = true }, flat = false,
 			}
 			table.insert(entries, task)
 			statuses[path] = "ready"

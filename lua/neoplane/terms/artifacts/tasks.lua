@@ -43,15 +43,6 @@ local function explicit_field(text, name)
 	return value
 end
 
-local function explicit_auto(text)
-	local value = explicit_field(text, "auto")
-	if not value then
-		return nil
-	end
-	local step, variant = value:match("^([^:]+):(.+)$")
-	return { step = vim.trim(step or value), variant = variant and vim.trim(variant) }
-end
-
 local function explicit_dependencies(text)
 	local frontmatter = frontmatter_text(text)
 	local result = {}
@@ -381,7 +372,6 @@ local function finish_rebuild(id, directories, next_files, candidates)
 				require("neoplane.terms.artifacts.blocks").reasons(candidate.block_present or candidate.present)
 			candidate.blocked = #candidate.block_reasons > 0
 			candidate.logical_status = candidate.status
-			candidate.auto = explicit_auto(text)
 			candidate.dependencies = explicit_dependencies(text)
 			candidate.dependents = {}
 			table.insert(next_tasks, candidate)
@@ -619,7 +609,7 @@ end
 ---@return table[]
 function M.auto_tasks(predicate)
 	local result = vim.tbl_filter(function(task)
-		return task.auto ~= nil and (predicate == nil or predicate(task))
+		return predicate == nil or predicate(task)
 	end, M.get())
 	table.sort(result, function(left, right)
 		return M.precedes(left.parts, right.parts)

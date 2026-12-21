@@ -67,7 +67,7 @@ end
 
 local function auto_steps()
 	local result = {}
-	for _, step in ipairs(require("neoplane.config").steps or {}) do
+	for _, step in ipairs(require("neoplane.terms.artifacts.steps").all()) do
 		if step.auto ~= nil and not unconditional(step) then
 			table.insert(result, step)
 		end
@@ -164,7 +164,7 @@ function M.start()
 		return
 	end
 	started = true
-	for _, step in ipairs(require("neoplane.config").steps or {}) do
+	for _, step in ipairs(require("neoplane.terms.artifacts.steps").all()) do
 		if step.auto ~= nil and unconditional(step) then
 			vim.notify(
 				string.format("Step %s has an empty auto and no source; it will not auto-trigger", step.name),
@@ -181,16 +181,6 @@ function M.start()
 		M.check(tasks.get())
 	end)
 	tasks.start()
-end
-
-local function auto_step(task)
-	return vim.iter(require("neoplane.config").steps or {}):find(function(step)
-		return step.name == task.auto.step
-	end)
-end
-
-local function auto_variant(task, step)
-	return task.auto.variant or (step.variants or {})[1]
 end
 
 local function auto_file(task, step)
@@ -213,17 +203,20 @@ local function settled(task)
 		and (task.logical_status == blocking.status or vim.tbl_contains(blocking.unblock, task.logical_status))
 end
 
-local function auto_enabled(task)
-	local step = auto_step(task)
-	if step == nil or task.blocked or settled(task) then
-		return false
+local function auto_step(task)
+	if task.blocked or settled(task) then
+		return nil
 	end
-	return require("neoplane.terms.artifacts.commands").is_enabled({
-		cwd = default_checkout(task),
-		file = auto_file(task, step),
-		step = step,
-		variant = auto_variant(task, step),
-	})
+	local config = require("neoplane.config")
+	require("neoplane.terms.artifacts.steps").all()
+	return vim.iter(config.steps or {}):find(function(step)
+		return require("neoplane.terms.artifacts.commands").is_enabled({
+			cwd = default_checkout(task),
+			file = auto_file(task, step),
+			step = step,
+			variant = (step.variants or {})[1],
+		})
+	end)
 end
 
 ---Auto steps `trigger_next` would run, in execution order. `checkouts` lists every checkout
@@ -231,19 +224,24 @@ end
 ---@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
 function M.upcoming()
 	local resolve = require("neoplane.terms.artifacts.paths").checkout_resolver()
-	return vim.tbl_map(function(task)
-		local step = assert(auto_step(task))
-		local file = auto_file(task, step)
-		local checkouts = resolve(file)
-		return {
-			task = task,
-			step = step,
-			variant = auto_variant(task, step),
-			file = file,
-			checkouts = checkouts,
-			cwd = #checkouts <= 1 and (checkouts[1] or default_checkout(task)) or nil,
-		}
-	end, require("neoplane.terms.artifacts.tasks").auto_tasks(auto_enabled))
+	return vim.tbl_map(
+		function(task)
+			local step = assert(auto_step(task))
+			local file = auto_file(task, step)
+			local checkouts = resolve(file)
+			return {
+				task = task,
+				step = step,
+				variant = (step.variants or {})[1],
+				file = file,
+				checkouts = checkouts,
+				cwd = #checkouts <= 1 and (checkouts[1] or default_checkout(task)) or nil,
+			}
+		end,
+		require("neoplane.terms.artifacts.tasks").auto_tasks(function(task)
+			return auto_step(task) ~= nil
+		end)
+	)
 end
 
 ---Run the first upcoming auto step whose task satisfies `predicate`, starting its terminal in the background when
