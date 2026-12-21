@@ -15,6 +15,12 @@ if not vim.uv.fs_stat(test_path) then
 	assert(vim.v.shell_error == 0, output)
 end
 
+vim.env.GIT_CONFIG_COUNT = "2"
+vim.env.GIT_CONFIG_KEY_0 = "commit.gpgsign"
+vim.env.GIT_CONFIG_VALUE_0 = "false"
+vim.env.GIT_CONFIG_KEY_1 = "tag.gpgsign"
+vim.env.GIT_CONFIG_VALUE_1 = "false"
+
 vim.opt.rtp:prepend(root)
 vim.opt.rtp:prepend(test_path)
 
