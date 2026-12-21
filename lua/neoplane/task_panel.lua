@@ -334,17 +334,13 @@ local function change_mode(delta)
 end
 
 local function delete_task_buffers(task)
-	local config = require("neoplane.config")
+	local delete_buffer = require("neoplane.helpers.delete_buffer")
 	local task_dir = vim.fs.normalize(task.cwd) .. "/"
 	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
 		local path = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
 		local belongs_to_task = task.flat and task.files[path] or (path ~= "" and vim.startswith(path .. "/", task_dir))
 		if belongs_to_task then
-			if config.bdelete then
-				config.bdelete(bufnr)
-			else
-				vim.api.nvim_buf_delete(bufnr, { force = true })
-			end
+			delete_buffer(bufnr)
 		end
 	end
 end
@@ -509,7 +505,11 @@ function M.toggle()
 		group = events,
 		callback = function(args)
 			local artifact_cwd = require("neoplane.terms.artifacts.cwd")
-			if state ~= panel or artifact_cwd.contains(vim.api.nvim_buf_get_name(0)) then
+			if
+				state ~= panel
+				or require("neoplane.git").vacating
+				or artifact_cwd.contains(vim.api.nvim_buf_get_name(0))
+			then
 				return
 			end
 			local dir = vim.fs.abspath(args.file)

@@ -109,31 +109,108 @@ T["remove_worktree forcibly removes the given worktree"] = function()
 	]])
 end
 
-T["vacate_worktree kills its terminals, moves cwds out and closes only its buffers"] = function()
+T["vacate_worktree kills its terminals, closes only its buffers and moves only directories inside it"] = function()
 	child.lua([[
 		local killed
 		package.loaded["neoplane.terms"] = { kill_in_dir = function(dir) killed = dir end }
+		local deleted = {}
 		package.loaded["neoplane.config"].bdelete = function(bufnr)
+			table.insert(deleted, bufnr)
 			vim.api.nvim_buf_delete(bufnr, { force = true })
 		end
 		local worktree = vim.fs.joinpath(projects, "sample", "feature")
 		local sibling = vim.fs.joinpath(projects, "sample", "feature-other")
+		local fallback = vim.fs.dirname(worktree)
 		vim.fn.mkdir(vim.fs.joinpath(worktree, "sub"), "p")
 		vim.fn.mkdir(sibling, "p")
-		vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(sibling, "kept.txt")))
-		local kept = vim.api.nvim_get_current_buf()
-		vim.cmd.split(vim.fn.fnameescape(vim.fs.joinpath(worktree, "sub", "file.txt")))
-		local closed = vim.api.nvim_get_current_buf()
-		vim.cmd.lcd(vim.fn.fnameescape(vim.fs.joinpath(worktree, "sub")))
+		local function edit(path)
+			vim.cmd.edit(vim.fn.fnameescape(path))
+			return vim.api.nvim_get_current_buf()
+		end
+		local function load(path)
+			local bufnr = vim.fn.bufadd(path)
+			vim.fn.bufload(bufnr)
+			return bufnr
+		end
 		vim.cmd.cd(vim.fn.fnameescape(worktree))
+		local follows_global = vim.api.nvim_get_current_win()
+		edit(vim.fs.joinpath(sibling, "kept.txt"))
+		vim.cmd.split()
+		local shows_worktree = vim.api.nvim_get_current_win()
+		local open = edit(vim.fs.joinpath(worktree, "sub", "file.txt"))
+		vim.cmd.lcd(vim.fn.fnameescape(vim.fs.joinpath(worktree, "sub")))
+		vim.cmd.split()
+		edit(vim.fs.joinpath(sibling, "other.txt"))
+		vim.cmd.lcd(vim.fn.fnameescape(sibling))
+		local hidden = load(vim.fs.joinpath(worktree, "hidden.txt"))
+		load(vim.fs.joinpath(sibling, "hidden.txt"))
+		vim.cmd.tabnew()
+		vim.cmd.tcd(vim.fn.fnameescape(worktree))
+		local follows_tab = vim.api.nvim_get_current_win()
+		vim.cmd.split()
+		vim.cmd.lcd(vim.fn.fnameescape(sibling))
+		vim.cmd.tabnew()
+		vim.cmd.tcd(vim.fn.fnameescape(sibling))
+		vim.cmd.vsplit()
+		local panel = vim.api.nvim_get_current_win()
+		local panel_buf = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_win_set_buf(panel, panel_buf)
+		vim.api.nvim_buf_set_lines(panel_buf, 0, -1, false, { "sample [focus]" })
+		vim.bo[panel_buf].bufhidden = "wipe"
+		vim.bo[panel_buf].modifiable = false
+		vim.cmd.lcd(vim.fn.fnameescape(sibling))
+		local function snapshot()
+			local state = { current = vim.api.nvim_get_current_win(), global = vim.fn.getcwd(-1, -1), tabs = {}, wins = {} }
+			for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+				local tabnr = vim.api.nvim_tabpage_get_number(tab)
+				local has_local = vim.fn.haslocaldir(-1, tabnr)
+				state.tabs[tab] = { has_local = has_local, cwd = has_local == 1 and vim.fn.getcwd(-1, tabnr) or nil }
+				for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+					if win ~= shows_worktree then
+						state.wins[win] = {
+							buf = vim.api.nvim_win_get_buf(win),
+							has_local = vim.fn.haslocaldir(win, tabnr),
+							cwd = vim.fn.getcwd(win, tabnr),
+						}
+					end
+				end
+			end
+			state.bufs = vim.tbl_filter(function(bufnr)
+				return bufnr ~= open and bufnr ~= hidden
+			end, vim.api.nvim_list_bufs())
+			return state
+		end
+		local expected = snapshot()
+		expected.global = fallback
+		expected.wins[follows_global].cwd = fallback
+		expected.wins[follows_tab].cwd = fallback
+		expected.tabs[vim.api.nvim_win_get_tabpage(follows_tab)].cwd = fallback
 		git.vacate_worktree(worktree)
 		assert(killed == worktree, killed)
-		assert(not vim.api.nvim_buf_is_valid(closed))
-		assert(vim.api.nvim_buf_is_valid(kept))
-		assert(vim.fn.getcwd(-1, -1) == vim.fs.dirname(worktree), vim.fn.getcwd(-1, -1))
-		for _, win in ipairs(vim.api.nvim_list_wins()) do
-			assert(vim.fn.getcwd(win) == vim.fs.dirname(worktree), vim.fn.getcwd(win))
+		table.sort(deleted)
+		assert(vim.deep_equal(deleted, { open, hidden }), vim.inspect(deleted))
+		assert(not vim.api.nvim_buf_is_valid(open) and not vim.api.nvim_buf_is_valid(hidden))
+		local actual = snapshot()
+		assert(vim.deep_equal(actual, expected), vim.inspect({ actual = actual, expected = expected }))
+	]])
+end
+
+T["vacate_worktree force-deletes its buffers without config.bdelete"] = function()
+	child.lua([[
+		package.loaded["neoplane.terms"] = { kill_in_dir = function() end }
+		local worktree = vim.fs.joinpath(projects, "sample", "feature")
+		local sibling = vim.fs.joinpath(projects, "sample", "feature-other")
+		local function modified(path)
+			local bufnr = vim.fn.bufadd(path)
+			vim.fn.bufload(bufnr)
+			vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "unsaved" })
+			return bufnr
 		end
+		local closed = modified(vim.fs.joinpath(worktree, "file.txt"))
+		local kept = modified(vim.fs.joinpath(sibling, "file.txt"))
+		git.vacate_worktree(worktree)
+		assert(not vim.api.nvim_buf_is_valid(closed))
+		assert(vim.api.nvim_buf_is_valid(kept) and vim.bo[kept].modified)
 	]])
 end
 

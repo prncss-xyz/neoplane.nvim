@@ -14,7 +14,7 @@ local T = MiniTest.new_set({
 					default_branches = { "main" },
 					task_panel = {
 						width = 30,
-						keybindings = { ["."] = "project_root", n = "next_mode", u = "up_root", q = "close" },
+						keybindings = { ["."] = "project_root", n = "next_mode", s = "set_root", u = "up_root", q = "close" },
 					},
 					tasks = { default_mode = "focus" },
 					open_files_do_not_replace_types = {},
@@ -284,6 +284,94 @@ T["keeps the focus when the cwd changes to the repo of an opened artifact"] = fu
 		vim.cmd.cd(notes)
 		vim.api.nvim_set_current_win(panel_win)
 		assert(panel_header():match("^(.-) %[") == "first")
+	]])
+end
+
+local vacate_fixture = [[
+	package.loaded["neoplane.terms"] = { kill_in_dir = function() end }
+	require("neoplane.config").bdelete = function(bufnr)
+		vim.api.nvim_buf_delete(bufnr, { force = true })
+	end
+	main = checkout("sample", "main")
+	worktree = checkout("sample", "feature")
+	other = checkout("other", "main")
+	vim.cmd.cd(worktree)
+	vim.cmd.edit(vim.fs.joinpath(main, "source.lua"))
+]]
+
+T["vacating a worktree for a merge leaves the focused panel window and its buffer in place"] = function()
+	child.lua(vacate_fixture .. [[
+		local file_win, file_buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+		local worktree_buf = vim.fn.bufadd(vim.fs.joinpath(worktree, "source.lua"))
+		vim.fn.bufload(worktree_buf)
+		assert(panel_root() == "sample")
+		local panel_win, panel_buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+		require("neoplane.git").vacate_worktree(worktree)
+		assert(not vim.api.nvim_buf_is_valid(worktree_buf))
+		assert(vim.api.nvim_get_current_win() == panel_win)
+		assert(vim.api.nvim_win_get_buf(panel_win) == panel_buf)
+		assert(vim.fn.haslocaldir(panel_win) == 0)
+		assert(vim.api.nvim_win_get_buf(file_win) == file_buf)
+		assert(vim.deep_equal(vim.api.nvim_list_wins(), { panel_win, file_win }), vim.inspect(vim.api.nvim_list_wins()))
+		assert(panel_header() == "sample [focus]", panel_header())
+	]])
+end
+
+T["vacating a worktree keeps the panel root when it restores the focused tab's directory"] = function()
+	child.lua(vacate_fixture .. [[
+		vim.cmd.tcd(other)
+		assert(panel_root() == "other")
+		press(".")
+		assert(panel_header() == "sample [focus]", panel_header())
+		local events = {}
+		vim.api.nvim_create_autocmd("DirChanged", {
+			callback = function(args)
+				table.insert(events, args.match .. ":" .. args.file)
+			end,
+		})
+		require("neoplane.git").vacate_worktree(worktree)
+		assert(vim.deep_equal(events, { "global:" .. vim.fs.dirname(worktree) }), vim.inspect(events))
+		assert(vim.fn.getcwd(-1, 0) == other, vim.fn.getcwd(-1, 0))
+		assert(panel_header() == "sample [focus]", panel_header())
+	]])
+end
+
+T["vacating a worktree keeps the panel root when it restores the panel window's directory"] = function()
+	child.lua(vacate_fixture .. [[
+		vim.cmd.lcd(other)
+		assert(panel_root() == "other")
+		press(".")
+		assert(panel_header() == "sample [focus]", panel_header())
+		require("neoplane.git").vacate_worktree(worktree)
+		assert(vim.fn.getcwd() == other, vim.fn.getcwd())
+		assert(panel_header() == "sample [focus]", panel_header())
+	]])
+end
+
+T["vacating a worktree keeps a panel root narrowed inside the project"] = function()
+	child.lua(vacate_fixture .. [[
+		local tasks = {}
+		for _, path in ipairs({ "a", "a/x" }) do
+			table.insert(tasks, {
+				parts = vim.split("sample/" .. path, "/"),
+				cwd = vim.fs.joinpath(artifacts, "sample", path),
+				status = "ready",
+				logical_status = "ready",
+			})
+		end
+		require("neoplane.terms.artifacts.tasks").get = function() return tasks end
+		require("neoplane.terms.artifacts.statuses").modes = function()
+			return { focus = { "ready" } }
+		end
+		require("neoplane.terms.artifacts.statuses").order = function()
+			return { ready = 1 }
+		end
+		assert(panel_root() == "sample")
+		vim.fn.search(" a$")
+		press("s")
+		assert(panel_header() == "sample/a [focus]", panel_header())
+		require("neoplane.git").vacate_worktree(worktree)
+		assert(panel_header() == "sample/a [focus]", panel_header())
 	]])
 end
 

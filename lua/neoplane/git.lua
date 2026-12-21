@@ -244,47 +244,88 @@ function M.create_worktree(branch, on_success)
 	end)
 end
 
---- Prepare a worktree for removal by another process: kill its non-artifact terminals, move windows and cwd out
---- of it, close its buffers.
---- @param worktree_path string
-function M.vacate_worktree(worktree_path)
+---Local working directories a directory command clears, from the widest scope.
+local cleared_scopes = { cd = { "tcd", "lcd" }, tcd = { "lcd" }, lcd = {} }
+---`haslocaldir` and `getcwd` arguments that read the current tab's or window's local directory.
+local scope_args = { tcd = { -1, 0 }, lcd = {} }
+
+---Run directory `command` to `dir` in `win`, then restore without autocommands the narrower local directories it cleared.
+---@param win integer
+---@param command "cd"|"tcd"|"lcd"
+---@param dir string
+local function change_dir(win, command, dir)
+	vim.api.nvim_win_call(win, function()
+		local restores = {}
+		for _, scope in ipairs(cleared_scopes[command]) do
+			local args = scope_args[scope]
+			if vim.fn.haslocaldir(unpack(args)) == 1 then
+				table.insert(restores, "noautocmd " .. scope .. " " .. vim.fn.fnameescape(vim.fn.getcwd(unpack(args))))
+			end
+		end
+		vim.cmd[command](vim.fn.fnameescape(dir))
+		for _, restore in ipairs(restores) do
+			vim.cmd(restore)
+		end
+	end)
+end
+
+local function move_out_and_close(worktree_path)
 	local debug_worktree = require("neoplane.debug_worktree")
-	require("neoplane.terms").kill_in_dir(worktree_path)
+	local delete_buffer = require("neoplane.helpers.delete_buffer")
 	local fallback_dir = vim.fs.dirname(worktree_path)
 	local function inside(dir)
 		dir = vim.fs.normalize(dir)
 		return dir == worktree_path or vim.startswith(dir, worktree_path .. "/")
 	end
 	for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+		local tabnr = vim.api.nvim_tabpage_get_number(tab)
 		for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-			if inside(vim.fn.getcwd(win, vim.api.nvim_tabpage_get_number(tab))) then
-				vim.api.nvim_win_call(win, function()
-					vim.cmd.lcd(vim.fn.fnameescape(fallback_dir))
-				end)
+			if vim.fn.haslocaldir(win, tabnr) == 1 and inside(vim.fn.getcwd(win, tabnr)) then
+				change_dir(win, "lcd", fallback_dir)
 			end
+		end
+		if vim.fn.haslocaldir(-1, tabnr) == 1 and inside(vim.fn.getcwd(-1, tabnr)) then
+			change_dir(vim.api.nvim_tabpage_get_win(tab), "tcd", fallback_dir)
 		end
 	end
 	if inside(vim.fn.getcwd(-1, -1)) then
-		vim.cmd.cd(vim.fn.fnameescape(fallback_dir))
+		change_dir(vim.api.nvim_get_current_win(), "cd", fallback_dir)
 	end
 	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
 		local path = vim.api.nvim_buf_get_name(bufnr)
 		if path ~= "" and vim.startswith(vim.fs.normalize(path), worktree_path .. "/") then
-			debug_worktree.log("bdelete", bufnr, path)
-			local ok, err = xpcall(config.bdelete, debug.traceback, bufnr)
+			debug_worktree.log("delete buffer", bufnr, path)
+			local ok, err = xpcall(delete_buffer, debug.traceback, bufnr)
 			debug_worktree.log("  ->", ok and "ok" or ("ERROR " .. err), "loaded", vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_is_loaded(bufnr))
 			if not ok then
 				error(err, 0)
 			end
 		end
 	end
-	debug_worktree.snapshot("after bdelete")
-	if vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modifiable then
-		vim.cmd.enew()
+	debug_worktree.snapshot("after delete buffers")
+end
+
+---True while `vacate_worktree` moves directories and closes buffers, so the task panel ignores the resulting
+---`DirChanged` events.
+M.vacating = false
+
+--- Prepare a worktree for removal by another process: kill its non-artifact terminals, move the window, tab and
+--- global working directories set inside it to its parent directory, and close its buffers with `config.bdelete`,
+--- or force-delete them when it is not set.
+--- Leaves every other directory, window and buffer as it was.
+--- @param worktree_path string
+function M.vacate_worktree(worktree_path)
+	require("neoplane.terms").kill_in_dir(worktree_path)
+	M.vacating = true
+	local ok, err = pcall(move_out_and_close, worktree_path)
+	M.vacating = false
+	if not ok then
+		error(err, 0)
 	end
 end
 
---- Remove a worktree after vacating it (see `vacate_worktree`).
+--- Remove a worktree after vacating it (see `vacate_worktree`). When the current buffer is then unnamed and
+--- not modifiable, it is replaced with an empty buffer.
 --- @param worktree_path string
 --- @param on_success fun(worktree_path: string)|nil
 --- @param force boolean|nil  Remove even with tracked changes or untracked files
@@ -292,6 +333,9 @@ function M.remove_worktree(worktree_path, on_success, force)
 	local debug_worktree = require("neoplane.debug_worktree")
 	debug_worktree.start("remove_worktree", worktree_path)
 	M.vacate_worktree(worktree_path)
+	if vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modifiable then
+		vim.cmd.enew()
+	end
 	local command = { "git", "-C", worktree_path, "worktree", "remove" }
 	if force then
 		table.insert(command, "--force")
