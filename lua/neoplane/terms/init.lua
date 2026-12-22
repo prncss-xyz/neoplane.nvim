@@ -710,6 +710,7 @@ function M.start(query, forking)
 		return existing.start()
 	end
 	if query.instance_count and history.find(get_filter({ instance_count = query.instance_count })) then
+		M.finish_fork(forking)
 		return abandon(
 			query.on_failure,
 			string.format("Terminal instance %d already exists", query.instance_count),

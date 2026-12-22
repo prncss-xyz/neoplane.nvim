@@ -306,6 +306,10 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		assert(active.auto_step_count() == 1, active.auto_step_count())
 		start("shared", { task_path = "/a" }, second)
 		assert(active.auto_step_count() == 0, active.auto_step_count())
+		local counted = terms.fork({ name = "counted", cmd = "counted", cmd_expanded = true, cwd = "/tmp", hidden = true, task_path = "/c", task_project = "p", auto_step = true })
+		assert(active.auto_step_count() == 1, active.auto_step_count())
+		start("counted", { instance_count = 7 }, counted)
+		assert(active.auto_step_count() == 0, active.auto_step_count())
 		assert(#notified == 0, vim.inspect(notified))
 		return failures
 	]])
@@ -316,6 +320,7 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		{ key = "declined", code = vim.NIL, reason = "the run was not confirmed" },
 		{ key = "forked", code = vim.NIL, reason = "a matching terminal is already preparing" },
 		{ key = "shared", code = vim.NIL, reason = "a matching terminal is already preparing" },
+		{ key = "counted", code = vim.NIL, reason = "Terminal instance 7 already exists" },
 	})
 end
 
