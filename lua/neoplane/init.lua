@@ -28,4 +28,9 @@ function M.toggle_layout()
 	require("neoplane.terms.host").toggle_layout()
 end
 
+---Select and persist the default agent for subsequent launches using vim.ui.select.
+function M.select_agent()
+	require("neoplane.agent_selection").select()
+end
+
 return M

@@ -35,3 +35,5 @@ Writable steps (`fork = "fork"` or `fork = "required"`) are unavailable while an
 Running a step from a markdown source file sets its `step` frontmatter entry to `{step}:{variant}`, or `{step}` for a step without variants, and its `time` entry to the current UTC timestamp (`2026-01-01T00:00:00Z`), replacing any previous values and creating the frontmatter if needed. `resume_current_file` reads that entry from the current buffer and resumes the agent session of the recorded step.
 
 When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The scope is created when the task is submitted.
+
+Call `require("neoplane").select_agent()` to choose the default agent with `vim.ui.select`. The choice is saved globally in `stdpath("state")/neoplane/default-agent` and applies to subsequent default agent launches, including after restarting Neovim. Explicit agent choices take precedence. If the saved agent is no longer configured, the first configured agent is used. Cancelling the picker keeps the previous choice; existing terminals are unchanged.

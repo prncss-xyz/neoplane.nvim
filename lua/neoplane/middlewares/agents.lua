@@ -3,7 +3,7 @@ return function(opts)
 		return opts
 	end
 	local settings = require("neoplane.config").agents
-	local name = opts.agent or settings[1].name
+	local name = opts.agent or require("neoplane.agent_selection").default()
 	local agent
 	for _, entry in ipairs(settings) do
 		if entry.name == name then
