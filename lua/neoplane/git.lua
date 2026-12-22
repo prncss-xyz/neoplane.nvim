@@ -293,6 +293,27 @@ local function wipe_buffer(bufnr)
 	end
 end
 
+---Whether `bufnr` is named after a path inside `worktree_path`.
+---@param bufnr integer
+---@param worktree_path string
+---@return boolean
+local function belongs_to(bufnr, worktree_path)
+	local path = vim.api.nvim_buf_get_name(bufnr)
+	return path ~= "" and vim.startswith(vim.fs.normalize(path), worktree_path .. "/")
+end
+
+--- Names of the buffers inside the worktree with unsaved changes, which `vacate_worktree` would have to discard.
+--- A buffer counts when its `modified` option is set, which Neovim never reports for terminals, `nofile` buffers
+--- and `nowrite` buffers.
+--- @param worktree_path string
+--- @return string[]
+function M.unsaved_buffers(worktree_path)
+	local unsaved = vim.tbl_filter(function(bufnr)
+		return vim.bo[bufnr].modified and belongs_to(bufnr, worktree_path)
+	end, vim.api.nvim_list_bufs())
+	return vim.tbl_map(vim.api.nvim_buf_get_name, unsaved)
+end
+
 local function move_out_and_close(worktree_path)
 	local debug_worktree = require("neoplane.debug_worktree")
 	local fallback_dir = vim.fs.dirname(worktree_path)
@@ -315,9 +336,8 @@ local function move_out_and_close(worktree_path)
 		change_dir(vim.api.nvim_get_current_win(), "cd", fallback_dir)
 	end
 	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-		local path = vim.api.nvim_buf_get_name(bufnr)
-		if path ~= "" and vim.startswith(vim.fs.normalize(path), worktree_path .. "/") then
-			debug_worktree.log("delete buffer", bufnr, path)
+		if belongs_to(bufnr, worktree_path) then
+			debug_worktree.log("delete buffer", bufnr, vim.api.nvim_buf_get_name(bufnr))
 			local ok, err = xpcall(wipe_buffer, debug.traceback, bufnr)
 			debug_worktree.log("  ->", ok and "ok" or ("ERROR " .. err), "valid", vim.api.nvim_buf_is_valid(bufnr))
 			if not ok then

@@ -164,6 +164,9 @@ T["queue"] = MiniTest.new_set({
 				heads = {}
 				vacated = {}
 				package.loaded["neoplane.git"] = {
+					unsaved_buffers = function()
+						return {}
+					end,
 					vacate_worktree = function(path)
 						table.insert(vacated, { path = path, started = #started })
 					end,
@@ -633,6 +636,85 @@ T["queue"]["a job that fails to start after start returned is skipped once witho
 		assert(#errors() == 1 and errors()[1].message:find("could not start: .*not executable"), vim.inspect(notifications))
 		assert(#started == 1, vim.inspect(started))
 	]])
+end
+
+T["queue"]["an unsaved worktree buffer skips the merge and leaves the worktree as it was"] = MiniTest.new_set({
+	parametrize = { { true }, { false } },
+})
+
+T["queue"]["an unsaved worktree buffer skips the merge and leaves the worktree as it was"]["test"] = function(
+	configured
+)
+	child.lua(
+		[[
+		local configured = ...
+		local stub = package.loaded["neoplane.git"]
+		package.loaded["neoplane.git"] = nil
+		local real = require("neoplane.git")
+		stub.unsaved_buffers, stub.vacate_worktree = real.unsaved_buffers, real.vacate_worktree
+		package.loaded["neoplane.git"] = stub
+		local killed = {}
+		package.loaded["neoplane.terms"].kill_in_dir = function(dir)
+			table.insert(killed, dir)
+		end
+		local closed = {}
+		if configured then
+			package.loaded["neoplane.config"].bdelete = function(bufnr)
+				table.insert(closed, bufnr)
+				vim.api.nvim_buf_delete(bufnr, { force = true })
+			end
+		end
+		local feature = folder_task("sample", "feature")
+		local worktree = vim.fs.joinpath(projects, "sample", feature.branch)
+		local function load(path, lines, buftype)
+			local bufnr = vim.fn.bufadd(path)
+			vim.fn.bufload(bufnr)
+			vim.bo[bufnr].buftype = buftype or ""
+			if lines then
+				vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+			end
+			return bufnr
+		end
+		local clean = load(vim.fs.joinpath(worktree, "clean.txt"))
+		local file = load(vim.fs.joinpath(worktree, "file.txt"), { "unsaved file" })
+		local written_by_plugin = load(vim.fs.joinpath(worktree, "plugin"), { "unsaved plugin" }, "acwrite")
+		local scratch = load(vim.fs.joinpath(worktree, "scratch"), { "scratch" }, "nofile")
+		local sibling = load(vim.fs.joinpath(projects, "sample", "main", "file.txt"), { "elsewhere" })
+		vim.cmd.lcd(vim.fn.fnameescape(worktree))
+		local cwd = vim.fn.getcwd()
+		local bufs = vim.api.nvim_list_bufs()
+
+		index = { feature }
+		mark(feature, nil, 1000)
+		check()
+		assert(#started == 0, vim.inspect(started))
+		assert(queue.state(indexed(feature)).state == "skipped")
+		local expected = string.format(
+			"Merge of %s skipped: unsaved changes in %s, %s",
+			feature.path,
+			vim.api.nvim_buf_get_name(file),
+			vim.api.nvim_buf_get_name(written_by_plugin)
+		)
+		assert(#errors() == 1 and errors()[1].message == expected, vim.inspect(notifications))
+		assert(#killed == 0 and #closed == 0, vim.inspect({ killed, closed }))
+		assert(vim.fn.getcwd() == cwd, vim.fn.getcwd())
+		assert(vim.deep_equal(vim.api.nvim_list_bufs(), bufs), vim.inspect(vim.api.nvim_list_bufs()))
+		assert(vim.bo[file].modified and vim.api.nvim_buf_get_lines(file, 0, -1, false)[1] == "unsaved file")
+		assert(vim.bo[written_by_plugin].modified)
+
+		vim.bo[file].modified = false
+		vim.bo[written_by_plugin].modified = false
+		mark(feature, nil, 2000)
+		check()
+		assert(#started == 1, vim.inspect(notifications))
+		assert(vim.deep_equal(killed, { worktree }), vim.inspect(killed))
+		for _, bufnr in ipairs({ clean, file, written_by_plugin, scratch }) do
+			assert(not vim.api.nvim_buf_is_valid(bufnr), vim.api.nvim_list_bufs())
+		end
+		assert(vim.bo[sibling].modified)
+	]],
+		{ configured }
+	)
 end
 
 T["queue"]["a worktree that cannot be vacated skips its merge without starting it"] = function()

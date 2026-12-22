@@ -330,6 +330,10 @@ local function launch(entry, settings)
 	entry.status = "running"
 	running[entry.path] = entry
 	require("neoplane.debug_worktree").start("merge", entry.cwd)
+	local unsaved = require("neoplane.git").unsaved_buffers(entry.cwd)
+	if #unsaved > 0 then
+		return fail(entry, "unsaved changes in " .. table.concat(unsaved, ", "))
+	end
 	local vacated, problem = pcall(require("neoplane.git").vacate_worktree, entry.cwd)
 	if not vacated then
 		return fail(entry, "could not vacate " .. entry.cwd .. ": " .. tostring(problem))
