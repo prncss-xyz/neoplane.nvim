@@ -294,6 +294,24 @@ T["replaces the shown item when toggling between input and real terms"] = functi
 	}, child.lua_get("result"))
 end
 
+T["reopens in a new host after its buffer was replaced, leaving the file window alone"] = function()
+	child.lua([[
+		local input = open_input()
+		local view = host.current()
+		local float = view.window
+		vim.cmd.edit(vim.fs.joinpath(dir, "mine.txt"))
+		local mine = vim.api.nvim_get_current_buf()
+		assert(not input.term:is_open())
+		wait_for(function() return not vim.api.nvim_win_is_valid(float) end)
+		local window = vim.api.nvim_get_current_win()
+		assert(vim.api.nvim_win_get_config(window).relative == "")
+		input.term:toggle()
+		assert(input.term:is_open())
+		assert(view.window ~= window)
+		assert(vim.api.nvim_win_get_buf(window) == mine)
+	]])
+end
+
 T["restart clears the draft and keeps the item, count and cwd"] = function()
 	child.lua([[
 		item = open_input()
@@ -585,7 +603,8 @@ T["wiping a real term from the last window releases the host"] = MiniTest.new_se
 })
 
 T["wiping a real term from the last window releases the host"]["after deletion"] = function(command)
-	child.lua(string.format([[
+	child.lua(string.format(
+		[[
 		require("neoplane").set_layout("split")
 		local real = open_real_term()
 		real:toggle()
@@ -599,8 +618,13 @@ T["wiping a real term from the last window releases the host"]["after deletion"]
 		result.real_shown = host.current() == real.terminal
 		result.file_kept = vim.api.nvim_buf_is_valid(file_buf) and #vim.fn.win_findbuf(file_buf) == 1
 		result.set_layout = pcall(require("neoplane").set_layout, "float")
-	]], command))
-	assert.same({ released = true, closed = true, real_shown = true, file_kept = true, set_layout = true }, child.lua_get("result"))
+	]],
+		command
+	))
+	assert.same(
+		{ released = true, closed = true, real_shown = true, file_kept = true, set_layout = true },
+		child.lua_get("result")
+	)
 end
 
 T["queries scoped by tag or another key skip it"] = function()

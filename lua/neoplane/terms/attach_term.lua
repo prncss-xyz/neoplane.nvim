@@ -48,8 +48,7 @@ function M.attach_term(term, send, screen_manifest, osc, detect_urls)
 
 	local function scan_urls(bufnr, first_line, new_last_line)
 		local line_count = vim.api.nvim_buf_line_count(bufnr)
-		local width = term.window and vim.api.nvim_win_is_valid(term.window) and vim.api.nvim_win_get_width(term.window)
-			or vim.o.columns
+		local width = term.window and vim.api.nvim_win_get_width(term.window) or vim.o.columns
 		local offset = math.max(0, math.min(line_count, first_line) - url_wrap_margin)
 		local changed_end = math.min(line_count, math.max(new_last_line, first_line + 1))
 		local lines =
@@ -163,7 +162,7 @@ function M.attach_term(term, send, screen_manifest, osc, detect_urls)
 		end
 		local line_count = vim.api.nvim_buf_line_count(bufnr)
 		local screen_lines = screen_manifest.screen_lines
-			or (term.window and vim.api.nvim_win_is_valid(term.window) and vim.api.nvim_win_get_height(term.window))
+			or (term.window and vim.api.nvim_win_get_height(term.window))
 			or vim.o.lines
 		local first_line = math.max(0, line_count - screen_lines)
 		local screen = table.concat(vim.api.nvim_buf_get_lines(bufnr, first_line, line_count, false), "\n")

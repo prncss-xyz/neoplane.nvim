@@ -25,7 +25,7 @@ T["attach terminal"]["emits status transitions with their visibility"] = functio
 
 		local bufnr = vim.api.nvim_create_buf(false, true)
 		vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "❯ " })
-		require("neoplane.terms.attach_term").attach_term({ bufnr = bufnr, window = 1 }, function(event)
+		require("neoplane.terms.attach_term").attach_term({ bufnr = bufnr }, function(event)
 			table.insert(events, event)
 		end, {
 			debounce_ms = 0,

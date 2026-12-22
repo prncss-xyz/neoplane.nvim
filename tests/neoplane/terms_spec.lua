@@ -78,6 +78,7 @@ T["screen status events"]["marks unseen changes as seen when focus is regained i
 		vim.api.nvim_exec_autocmds("FocusLost", {})
 		send({ type = "status", value = "failure", visible = false })
 		vim.api.nvim_win_close(term_window, false)
+		term_window = nil
 		vim.api.nvim_exec_autocmds("FocusGained", {})
 		local still_changed = item.changed
 

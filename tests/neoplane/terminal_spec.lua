@@ -107,7 +107,10 @@ T["shutdown clears the buffer and allows reopening"] = function()
 		terminal:open()
 		result.reopened = terminal.bufnr ~= bufnr and vim.api.nvim_buf_is_valid(terminal.bufnr)
 	]])
-	assert.same({ cleared = true, deleted = true, hidden = true, unregistered = true, reopened = true }, child.lua_get("result"))
+	assert.same(
+		{ cleared = true, deleted = true, hidden = true, unregistered = true, reopened = true },
+		child.lua_get("result")
+	)
 end
 
 T["opens a float sized by the default geometry, recomputed on each open"] = function()
@@ -174,6 +177,7 @@ end
 
 T["sets up the buffer and window like a terminal float"] = function()
 	child.lua([[
+		vim.cmd.set("number relativenumber cursorline cursorcolumn spell foldcolumn=1 colorcolumn=80 statuscolumn=%l")
 		local terminal = Terminal.new({})
 		terminal:open()
 		local bufnr, window = terminal.bufnr, terminal.window
@@ -184,7 +188,13 @@ T["sets up the buffer and window like a terminal float"] = function()
 			buflisted = vim.bo[bufnr].buflisted,
 			number = vim.wo[window].number,
 			relativenumber = vim.wo[window].relativenumber,
-			style = vim.api.nvim_win_get_config(window).style,
+			cursorline = vim.wo[window].cursorline,
+			cursorcolumn = vim.wo[window].cursorcolumn,
+			spell = vim.wo[window].spell,
+			foldcolumn = vim.wo[window].foldcolumn,
+			colorcolumn = vim.wo[window].colorcolumn,
+			statuscolumn = vim.wo[window].statuscolumn,
+			fillchars = vim.wo[window].fillchars,
 			current = vim.api.nvim_get_current_win() == window,
 			auto_scroll = terminal.auto_scroll,
 			runs_shell = argv[#argv] == vim.o.shell,
@@ -198,7 +208,13 @@ T["sets up the buffer and window like a terminal float"] = function()
 		buflisted = false,
 		number = false,
 		relativenumber = false,
-		style = "minimal",
+		cursorline = false,
+		cursorcolumn = false,
+		spell = false,
+		foldcolumn = "0",
+		colorcolumn = "",
+		statuscolumn = "",
+		fillchars = "eob: ",
 		current = true,
 		auto_scroll = true,
 		runs_shell = true,
@@ -325,6 +341,477 @@ for _, case in ipairs(layouts) do
 			exited = { visible = 0 },
 		}, child.lua_get("result"))
 	end
+end
+
+for _, layout in ipairs({ "float", "split" }) do
+	local function replaced(name, code)
+		T["replacing the buffer of the " .. layout .. " host " .. name] = function()
+			child.lua(([[
+				configure(%q, "bottom")
+				host = require("neoplane.terms.host")
+				terminal = Terminal.new({ cmd = "cat" })
+				terminal:open()
+				window = terminal.window
+				function replace_buffer()
+					vim.cmd.edit(vim.fs.joinpath(root, "mine.txt"))
+					mine = vim.api.nvim_get_current_buf()
+				end
+				function assert_released()
+					assert(terminal.window == nil)
+					assert(not terminal:is_open())
+					assert(host.current() == nil)
+				end
+				function assert_file_kept()
+					assert(vim.api.nvim_win_is_valid(window))
+					assert(vim.api.nvim_win_get_buf(window) == mine)
+				end
+			]]):format(layout) .. code)
+		end
+	end
+
+	replaced(
+		"hides the terminal, also when autocommands do not run",
+		[[
+			vim.api.nvim_create_autocmd("User", { pattern = "Replace", callback = replace_buffer })
+			vim.api.nvim_exec_autocmds("User", { pattern = "Replace" })
+			assert_released()
+			assert_file_kept()
+		]]
+	)
+
+	replaced(
+		"leaves the file window alone on shutdown",
+		[[
+			replace_buffer()
+			terminal:shutdown()
+			assert_file_kept()
+		]]
+	)
+
+	replaced(
+		"leaves the file window alone when another terminal opens and closes",
+		[[
+			replace_buffer()
+			local other = Terminal.new({ cmd = "cat" })
+			other:open()
+			assert(other.window ~= window)
+			assert_file_kept()
+			other:close()
+			assert_file_kept()
+		]]
+	)
+
+	replaced(
+		"leaves the file window alone at once when focus, the layout or the editor size changes",
+		[[
+			replace_buffer()
+			local config = vim.api.nvim_win_get_config(window)
+			vim.cmd.wincmd("p")
+			assert(vim.api.nvim_get_current_win() ~= window)
+			require("neoplane").toggle_layout()
+			vim.api.nvim_exec_autocmds("VimResized", {})
+			assert_file_kept()
+			assert(vim.deep_equal(vim.api.nvim_win_get_config(window), config))
+			assert_released()
+		]]
+	)
+
+	replaced(
+		"hides the terminal while another window displays its buffer",
+		[[
+			vim.api.nvim_win_set_buf(vim.fn.win_getid(1), terminal.bufnr)
+			vim.api.nvim_set_current_win(window)
+			replace_buffer()
+			assert_released()
+		]]
+	)
+
+	replaced(
+		"shows the terminal again once its buffer returns to that window",
+		[[
+			replace_buffer()
+			vim.cmd.buffer(terminal.bufnr)
+			assert(terminal.window == window)
+			assert(host.current() == terminal)
+			terminal:close()
+			assert(not vim.api.nvim_win_is_valid(window))
+			assert_released()
+		]]
+	)
+end
+
+local settle_fixture = [[
+	host = require("neoplane.terms.host")
+	vim.fn.mkdir(root, "p")
+	path = vim.fs.joinpath(root, "mine.lua")
+	vim.fn.writefile({ "one", "two", "three" }, path)
+	file_win = vim.api.nvim_get_current_win()
+	file_buf = vim.api.nvim_get_current_buf()
+	terminal = Terminal.new({ cmd = "cat" })
+	function settle()
+		vim.wait(50)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	end
+	function open_host_in(layout, side)
+		configure(layout, side)
+		terminal:open()
+		window = terminal.window
+		settle()
+	end
+	function winfix(win)
+		return { height = vim.wo[win].winfixheight, width = vim.wo[win].winfixwidth }
+	end
+	function assert_moved_to_split()
+		assert(not vim.api.nvim_win_is_valid(window))
+		local split = vim.fn.win_findbuf(vim.fn.bufnr(path))
+		assert(#split == 1)
+		assert(vim.api.nvim_win_get_config(split[1]).relative == "")
+		assert(vim.deep_equal(winfix(split[1]), { height = false, width = false }))
+		assert(vim.api.nvim_win_get_buf(file_win) == file_buf)
+		return split[1]
+	end
+]]
+
+local function replaced_float(name, code)
+	T["a buffer replacing the one of the float host " .. name] = function()
+		child.lua(settle_fixture .. [[open_host_in("float", "bottom")]] .. "\n" .. code)
+	end
+end
+
+replaced_float(
+	"moves to a split with the focus, cursor, filetype and unsaved changes",
+	[[
+		vim.cmd.filetype("on")
+		local reads = 0
+		vim.api.nvim_create_autocmd("BufRead", { callback = function() reads = reads + 1 end })
+		vim.cmd("edit +3 " .. vim.fn.fnameescape(path))
+		vim.api.nvim_buf_set_lines(0, 0, 1, false, { "changed" })
+		vim.bo.bufhidden = "wipe"
+		settle()
+		assert(vim.api.nvim_get_current_win() == assert_moved_to_split())
+		assert(vim.deep_equal(vim.api.nvim_win_get_cursor(0), { 3, 0 }))
+		assert(vim.bo.filetype == "lua")
+		assert(reads == 1)
+		assert(vim.bo.modified)
+		assert(has_line(0, "changed"))
+	]]
+)
+
+for name, action in pairs({
+	["a file whose autocommands set minimal values"] = [[
+		vim.api.nvim_create_autocmd("FileType", {
+			pattern = "lua",
+			command = "setlocal spell nowrap nonumber nolist signcolumn=auto colorcolumn= winhighlight=Normal:Pmenu fillchars=eob:x",
+		})
+		function replace()
+			vim.cmd.edit(path)
+			vim.bo.filetype = "lua"
+		end
+	]],
+	["a man page"] = [[
+		vim.cmd.filetype("plugin on")
+		function replace()
+			vim.cmd.enew()
+			vim.bo.filetype = "man"
+		end
+	]],
+	["another terminal"] = [[function replace() vim.cmd.terminal("cat") end]],
+	["a file while another window displays the terminal"] = [[
+		vim.api.nvim_create_autocmd("BufReadPost", {
+			command = "setlocal nonumber signcolumn=number winhighlight=Normal:Pmenu",
+		})
+		vim.api.nvim_win_set_buf(file_win, terminal.bufnr)
+		function replace() vim.cmd.edit(path) end
+	]],
+}) do
+	replaced_float("moves to a split with the options of an ordinary window: " .. name, action .. [[
+		local function options()
+			local result = {}
+			for name, info in pairs(vim.api.nvim_get_all_options_info()) do
+				if info.scope == "win" and name ~= "scroll" then
+					result[name] = vim.wo[name]
+				end
+			end
+			return result
+		end
+		terminal:close()
+		vim.cmd.set("number list signcolumn=yes foldcolumn=1 colorcolumn=80 cursorline")
+		vim.cmd.split()
+		replace()
+		local ordinary = options()
+		vim.cmd.bwipeout({ bang = true })
+		terminal:open()
+		window = terminal.window
+		replace()
+		settle()
+		assert(not vim.api.nvim_win_is_valid(window))
+		assert(vim.api.nvim_win_get_config(0).relative == "")
+		local moved = options()
+		assert(vim.deep_equal(moved, ordinary), vim.inspect({ moved = moved, ordinary = ordinary }))
+	]])
+end
+
+for name, leave in pairs({
+	["the float closes"] = [[vim.cmd.close()]],
+	["the float closes in an autocommand"] = [[
+		vim.api.nvim_create_autocmd("User", { callback = function() terminal:close() end })
+		vim.api.nvim_exec_autocmds("User", { pattern = "Close" })
+	]],
+	["the replaced float moves to a split"] = [[vim.cmd.edit(path)]],
+	["the replaced float closes at once"] = [[vim.cmd("edit " .. path .. " | quit")]],
+	["the terminal returns to the float and closes at once"] = [[
+		vim.cmd.edit(path)
+		vim.cmd.buffer(terminal.bufnr)
+		terminal:close()
+	]],
+	["another terminal takes the float and its buffer replaces that one"] = [[
+		vim.cmd.setlocal("scrolloff=3")
+		Terminal.new({ cmd = "cat" }):open()
+		terminal:open()
+		assert(terminal.window == window)
+		assert(vim.wo.scrolloff == 3 and not vim.wo.wrap and vim.wo.winhighlight:find("StatusLineTerm"))
+		assert(vim.wo.statuscolumn == "" and not vim.wo.cursorline and vim.wo.fillchars == "eob: ")
+		Terminal.new({ cmd = "cat" }):open()
+		vim.cmd.buffer(terminal.bufnr)
+		settle()
+		assert(vim.api.nvim_win_get_config(0).relative == "")
+		assert(vim.wo.cursorline and vim.wo.statuscolumn == "%l")
+		assert(vim.wo.fillchars == "" and not vim.wo.winhighlight:find("EndOfBuffer"))
+	]],
+}) do
+	T["the terminal does not keep the options of the float once " .. name] = function()
+		child.lua(settle_fixture .. [[
+			vim.cmd.set("cursorline statuscolumn=%l")
+			open_host_in("float", "bottom")
+		]] .. leave .. [[
+			settle()
+			open_host_in("split", "bottom")
+			local wo = vim.wo[window]
+			assert(wo.cursorline and wo.statuscolumn == "%l")
+			assert(wo.fillchars == "" and not wo.winhighlight:find("EndOfBuffer"))
+		]])
+	end
+end
+
+replaced_float(
+	"moves to a split when the terminal had returned to a split host without autocommands",
+	[[
+		require("neoplane").set_layout("split")
+		vim.cmd.edit(path)
+		settle()
+		vim.cmd("noautocmd buffer " .. terminal.bufnr)
+		require("neoplane").set_layout("float")
+		window = terminal.window
+		vim.cmd.edit(path)
+		settle()
+		assert_moved_to_split()
+	]]
+)
+
+replaced_float(
+	"without autocommands moves to a split with ordinary options once any window shows another buffer",
+	[[
+		terminal:close()
+		vim.cmd.set("number cursorline")
+		terminal:open()
+		window = terminal.window
+		vim.api.nvim_create_autocmd("User", { pattern = "Replace", callback = function() vim.cmd.edit(path) end })
+		vim.api.nvim_exec_autocmds("User", { pattern = "Replace" })
+		settle()
+		assert(vim.api.nvim_win_get_config(window).relative == "editor")
+		file_buf = vim.api.nvim_create_buf(true, false)
+		vim.api.nvim_win_set_buf(file_win, file_buf)
+		settle()
+		local wo = vim.wo[assert_moved_to_split()]
+		assert(wo.number and wo.cursorline and wo.fillchars == "" and wo.winhighlight == "")
+	]]
+)
+
+replaced_float(
+	"moves to a split without the focus when the float does not have it",
+	[[
+		vim.api.nvim_win_set_buf(window, vim.fn.bufadd(path))
+		vim.api.nvim_set_current_win(file_win)
+		settle()
+		assert_moved_to_split()
+		assert(vim.api.nvim_get_current_win() == file_win)
+	]]
+)
+
+replaced_float(
+	"moves to a split of the tabpage of the float",
+	[[
+		local tabpage = vim.api.nvim_get_current_tabpage()
+		vim.cmd.edit(path)
+		vim.cmd.tabnew()
+		local current = vim.api.nvim_get_current_win()
+		settle()
+		assert(vim.api.nvim_win_get_tabpage(assert_moved_to_split()) == tabpage)
+		assert(vim.api.nvim_get_current_win() == current)
+	]]
+)
+
+replaced_float(
+	"moves to a split when the terminal opens again at once",
+	[[
+		vim.cmd.edit(path)
+		terminal:open()
+		settle()
+		assert_moved_to_split()
+		assert(vim.api.nvim_get_current_win() == terminal.window)
+		assert(#floats() == 1)
+	]]
+)
+
+replaced_float(
+	"moves to a split when another window already displays it",
+	[[
+		vim.api.nvim_win_set_buf(file_win, vim.fn.bufadd(path))
+		vim.cmd.edit(path)
+		settle()
+		assert(#floats() == 0)
+		assert(#vim.fn.win_findbuf(vim.fn.bufnr(path)) == 2)
+	]]
+)
+
+replaced_float(
+	"stays there when the terminal returns at once",
+	[[
+		vim.go.number, vim.go.cursorline = true, true
+		local function options_of_float()
+			local wo = vim.wo[window]
+			return { wo.number, wo.relativenumber, wo.cursorline, wo.list, wo.foldcolumn, wo.fillchars, wo.winbar }
+		end
+		local before = options_of_float()
+		vim.cmd.edit(path)
+		vim.cmd.buffer(terminal.bufnr)
+		settle()
+		assert(terminal.window == window)
+		assert(visible() == 1)
+		assert(vim.deep_equal(options_of_float(), before))
+	]]
+)
+
+replaced_float(
+	"is left alone when the float closes at once",
+	[[
+		vim.cmd.edit(path)
+		vim.api.nvim_win_close(window, true)
+		settle()
+		assert(visible() == 0)
+	]]
+)
+
+for _, layout in ipairs({ "float", "split" }) do
+	for _, event in ipairs({ "BufLeave", "WinLeave", "WinClosed" }) do
+		T["toggling the layout on " .. event .. " while the " .. layout .. " host closes leaves it closed"] = function()
+			child.lua(settle_fixture .. ([[
+				open_host_in(%q, "bottom")
+				vim.api.nvim_create_autocmd(%q, { once = true, callback = function()
+					require("neoplane").toggle_layout()
+				end })
+				terminal:close()
+				settle()
+				assert(#vim.fn.win_findbuf(terminal.bufnr) == 0)
+				assert(host.current() == nil)
+				assert(visible() == 0)
+			]]):format(layout, event))
+		end
+	end
+
+	T["the buffer changes neoplane makes in the " .. layout .. " host keep that host"] = function()
+		child.lua(settle_fixture .. ([[
+			open_host_in(%q, "bottom")
+			local fixed = { height = %s, width = false }
+			local other = Terminal.new({ cmd = "cat" })
+			other:open()
+			settle()
+			assert(other.window == window)
+			assert(vim.deep_equal(winfix(window), fixed))
+			assert(visible() == 1)
+			for _ = 1, 2 do
+				require("neoplane").toggle_layout()
+				settle()
+				assert(host.current() == other)
+				assert(visible() == 1)
+			end
+			assert(vim.deep_equal(winfix(other.window), fixed))
+			other:close()
+			settle()
+			assert(visible() == 0)
+		]]):format(layout, tostring(layout == "split")))
+	end
+end
+
+for side, fixed in pairs({
+	bottom = "{ height = true, width = false }",
+	right = "{ height = false, width = true }",
+}) do
+	T["the " .. side .. " split host has a fixed size only while it displays the terminal"] = function()
+		child.lua(settle_fixture .. ([[
+			open_host_in("split", %q)
+			assert(vim.deep_equal(winfix(window), %s))
+			vim.cmd.edit(path)
+			settle()
+			assert(vim.deep_equal(winfix(window), { height = false, width = false }))
+			vim.cmd.buffer(terminal.bufnr)
+			settle()
+			assert(terminal.window == window)
+			assert(vim.deep_equal(winfix(window), %s))
+		]]):format(side, fixed, fixed))
+	end
+end
+
+T["showing the terminal of the float host again keeps its look, and refreshes its geometry and focus"] = function()
+	child.lua(settle_fixture .. [[
+		vim.cmd.set("cursorline list spell signcolumn=yes colorcolumn=80 statuscolumn=%l")
+		open_host_in("float", "bottom")
+		local function look()
+			local wo = vim.wo[window]
+			return { wo.cursorline, wo.list, wo.spell, wo.signcolumn, wo.colorcolumn, wo.statuscolumn, wo.fillchars }
+		end
+		local before = look()
+		assert(vim.deep_equal(before, { false, false, false, "no", "", "", "eob: " }), vim.inspect(before))
+		vim.cmd("noautocmd call win_gotoid(" .. file_win .. ")")
+		vim.cmd("noautocmd set columns=100")
+		terminal:open()
+		assert(terminal.window == window and vim.api.nvim_get_current_win() == window)
+		assert(vim.deep_equal(look(), before), vim.inspect(look()))
+		assert(geometry(window).col == 20)
+	]])
+end
+
+T["the float host keeps the options set on the terminal when it is resized"] = function()
+	child.lua(settle_fixture .. [[
+		open_host_in("float", "bottom")
+		vim.cmd.setlocal("cursorcolumn signcolumn=yes")
+		vim.api.nvim_exec_autocmds("VimResized", {})
+		assert(vim.wo[window].cursorcolumn and vim.wo[window].signcolumn == "yes")
+	]])
+end
+
+T["a fixed size set on the former split host is kept when other buffers open"] = function()
+	child.lua(settle_fixture .. [[
+		open_host_in("split", "bottom")
+		vim.cmd.edit(path)
+		settle()
+		vim.wo[window].winfixheight = true
+		vim.api.nvim_set_current_win(file_win)
+		vim.cmd.edit(vim.fs.joinpath(root, "other.lua"))
+		settle()
+		assert(vim.wo[window].winfixheight)
+	]])
+end
+
+T["the split host loses its fixed size when the terminal opens again at once"] = function()
+	child.lua(settle_fixture .. [[
+		open_host_in("split", "bottom")
+		vim.cmd.edit(path)
+		terminal:open()
+		settle()
+		assert(vim.deep_equal(winfix(window), { height = false, width = false }))
+		assert(vim.deep_equal(winfix(terminal.window), { height = true, width = false }))
+	]])
 end
 
 T["split host survives being the last window of the editor"] = function()

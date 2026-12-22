@@ -304,6 +304,113 @@ T["create_term"]["a terminal hidden right after an OSC 7 directory change leaves
 	]])
 end
 
+local replaced_fixture = closed_file_fixture
+	.. [[
+	function open_term(opts)
+		local instance = require("neoplane.terms.create_term"):new(opts, function() end)
+		instance:focus()
+		wait_for(function() return instance.attached_bufnr ~= nil end)
+		vim.wait(50)
+		vim.api.nvim_set_current_win(instance.terminal.window)
+		return instance
+	end
+	mine = vim.fs.joinpath(elsewhere, "mine.txt")
+	vim.fn.writefile({ "mine" }, mine)
+	function replace_buffer()
+		vim.cmd.edit(vim.fn.fnameescape(mine))
+		vim.wait(50)
+		mine_win = vim.api.nvim_get_current_win()
+	end
+	function assert_unchanged(before)
+		local after = layout()
+		assert(vim.deep_equal(after, before), vim.inspect({ before = before, after = after }))
+	end
+	function assert_mine_kept()
+		assert(vim.api.nvim_win_is_valid(mine_win))
+		assert(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(mine_win)) == mine)
+	end
+]]
+
+for _, host_layout in ipairs({ "float", "split" }) do
+	local function replaced(name, code)
+		T["create_term"]["a terminal whose buffer was replaced in the " .. host_layout .. " host " .. name] = function()
+			child.lua(
+				("require('neoplane.config').terminal.layout = %q\n"):format(host_layout) .. replaced_fixture .. code
+			)
+		end
+	end
+
+	replaced(
+		"is not in view",
+		[[
+			local instance = open_term({ cmd = "cat", cwd = elsewhere })
+			assert(instance:is_in_view())
+			replace_buffer()
+			assert(not instance:is_in_view())
+		]]
+	)
+
+	replaced(
+		"leaves windows, focus and the working directory alone on an OSC 7 directory change",
+		[[
+			vim.cmd.badd(vim.fn.fnameescape(vim.fs.joinpath(dir, "closed.txt")))
+			local instance = open_term({ cmd = "cat", cwd = elsewhere })
+			replace_buffer()
+			local before = layout()
+			report_dir(instance, dir)
+			vim.wait(50)
+			assert(instance.cwd == dir, instance.cwd)
+			assert_unchanged(before)
+		]]
+	)
+
+	for _, policy in ipairs({ "keep", "close" }) do
+		replaced(
+			"restarts hidden, exit policy " .. policy,
+			([[
+				local instance = open_term({ cmd = "cat", cwd = dir, exit_policy = %q })
+				replace_buffer()
+				local before = layout()
+				local first_job = instance.terminal.job_id
+				instance:restart()
+				wait_for(function() return instance.terminal.job_id ~= first_job end)
+				vim.wait(50)
+				assert(is_running(instance.terminal.job_id))
+				assert_unchanged(before)
+			]]):format(policy)
+		)
+	end
+
+	for _, action in ipairs({ "focus", "toggle", "put" }) do
+		replaced(
+			"opens in a new host on " .. action,
+			([[
+				local instance = open_term({ cmd = "cat", cwd = elsewhere })
+				replace_buffer()
+				instance[%q](instance, "hello")
+				local window = instance.terminal.window
+				assert(window ~= mine_win)
+				assert(vim.api.nvim_win_get_buf(window) == instance.terminal.bufnr)
+				assert(vim.api.nvim_get_current_win() == window)
+				assert_mine_kept()
+			]]):format(action)
+		)
+	end
+
+	replaced(
+		"leaves the file window open when it is killed",
+		[[
+			local instance = open_term({ cmd = "cat", cwd = elsewhere })
+			local bufnr = instance.terminal.bufnr
+			replace_buffer()
+			local before = layout()
+			instance:kill()
+			wait_for(function() return not vim.api.nvim_buf_is_valid(bufnr) end)
+			assert_unchanged(before)
+		]]
+	)
+end
+
 T["create_term"]["retains OSC title and progress for status detection"] = function()
 	child.lua([[local osc
 		local scheduled = 0
@@ -655,7 +762,6 @@ T["create_term"]["handles OSC 7501 queries and root status reports"] = function(
 		local events, replies = {}, {}
 		local visible = false
 		package.loaded["neoplane.terms.window"] = {
-			is_visible = function() return false end,
 			is_in_view = function() return visible end,
 		}
 		vim.api.nvim_chan_send = function(channel, bytes)

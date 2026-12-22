@@ -4,7 +4,6 @@ local T = MiniTest.new_set()
 T["terminal directory change only visits a directory with an open file buffer"] = function()
 	local modules = {
 		"neoplane.terms.attach_term",
-		"neoplane.terms.window",
 		"neoplane.helpers.ensure_dir",
 		"neoplane.rooter",
 		"neoplane.terms.artifacts.cwd",
@@ -18,11 +17,6 @@ T["terminal directory change only visits a directory with an open file buffer"] 
 	vim.fn.mkdir(dir, "p")
 	local ensured = 0
 	package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
-	package.loaded["neoplane.terms.window"] = {
-		is_visible = function()
-			return true
-		end,
-	}
 	package.loaded["neoplane.helpers.ensure_dir"] = {
 		ensure_dir = function()
 			ensured = ensured + 1
@@ -50,6 +44,9 @@ T["terminal directory change only visits a directory with an open file buffer"] 
 				table.insert(failures, code)
 			end,
 		}, function() end)
+		term.terminal.is_open = function()
+			return true
+		end
 		term:on_exit({}, 0, 1)
 		assert.same(0, successes)
 		assert.same({ 1 }, failures)

@@ -11,7 +11,7 @@ require("neoplane").set_layout("split")
 require("neoplane").toggle_layout()
 ```
 
-`set_layout()` accepts `"float"` or `"split"`; `toggle_layout()` switches between them. After `setup()`, the `:NeoplaneToggleLayout` command does the same. A visible terminal moves to the new layout without restarting its job; later terminal shows use the selected layout. The configured layout remains unchanged. A float terminal hides when focus moves to another non-floating window, such as by clicking it; a split terminal stays open.
+`set_layout()` accepts `"float"` or `"split"`; `toggle_layout()` switches between them. After `setup()`, the `:NeoplaneToggleLayout` command does the same. A visible terminal moves to the new layout without restarting its job; later terminal shows use the selected layout. The configured layout remains unchanged. A float terminal hides when focus moves to another non-floating window, such as by clicking it; a split terminal stays open. When another buffer replaces the terminal's in the float, such as with `:edit`, the float closes and that buffer moves to a split placed and sized by `terminal.split`.
 
 
 ## Term start flow
@@ -42,6 +42,8 @@ terms.start
 - **Forked start numbering:** a start with a forking item runs under that item's reserved number, also when the requested number is a different free one.
 - **Host invariants** (`lua/neoplane/terms/host.lua`):
   - At most one item is shown. `host.current()` returns it, and it is the only item with a `window`.
-  - `host.show(item)` reuses the host window when one is open (the previous item loses `window`), otherwise opens one. Either way it moves the cursor into the host window.
-  - `host.hide()` closes the host window, or blanks it when closing would exit the editor. A `WinClosed` autocmd forgets the shown item when its window closes by other means.
+  - `window` is computed on each read from what the host window displays (`host.index`). When another buffer replaces the item's in the host window, such as with `:edit`, the item is hidden for every consumer, even if a window other than the host displays its buffer. The host does not focus, resize or reuse that window for its items. The item is shown again if its buffer returns to that window before the host shows anything else.
+  - One event-loop tick after another buffer replaces the item's (`BufWinEnter`), the host window becomes ordinary. A float closes and its buffer moves to a new split, placed and sized by `terminal.split`, which takes the focus only when the float had it. A split loses `winfixheight` and `winfixwidth`, and gets them back if the item's buffer returns. An `:edit` run from a non-nested autocommand fires no `BufWinEnter`, so the window then stays as it is until the next `BufWinEnter` in any window, which applies the change; the item is hidden all the same.
+  - `host.show(item)` reuses the host window when it displays the shown item (which loses `window`), otherwise opens one. Either way it moves the cursor into the host window.
+  - `host.hide()` closes the host window, or blanks it when closing would exit the editor. An item whose window closes by other means, or whose buffer is deleted, is hidden too.
   - `Terminal:shutdown` hides the host only when this terminal is the one shown, then deletes its buffer.

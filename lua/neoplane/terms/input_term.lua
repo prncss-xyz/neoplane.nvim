@@ -43,13 +43,13 @@ function M.create(opts, send)
 	local ended = false
 	local cursor = { 1, 0 }
 
-	local view = {
+	local view = setmetatable({
 		bufnr = bufnr,
 		winbar = winbar(opts.prompt),
-	}
+	}, { __index = host.index({}) })
 
 	function view:is_open()
-		return self.window ~= nil and vim.api.nvim_win_is_valid(self.window)
+		return self.window ~= nil
 	end
 
 	function view:close()
@@ -211,7 +211,6 @@ function M.create(opts, send)
 		once = true,
 		callback = function()
 			ended = true
-			host.release(view)
 			send({ type = "detach" })
 		end,
 	})

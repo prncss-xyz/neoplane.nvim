@@ -22,7 +22,7 @@ local filetype = "neoplane-terminal"
 ---@field job_id? integer
 ---@field window? integer set only while the buffer is displayed in the host window
 local Terminal = {}
-Terminal.__index = Terminal
+Terminal.__index = host.index(Terminal)
 
 ---@type table<integer, neoplane.Terminal>
 local by_bufnr = {}
@@ -61,14 +61,13 @@ local function create_buffer(terminal)
 		buffer = bufnr,
 		once = true,
 		callback = function()
-			host.release(terminal)
 			by_bufnr[bufnr] = nil
 		end,
 	})
 end
 
 function Terminal:is_open()
-	return self.window ~= nil and vim.api.nvim_win_is_valid(self.window)
+	return self.window ~= nil
 end
 
 local function scroll_bottom(terminal)

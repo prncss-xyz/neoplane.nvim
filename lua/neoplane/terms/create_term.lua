@@ -5,7 +5,6 @@ local Terminal = require("neoplane.terms.terminal")
 local attach_term = require("neoplane.terms.attach_term").attach_term
 local host = require("neoplane.terms.host")
 local window = require("neoplane.terms.window")
-local is_visible = window.is_visible
 
 local ensure_dir = require("neoplane.helpers.ensure_dir").ensure_dir
 local project_dir = require("neoplane.rooter").project_dir
@@ -308,11 +307,7 @@ function Term:handle_osc(generation, sequence)
 	self.send({ type = "cwd", value = resolved_dir })
 	-- Leave TermRequest so opening a file can trigger BufRead and FileType autocmds.
 	vim.schedule(function()
-		if
-			generation ~= self.attachment_generation
-			or self.cwd ~= resolved_dir
-			or not is_visible(self.terminal.window)
-		then
+		if generation ~= self.attachment_generation or self.cwd ~= resolved_dir or not self.terminal:is_open() then
 			return
 		end
 		ensure_dir_without_focus(resolved_dir, true)
@@ -358,7 +353,7 @@ function Term:on_exit(terminal, _, exit_code)
 		if not should_restart and self.on_failure then
 			self.on_failure(exit_code)
 		end
-		local reopen = self.reopen_after_restart and is_visible(terminal.window)
+		local reopen = self.reopen_after_restart and terminal:is_open()
 		vim.schedule(function()
 			if terminal.bufnr and vim.api.nvim_buf_is_valid(terminal.bufnr) then
 				vim.bo[terminal.bufnr].modified = false
@@ -402,7 +397,7 @@ function Term:on_exit(terminal, _, exit_code)
 end
 
 function Term:toggle()
-	if not is_visible(self.terminal.window) and vim.uv.fs_stat(self.cwd) then
+	if not self.terminal:is_open() and vim.uv.fs_stat(self.cwd) then
 		ensure_dir(self.cwd)
 	end
 	self.terminal:toggle()
@@ -411,7 +406,7 @@ end
 ---Show the terminal, opening it when it is not visible.
 ---@return boolean shown false when its job could not start
 function Term:focus()
-	if is_visible(self.terminal.window) then
+	if self.terminal:is_open() then
 		return true
 	end
 	if vim.uv.fs_stat(self.cwd) then
@@ -466,7 +461,7 @@ function Term:restart()
 		self.reset_status_detection()
 	end
 	self.send({ type = "status", value = "idle" })
-	self.reopen_after_restart = is_visible(self.terminal.window)
+	self.reopen_after_restart = self.terminal:is_open()
 	self.restart_requested = true
 	if self.terminal.job_id and vim.fn.jobwait({ self.terminal.job_id }, 0)[1] == -1 then
 		vim.fn.jobstop(self.terminal.job_id)
