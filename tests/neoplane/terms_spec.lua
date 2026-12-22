@@ -249,6 +249,57 @@ T["start"]["spawns a hidden query in the background and focuses any other"] = fu
 	]])
 end
 
+T["start"]["starts a fork under its reserved number when the count names it or a free number"] = function()
+	local result = child.lua([[
+		local started, resolutions, failures = {}, {}, {}
+		package.loaded["neoplane.terms.create_term"] = {
+			new = function(_, opts)
+				started[opts.cmd] = opts.instance_count
+				return { focus = function() end, is_in_view = function() return false end }
+			end,
+		}
+		package.loaded["neoplane.config"] = { on_status = function() end, middlewares = {} }
+		package.loaded["neoplane.terms.get_commands"] = {
+			get_commands = function(_, _, callback)
+				table.insert(resolutions, function() callback({}) end)
+			end,
+		}
+		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return nil end }
+		package.loaded["neoplane.put.path"] = { display = function(path) return path end }
+		package.loaded["neoplane.git"] = { ensure_worktree = function(_, callback) callback(true) end }
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local terms = require("neoplane.terms")
+		local reserved = {}
+		local function start(name, offset, matches_fork)
+			local definition = {
+				name = name,
+				cmd = name,
+				cwd = "/tmp",
+				hidden = true,
+				on_failure = function(_, reason) table.insert(failures, reason) end,
+			}
+			if matches_fork then
+				definition.key, definition.cmd_expanded = name, true
+			end
+			local forking = terms.fork(definition)
+			reserved[name] = forking.instance_count
+			definition.key, definition.cmd_expanded = name, true
+			definition.instance_count = forking.instance_count + offset
+			terms.start(definition, forking)
+		end
+		start("own", 0, false)
+		start("own-matching", 0, true)
+		start("free", 10, false)
+		for _, resolve in ipairs(resolutions) do
+			resolve()
+		end
+		return { started = started, reserved = reserved, failures = failures }
+	]])
+	MiniTest.expect.equality(result.failures, {})
+	MiniTest.expect.equality(result.reserved, { own = 2, ["own-matching"] = 3, free = 4 })
+	MiniTest.expect.equality(result.started, result.reserved)
+end
+
 T["start"]["reports through on_failure every start that ends before a term exists"] = function()
 	local failures = child.lua([[
 		local worktree_results, middleware_err = {}, nil

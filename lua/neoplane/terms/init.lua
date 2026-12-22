@@ -707,7 +707,8 @@ function M.start(query, forking)
 	if existing and existing.start then
 		return existing.start()
 	end
-	if query.instance_count and history.find(get_filter({ instance_count = query.instance_count })) then
+	local holder = query.instance_count and history.find(get_filter({ instance_count = query.instance_count }))
+	if holder and holder ~= forking then
 		return abandon(
 			forking,
 			query.on_failure,
