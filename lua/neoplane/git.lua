@@ -1,6 +1,7 @@
 local M = {}
 
 local config = require("neoplane.config")
+local paths = require("neoplane.terms.artifacts.paths")
 local dirs = config.dirs
 local projects = dirs.projects
 
@@ -117,10 +118,10 @@ function M.ensure_project(project, callback)
 			return callback(candidate)
 		end
 	end
-	if require("neoplane.terms.artifacts.paths").is_direct_repo(project) then
+	if paths.is_direct_repo(project) then
 		return callback(repo_dir)
 	end
-	obtain(require("neoplane.terms.artifacts.paths").github_repo(project), repo_dir, callback)
+	obtain(paths.github_repo(project), repo_dir, callback)
 end
 
 --- Create a missing <projects>/<repo>/<branch> worktree before using it,
@@ -135,9 +136,7 @@ function M.ensure_worktree(dir, callback)
 	if #parts ~= 2 then
 		return callback(true)
 	end
-	local paths = require("neoplane.terms.artifacts.paths")
-	if paths.is_direct_repo(parts[1]) then
-		vim.notify(paths.direct_repo_message(parts[1]), vim.log.levels.ERROR)
+	if paths.refuse_direct(parts[1]) then
 		return callback(false)
 	end
 
@@ -200,10 +199,7 @@ function M.create_worktree(branch, on_success)
 		return
 	end
 	toplevel = vim.fs.normalize(toplevel)
-	local paths = require("neoplane.terms.artifacts.paths")
-	local direct = paths.direct_project(toplevel)
-	if direct then
-		vim.notify(paths.direct_repo_message(direct), vim.log.levels.ERROR)
+	if paths.refuse_direct(paths.direct_project(toplevel)) then
 		return
 	end
 
@@ -460,7 +456,6 @@ function M.merge_to_default()
 			"branch." .. branch .. ".neoterm-artifact-source",
 		})
 		if vim.v.shell_error == 0 and sources[1] then
-			local paths = require("neoplane.terms.artifacts.paths")
 			if not paths.source(sources[1]).default then
 				message = paths.commit_message(sources[1])
 			end

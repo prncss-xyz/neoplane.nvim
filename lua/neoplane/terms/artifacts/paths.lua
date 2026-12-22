@@ -413,14 +413,21 @@ function M.direct_project(path)
 	return parts and #parts == 1 and M.is_direct_repo(parts[1]) and parts[1] or nil
 end
 
----Message explaining why `project` cannot fork.
----@param project string
----@return string
-function M.direct_repo_message(project)
-	return string.format(
-		"Project %s is a repository directly under the projects directory; forking needs a branch directory",
-		project
+---Notify an error explaining why `project` cannot fork when it is a direct repository (see `is_direct_repo`).
+---@param project string?
+---@return boolean refused
+function M.refuse_direct(project)
+	if not (project and M.is_direct_repo(project)) then
+		return false
+	end
+	vim.notify(
+		string.format(
+			"Project %s is a repository directly under the projects directory; forking needs a branch directory",
+			project
+		),
+		vim.log.levels.ERROR
 	)
+	return true
 end
 
 function M.default_checkout(project)

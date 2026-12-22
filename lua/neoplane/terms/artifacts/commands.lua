@@ -93,12 +93,15 @@ end
 local function build_step(step, source, target, current_cwd, name, variant)
 	source = vim.fs.abspath(source)
 	target = target and vim.fs.abspath(target) or nil
-	local cwd = current_cwd
 	local identity = paths.source(source, step.source)
 	local fork = M.forks(step, source)
 	local branch = fork and paths.branch(identity) or paths.default_branch(identity.project)
-	cwd = not fork and paths.is_direct_repo(identity.project) and paths.default_checkout(identity.project)
-		or paths.checkout(identity.project, branch)
+	local cwd
+	if not fork and paths.is_direct_repo(identity.project) then
+		cwd = assert(paths.default_checkout(identity.project))
+	else
+		cwd = paths.checkout(identity.project, branch)
+	end
 	local result, vars = resolve_command(step.command, source, target, step.name, name, variant, current_cwd)
 	vars.cwd = cwd
 	if step.command == nil then

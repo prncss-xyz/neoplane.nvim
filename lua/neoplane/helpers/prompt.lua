@@ -174,9 +174,8 @@ function M.mark_mergeable(task)
 		directory = task.cwd
 	else
 		checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
-		local direct = paths.direct_project(checkout)
-		if direct then
-			return vim.notify(paths.direct_repo_message(direct), vim.log.levels.ERROR)
+		if paths.refuse_direct(paths.direct_project(checkout)) then
+			return
 		end
 		directory = cwd.for_checkout(checkout)
 	end
