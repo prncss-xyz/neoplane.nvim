@@ -43,6 +43,13 @@ T["select_scope hides dot-prefixed directories"] = function()
 	MiniTest.expect.equality(child.lua_get("result"), { "visible", "New scope…" })
 end
 
+T["the artifacts root has no project and no checkout"] = function()
+	MiniTest.expect.equality(
+		child.lua_get([[{ paths.artifact_project("/artifacts") == nil, paths.checkouts("/artifacts") }]]),
+		{ true, {} }
+	)
+end
+
 T["is_direct_repo needs a git root and no default branch directory"] = function()
 	child.lua([[
 		local root = vim.fn.tempname()
@@ -52,6 +59,7 @@ T["is_direct_repo needs a git root and no default branch directory"] = function(
 		vim.fn.mkdir(root .. "/bare/.git", "p")
 		vim.fn.mkdir(root .. "/bare/main", "p")
 		vim.fn.mkdir(root .. "/uncloned", "p")
+		vim.fn.mkdir(root .. "/.git", "p")
 		result = {
 			direct = paths.is_direct_repo("direct"),
 			layout = paths.is_direct_repo("layout"),
@@ -62,6 +70,7 @@ T["is_direct_repo needs a git root and no default branch directory"] = function(
 			worktree = paths.direct_project(root .. "/layout/main"),
 			inside = paths.direct_project(root .. "/direct/lua"),
 			outside = paths.direct_project("/elsewhere/direct"),
+			projects = paths.direct_project(root),
 		}
 	]])
 	MiniTest.expect.equality(child.lua_get("result"), {
@@ -71,6 +80,7 @@ T["is_direct_repo needs a git root and no default branch directory"] = function(
 		uncloned = false,
 		missing = false,
 		root = "direct",
+		projects = ".",
 	})
 end
 

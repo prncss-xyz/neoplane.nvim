@@ -52,6 +52,17 @@ T["picker proposes the misc scope instead of raw projects"] = function()
 	]])
 end
 
+T["picker omits the artifacts root when started in the projects directory"] = function()
+	child.lua([[
+		vim.ui.select = function(items)
+			assert(vim.deep_equal(items, { target .. "/misc" }), vim.inspect(items))
+			selected = true
+		end
+		harness.select_artifact_directory(root .. "/projects", function() end)
+		assert(selected)
+	]])
+end
+
 T["picker hides dot-prefixed directories"] = function()
 	child.lua([[
 		vim.fn.mkdir(artifacts .. "/other/.hidden/inner", "p")

@@ -312,6 +312,10 @@ local function project_root()
 	if not path or path == "" then
 		return
 	end
+	if vim.fs.relpath(state.artifacts, path) == "." then
+		state.root = state.artifacts
+		return render()
+	end
 	local paths = require("neoplane.terms.artifacts.paths")
 	local project = paths.artifact_project(path)
 	if not project then

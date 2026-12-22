@@ -80,6 +80,9 @@ function M.select_artifact_directory(root, callback)
 	local directories = {}
 	local seen = {}
 	local function add_directory(path)
+		if vim.fs.relpath(artifacts, path) == "." then
+			return
+		end
 		path = paths.task_directory(path)
 		if not seen[path] then
 			seen[path] = true

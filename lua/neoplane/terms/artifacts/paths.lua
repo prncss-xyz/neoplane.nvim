@@ -4,6 +4,9 @@ local M = {}
 
 local function parts_under(root, path)
 	local relative = vim.fs.relpath(root, vim.fs.abspath(path))
+	if relative == "." then
+		return {}
+	end
 	return relative and vim.split(relative, "/", { plain = true, trimempty = true }) or nil
 end
 
@@ -43,9 +46,13 @@ function M.is_directory(path)
 	return stat ~= nil and stat.type == "directory"
 end
 
+---Project of `checkout`, a path under the projects directory. The projects directory itself yields ".", which
+---`project_artifacts` maps to the artifacts root.
+---@param checkout string
+---@return string
 function M.project(checkout)
 	local parts = assert(parts_under(dirs.projects, checkout), "Checkout is outside projects directory")
-	return assert(parts[1], "Project name not found")
+	return parts[1] or "."
 end
 
 function M.project_artifacts(project)
@@ -410,7 +417,11 @@ end
 ---@return string?
 function M.direct_project(path)
 	local parts = parts_under(dirs.projects, path)
-	return parts and #parts == 1 and M.is_direct_repo(parts[1]) and parts[1] or nil
+	if not parts or #parts > 1 then
+		return nil
+	end
+	local project = parts[1] or "."
+	return M.is_direct_repo(project) and project or nil
 end
 
 ---Notify an error explaining why `project` cannot fork when it is a direct repository (see `is_direct_repo`).
