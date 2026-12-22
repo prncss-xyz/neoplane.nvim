@@ -124,8 +124,8 @@ function M.unblock_task(task)
 	end
 end
 
----Checkout and artifact directory of `task`, or of the current checkout when `task` is absent. Returns nothing for a
----flat task or a refused current checkout, and no checkout when `task_checkout` returns none.
+---Checkout and artifact directory of `task`, or of the current checkout when `task` is absent. Returns both, or
+---neither for a flat task, a refused current checkout, or a task for which `task_checkout` returns none.
 ---@param task table? Folder task of the task panel; a flat task is refused.
 ---@param flat_refusal string Error notified for a flat task.
 ---@param task_checkout fun(task: table): string? Checkout of `task`.
@@ -145,7 +145,11 @@ local function resolve_target(task, flat_refusal, task_checkout, refuse_current)
 		vim.notify(flat_refusal, vim.log.levels.ERROR)
 		return
 	end
-	return task_checkout(task), task.cwd
+	local checkout = task_checkout(task)
+	if not checkout then
+		return
+	end
+	return checkout, task.cwd
 end
 
 ---Prompt for text, then save it as `filename` in the artifact directory of `task`, or of the current checkout when
@@ -158,9 +162,10 @@ function M.create_artifact_file(filename, task)
 		"filename must be a single file name"
 	)
 	local checkout, directory = resolve_target(task, "Flat tasks cannot have " .. filename, function(selected)
-		return require("neoplane.terms.artifacts.cwd").resolve(selected.cwd) or vim.uv.cwd()
+		return require("neoplane.terms.artifacts.cwd").resolve(selected.cwd)
+			or assert(vim.uv.cwd(), "A working directory must exist")
 	end)
-	if not directory then
+	if not checkout then
 		return
 	end
 	local path = vim.fs.joinpath(directory, filename)
