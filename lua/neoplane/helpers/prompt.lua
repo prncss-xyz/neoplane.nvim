@@ -124,6 +124,30 @@ function M.unblock_task(task)
 	end
 end
 
+---Checkout and artifact directory of `task`, or of the current checkout when `task` is absent. Returns nothing for a
+---flat task or a refused current checkout, and no checkout when `task_checkout` returns none.
+---@param task table? Folder task of the task panel; a flat task is refused.
+---@param flat_refusal string Error notified for a flat task.
+---@param task_checkout fun(task: table): string? Checkout of `task`.
+---@param refuse_current (fun(checkout: string): boolean)? Whether to refuse the current checkout.
+---@return string? checkout
+---@return string? directory
+local function resolve_target(task, flat_refusal, task_checkout, refuse_current)
+	if not task then
+		local cwd = require("neoplane.terms.artifacts.cwd")
+		local checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
+		if refuse_current and refuse_current(checkout) then
+			return
+		end
+		return checkout, cwd.for_checkout(checkout)
+	end
+	if task.flat then
+		vim.notify(flat_refusal, vim.log.levels.ERROR)
+		return
+	end
+	return task_checkout(task), task.cwd
+end
+
 ---Prompt for text, then save it as `filename` in the artifact directory of `task`, or of the current checkout when
 ---`task` is absent.
 ---@param filename string A single file name; it must not already exist in the directory.
@@ -133,17 +157,11 @@ function M.create_artifact_file(filename, task)
 		filename ~= "" and filename ~= "." and filename ~= ".." and not filename:find("/"),
 		"filename must be a single file name"
 	)
-	local cwd = require("neoplane.terms.artifacts.cwd")
-	local checkout, directory
-	if task then
-		if task.flat then
-			return vim.notify("Flat tasks cannot have " .. filename, vim.log.levels.ERROR)
-		end
-		checkout = cwd.resolve(task.cwd) or vim.uv.cwd()
-		directory = task.cwd
-	else
-		checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
-		directory = cwd.for_checkout(checkout)
+	local checkout, directory = resolve_target(task, "Flat tasks cannot have " .. filename, function(selected)
+		return require("neoplane.terms.artifacts.cwd").resolve(selected.cwd) or vim.uv.cwd()
+	end)
+	if not directory then
+		return
 	end
 	local path = vim.fs.joinpath(directory, filename)
 	require("neoplane.prompts").run(function(input, prompt)
@@ -160,24 +178,18 @@ end
 ---`mergeable.txt` in the task's artifact directory. Does nothing when the task is already mergeable at that hash.
 ---@param task table? Folder task of the task panel; the task of the current checkout when absent.
 function M.mark_mergeable(task)
-	local cwd = require("neoplane.terms.artifacts.cwd")
 	local paths = require("neoplane.terms.artifacts.paths")
-	local checkout, directory
-	if task then
-		if task.flat then
-			return vim.notify("Flat tasks cannot be mergeable", vim.log.levels.ERROR)
+	local checkout, directory = resolve_target(task, "Flat tasks cannot be mergeable", function(selected)
+		local worktree = paths.checkout(selected.project, paths.source(selected.path).branch)
+		if paths.is_directory(worktree) then
+			return worktree
 		end
-		checkout = paths.checkout(task.project, paths.source(task.path).branch)
-		if not paths.is_directory(checkout) then
-			return vim.notify("No worktree " .. checkout, vim.log.levels.ERROR)
-		end
-		directory = task.cwd
-	else
-		checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
-		if paths.refuse_direct(paths.direct_project(checkout)) then
-			return
-		end
-		directory = cwd.for_checkout(checkout)
+		vim.notify("No worktree " .. worktree, vim.log.levels.ERROR)
+	end, function(current)
+		return paths.refuse_direct(paths.direct_project(current))
+	end)
+	if not checkout then
+		return
 	end
 	local path = vim.fs.joinpath(directory, "mergeable.txt")
 	local hash = require("neoplane.git").head(checkout)

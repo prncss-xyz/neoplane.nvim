@@ -104,6 +104,26 @@ T["scopes the input term to the checkout, falling back to the working directory"
 	assert.same({ "text" }, child.lua_get("vim.fn.readfile(dir .. '/notes.md')"))
 end
 
+T["create_artifact_file is available in a repository directly under projects"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local repo = vim.fs.joinpath(root, "projects", "sample")
+		vim.fn.mkdir(vim.fs.joinpath(repo, ".git"), "p")
+		require("neoplane.config").dirs = { projects = root .. "/projects", artifacts = root .. "/artifacts" }
+		dir = root .. "/artifacts/sample"
+		stub_cwd({
+			context_dir = function() return repo end,
+			for_checkout = function() return dir end,
+		})
+		require("neoplane.helpers.prompt").create_artifact_file("notes.md")
+	]])
+	wait_input()
+	child.type_keys("text", "<C-CR>")
+	eventually([[vim.uv.fs_stat(dir .. "/notes.md") ~= nil]])
+
+	assert.same({ "text" }, child.lua_get("vim.fn.readfile(dir .. '/notes.md')"))
+end
+
 T["writes nothing when the input term is cancelled"] = function()
 	child.lua([[
 		dir = vim.fn.tempname()
@@ -301,6 +321,23 @@ T["create_artifact_file writes into the directory of the given task, not the cur
 	assert.same({ "text" }, child.lua_get("vim.fn.readfile(dir .. '/cancellation.md')"))
 	assert.same(true, child.lua_get("resolved == dir"))
 	assert.same("/task-checkout", child.lua_get("cwd"))
+end
+
+T["create_artifact_file scopes a task without a checkout to the working directory"] = function()
+	child.lua([[
+		dir = vim.fn.tempname()
+		stub_cwd({ resolve = function() return nil end })
+		local terms = require("neoplane.terms")
+		local input = terms.input
+		terms.input = function(opts)
+			cwd = opts.cwd
+			return input(opts)
+		end
+		require("neoplane.helpers.prompt").create_artifact_file("cancellation.md", { cwd = dir, flat = false })
+	]])
+	wait_input()
+
+	assert.same(child.lua_get("vim.uv.cwd()"), child.lua_get("cwd"))
 end
 
 T["create_artifact_file refuses a flat task"] = function()
