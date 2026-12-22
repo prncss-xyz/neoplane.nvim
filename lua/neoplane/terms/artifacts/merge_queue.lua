@@ -39,11 +39,7 @@ function M.settings()
 	local merge = require("neoplane.config").merge or {}
 	local function positive(name, default)
 		local value = merge[name] == nil and default or merge[name]
-		assert(
-			type(value) == "number" and value >= 1 and value % 1 == 0,
-			"merge." .. name .. " must be a positive integer"
-		)
-		return value
+		return require("neoplane.helpers.positive_integer")(value, "merge." .. name)
 	end
 	assert(
 		merge.cmd == nil or type(merge.cmd) == "string" or vim.islist(merge.cmd),

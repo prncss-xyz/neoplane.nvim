@@ -127,8 +127,7 @@ local function positive_integer_option(name, default)
 	if value == nil then
 		value = default
 	end
-	assert(type(value) == "number" and value >= 1 and value % 1 == 0, name .. " must be a positive integer")
-	return value
+	return require("neoplane.helpers.positive_integer")(value, name)
 end
 
 ---Fire presence-based auto steps for `tasks` and run the merge queue, in the instance holding the auto lock.
