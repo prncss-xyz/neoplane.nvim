@@ -40,7 +40,7 @@ local function close()
 	local panel = state
 	clear()
 	if panel and vim.api.nvim_win_is_valid(panel.win) then
-		vim.api.nvim_win_close(panel.win, false)
+		panel_utils.close_window(panel.win)
 	end
 end
 

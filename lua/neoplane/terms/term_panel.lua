@@ -100,7 +100,7 @@ end
 local function close(state)
 	release(state)
 	if valid_win(state.win) then
-		vim.api.nvim_win_close(state.win, false)
+		panel_utils.close_window(state.win)
 	end
 	if valid_buf(state.buf) then
 		vim.api.nvim_buf_delete(state.buf, { force = true })

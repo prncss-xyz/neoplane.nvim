@@ -8,7 +8,7 @@ local function close()
 	if state then
 		state.unsubscribe()
 		if vim.api.nvim_win_is_valid(state.win) then
-			vim.api.nvim_win_close(state.win, false)
+			panel_utils.close_window(state.win)
 		end
 	end
 	state = nil

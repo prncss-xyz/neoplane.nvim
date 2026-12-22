@@ -40,11 +40,24 @@ function M.open(path, bufnr)
 	return true
 end
 
+---Give `win` a new empty buffer and reset every window option with
+---`:set {option}<`: a local option takes its global value instead of the value `win` sets locally, and a global-local
+---option loses its local value, so it keeps following the global.
+---@param win integer
+function M.blank(win)
+	vim.api.nvim_win_call(win, function()
+		for name, info in pairs(vim.api.nvim_get_all_options_info()) do
+			if info.scope == "win" then
+				vim.cmd.set(name .. "<")
+			end
+		end
+		vim.cmd.enew()
+	end)
+end
+
 ---Get a window that can show another buffer in place of `win`: `win` itself, unless it has `winfixbuf`, such as a
----panel. Then it is the last file window, or, when there is none, a new split beside `win` with an empty buffer that is
----wiped once another one replaces it. The split resets every window option with `:set {option}<`: a local option
----takes its global value instead of the value `win` sets locally, and a global-local option loses its local value, so it
----keeps following the global.
+---panel. Then it is the last file window, or, when there is none, a new split beside `win` made ordinary with `blank`,
+---whose empty buffer is wiped once another one replaces it.
 ---@param win integer
 ---@return integer
 function M.ensure_replaceable_window(win)
@@ -57,14 +70,10 @@ function M.ensure_replaceable_window(win)
 	end
 	return vim.api.nvim_win_call(win, function()
 		vim.cmd.vsplit({ mods = { split = "belowright" } })
-		for name, info in pairs(vim.api.nvim_get_all_options_info()) do
-			if info.scope == "win" then
-				vim.cmd.set(name .. "<")
-			end
-		end
-		vim.cmd.enew()
-		vim.bo.bufhidden = "wipe"
-		return vim.api.nvim_get_current_win()
+		local new = vim.api.nvim_get_current_win()
+		M.blank(new)
+		vim.bo[vim.api.nvim_win_get_buf(new)].bufhidden = "wipe"
+		return new
 	end)
 end
 

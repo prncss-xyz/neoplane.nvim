@@ -37,6 +37,17 @@ function M.open_window(width, filetype)
 	return win, buf
 end
 
+---Close a panel window. The last non-floating window of the only tabpage cannot be closed, so it is kept and made
+---ordinary with `file_windows.blank`, which wipes the panel buffer.
+---@param win integer
+function M.close_window(win)
+	if require("neoplane.helpers.last_window").is_of_editor(win) then
+		require("neoplane.helpers.file_windows").blank(win)
+	else
+		vim.api.nvim_win_close(win, false)
+	end
+end
+
 -- Case-insensitive literal words must all occur in the displayed row.
 function M.filter_rows(rows, query)
 	if query and query ~= "" then

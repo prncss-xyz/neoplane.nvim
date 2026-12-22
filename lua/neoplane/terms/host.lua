@@ -1,4 +1,5 @@
 local M = {}
+local last_window = require("neoplane.helpers.last_window")
 
 local group = vim.api.nvim_create_augroup("neoplane-terminal-host", { clear = true })
 
@@ -172,19 +173,6 @@ function M.release(hosted)
 	end
 end
 
-local function is_last_window_of_tabpage(window)
-	if vim.api.nvim_win_get_config(window).relative ~= "" then
-		return false
-	end
-	return #vim.tbl_filter(function(win)
-		return vim.api.nvim_win_get_config(win).relative == ""
-	end, vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(window))) == 1
-end
-
-local function is_last_window_of_editor(window)
-	return #vim.api.nvim_list_tabpages() == 1 and is_last_window_of_tabpage(window)
-end
-
 ---@param window integer
 local function blank(window)
 	vim.api.nvim_win_set_buf(window, vim.api.nvim_create_buf(false, true))
@@ -194,7 +182,7 @@ end
 ---@param window integer
 ---@return boolean kept true when the window was kept with a scratch buffer instead of closed
 local function vacate(window)
-	if is_last_window_of_editor(window) then
+	if last_window.is_of_editor(window) then
 		blank(window)
 		return true
 	end
@@ -229,7 +217,7 @@ function M.set_layout(layout)
 		vim.api.nvim_set_current_win(shown.window)
 	end
 	set_hosted_options(shown.window, shown)
-	if is_last_window_of_tabpage(previous) then
+	if last_window.is_of_tabpage(previous) then
 		blank(previous)
 	else
 		vim.api.nvim_win_close(previous, true)

@@ -21,6 +21,7 @@ local T = MiniTest.new_set({
 					templates = {},
 					middlewares = {},
 					min_runtime = 0,
+					max_parallel_flows = 1,
 					on_status = function() end,
 					create = function(path) vim.cmd.edit(vim.fn.fnameescape(path)) end,
 					term_panel = { width = 40, keybindings = {} },
@@ -84,6 +85,24 @@ local T = MiniTest.new_set({
 					panel_win = vim.api.nvim_get_current_win()
 					panel_buf = vim.api.nvim_get_current_buf()
 					vim.v.errmsg = ""
+				end
+				function assert_panel_window_blanked()
+					assert(not vim.api.nvim_buf_is_valid(panel_buf))
+					assert(vim.api.nvim_win_get_buf(panel_win) ~= panel_buf)
+					assert(vim.bo.buftype == "" and vim.bo.modifiable and vim.api.nvim_buf_get_name(0) == "")
+					for name, value in pairs(globals) do
+						assert(vim.wo[panel_win][name] == value, name)
+					end
+					assert(not vim.wo[panel_win].winfixbuf and not vim.wo[panel_win].winfixwidth)
+					vim.cmd.write(vim.fn.fnameescape(vim.fn.tempname()))
+					assert(vim.bo.bufhidden == "")
+					vim.cmd.edit(vim.fn.fnameescape(readme))
+					assert(vim.api.nvim_buf_get_name(0) == readme)
+				end
+				function panel_wins(filetype)
+					return vim.tbl_filter(function(win)
+						return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == filetype
+					end, vim.api.nvim_list_wins())
 				end
 				function assert_panel_kept()
 					assert(vim.v.errmsg == "", vim.v.errmsg)
@@ -325,6 +344,105 @@ T["the last window can show other buffers once its panel is wiped"] = function(p
 		vim.cmd.bwipeout()
 		assert(vim.api.nvim_get_current_win() == panel_win)
 		vim.cmd.edit(vim.fn.fnameescape(readme))
+		assert(vim.api.nvim_buf_get_name(0) == readme)
+	]],
+		{ panel }
+	)
+end
+
+local globals = { cursorline = false, number = true, relativenumber = true, signcolumn = "yes", wrap = true }
+
+local function set_globals()
+	child.lua("globals = ...; for name, value in pairs(globals) do vim.o[name] = value end", { globals })
+end
+
+T["toggling off a panel that is the last window leaves an ordinary window"] = function(panel)
+	set_globals()
+	child.lua(
+		[[
+		local name = ...
+		open_file(readme)
+		open_panel(name)
+		vim.cmd.only()
+		toggles[name]()
+		assert(#vim.api.nvim_list_wins() == 1 and vim.api.nvim_get_current_win() == panel_win)
+		assert_panel_window_blanked()
+	]],
+		{ panel }
+	)
+end
+
+T["the close operation of a panel that is the last window leaves an ordinary window"] = function(panel)
+	set_globals()
+	child.lua(
+		[[
+		local name = ...
+		require("neoplane.config")[name .. "_panel"].keybindings.q = "close"
+		open_panel(name)
+		vim.cmd.only()
+		vim.api.nvim_feedkeys("q", "x", false)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+		assert_panel_window_blanked()
+	]],
+		{ panel }
+	)
+end
+
+T["toggling off a panel beside only floating windows leaves an ordinary window"] = function(panel)
+	set_globals()
+	child.lua(
+		[[
+		local name = ...
+		open_panel(name)
+		vim.cmd.only()
+		local float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, {
+			relative = "editor", row = 1, col = 1, width = 5, height = 2,
+		})
+		toggles[name]()
+		assert(vim.api.nvim_get_current_win() == float and #vim.api.nvim_list_wins() == 2)
+		vim.api.nvim_set_current_win(panel_win)
+		assert_panel_window_blanked()
+	]],
+		{ panel }
+	)
+end
+
+T["toggling a panel again after closing it as the last window opens one panel"] = function(panel)
+	child.lua(
+		[[
+		local name = ...
+		open_panel(name)
+		vim.cmd.only()
+		toggles[name]()
+		open_panel(name)
+		local filetype = vim.bo.filetype
+		assert(#vim.api.nvim_list_wins() == 2 and #panel_wins(filetype) == 1)
+		if name == "auto" then
+			assert(vim.api.nvim_buf_get_lines(panel_buf, 0, 1, false)[1] == "auto mode: off")
+			require("neoplane.terms.artifacts.auto").auto_trigger_next()
+			assert(vim.wait(1000, function()
+				return vim.api.nvim_buf_get_lines(panel_buf, 0, 1, false)[1] == "auto mode: on"
+			end))
+		end
+		toggles[name]()
+		assert(#vim.api.nvim_list_wins() == 1 and #panel_wins(filetype) == 0)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]],
+		{ panel }
+	)
+end
+
+T["toggling off a panel that is the last window of one of several tabpages closes the tabpage"] = function(panel)
+	child.lua(
+		[[
+		local name = ...
+		open_file(readme)
+		vim.cmd.tabnew()
+		open_panel(name)
+		vim.cmd.only()
+		toggles[name]()
+		assert(#vim.api.nvim_list_tabpages() == 1 and #vim.api.nvim_list_wins() == 1)
+		assert(not vim.api.nvim_buf_is_valid(panel_buf))
 		assert(vim.api.nvim_buf_get_name(0) == readme)
 	]],
 		{ panel }
