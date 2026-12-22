@@ -178,13 +178,130 @@ local function get_default_file(repo_dir, preferred_rel)
 	return repo_dir .. "/README.md"
 end
 
+---The `host/owner/name` a remote URL points to, without credentials or port; nil when it has no such form, as for a
+---local path.
+---@param url string  URL with a scheme, or scp-like `[user@]host:owner/name`
+---@return string?
+local function remote_repo(url)
+	local authority, path = url:match("^%a[%w+.-]*://([^/]+)/+(.+)$")
+	if not authority then
+		authority, path = url:match("^([^/]+):/?([^/].*)$")
+	end
+	if not authority then
+		return nil
+	end
+	local host = authority:gsub("^.*@", ""):gsub(":%d*$", "")
+	local owner, name = path:gsub("/+$", ""):gsub("%.git$", ""):match("^([^/]+)/([^/]+)$")
+	return owner and string.format("%s/%s/%s", host, owner, name)
+end
+
+---Resolve `repo` to the URL and default branch of an existing GitHub repository, following renames and completing a
+---missing owner. An empty repository has no default branch. On failure, `output` is the error of gh.
+---@param repo string  Any form gh accepts
+---@param callback fun(ok: boolean, output: string, default_branch: string?)
+local function resolve_github(repo, callback)
+	local query = ".url, .defaultBranchRef.name"
+	run({ "gh", "repo", "view", repo, "--json", "url,defaultBranchRef", "-q", query }, function(ok, output)
+		output = vim.trim(output)
+		if not ok then
+			return callback(false, output)
+		end
+		local url, default_branch = unpack(vim.split(output, "\n", { plain = true }))
+		callback(true, url, default_branch)
+	end)
+end
+
+---What `git rev-parse` prints for `flag` in the repository whose `.git` is directly in `dir`; nil when there is none.
+---@param dir string
+---@param flag string
+---@return string?
+local function rev_parse(dir, flag)
+	local git_dir = vim.fs.joinpath(dir, ".git")
+	local command = { "git", "--git-dir", git_dir, "rev-parse", "--path-format=absolute", flag }
+	local result = vim.system(command, { text = true }):wait()
+	return result.code == 0 and vim.trim(result.stdout) or nil
+end
+
+---Checkout of the repository at `root`: `root` itself, unless the repository is bare. Then it is its worktree at
+---<root>/<branch>, for the first branch that has one among `default_branch` and `config.default_branches`, or nil when
+---none has.
+---@param root string
+---@param default_branch string?  Default branch on GitHub
+---@return string?
+local function existing_checkout(root, default_branch)
+	if rev_parse(root, "--is-bare-repository") ~= "true" then
+		return root
+	end
+	local repository = assert(rev_parse(root, "--git-common-dir"))
+	for _, branch in ipairs(vim.list_extend({ default_branch }, config.default_branches)) do
+		local candidate = vim.fs.joinpath(root, branch)
+		if rev_parse(candidate, "--git-common-dir") == repository then
+			return candidate
+		end
+	end
+end
+
+---Use the repository at `root` for `repo`, leaving it untouched, when its `origin` is the same GitHub repository and it
+---has a checkout to open (see `existing_checkout`). Otherwise notify an error.
+---@param repo string  user/repo or repo, passed as-is to gh
+---@param root string
+---@param callback fun(checkout: string|nil)
+local function reuse(repo, root, callback)
+	local function refuse(reason)
+		vim.notify(
+			string.format("Cannot clone %s: %s is already a repository, and %s", repo, root, reason),
+			vim.log.levels.ERROR
+		)
+		callback(nil)
+	end
+
+	local git_dir = vim.fs.joinpath(root, ".git")
+	run({ "git", "--git-dir", git_dir, "remote", "get-url", "origin" }, function(has_origin, url)
+		if not has_origin then
+			return refuse("its origin remote cannot be read: " .. vim.trim(url))
+		end
+		local origin = remote_repo(vim.trim(url))
+		if not origin then
+			return refuse("its origin remote is not a GitHub URL")
+		end
+		resolve_github(repo, function(found, requested, default_branch)
+			if not found then
+				return refuse("the requested repository cannot be verified on GitHub: " .. requested)
+			end
+			resolve_github(origin, function(verified, existing)
+				if not verified then
+					return refuse(string.format("its origin %s cannot be verified on GitHub: %s", origin, existing))
+				end
+				if existing ~= requested then
+					return refuse(string.format("its origin is %s instead of %s", existing, requested))
+				end
+				local checkout = existing_checkout(root, default_branch)
+				if not checkout then
+					return refuse("it is bare, without a worktree for a default branch")
+				end
+				vim.notify(
+					string.format("Opening the existing checkout of %s at %s", requested, checkout),
+					vim.log.levels.INFO
+				)
+				callback(checkout)
+			end)
+		end)
+	end)
+end
+
+---Prompt for a GitHub repository, clone it into <projects>/<name>/<default branch> and open it. When
+---<projects>/<name> is itself a repository, nothing is cloned: if its `origin` is the requested repository, it is opened
+---as it is, at its default branch worktree when it is bare (see `existing_checkout`). Otherwise, or when a bare
+---repository has no such worktree, an error is notified.
 function M.clone_github()
 	vim.ui.input({ prompt = "Github repo (user/repo or repo): " }, function(input)
 		if not input or input == "" then
 			return
 		end
 
-		obtain(input, vim.fs.joinpath(projects, vim.fs.basename(input)), function(checkout)
+		local repo_dir = vim.fs.joinpath(projects, vim.fs.basename(input))
+		local get_checkout = vim.uv.fs_stat(vim.fs.joinpath(repo_dir, ".git")) and reuse or obtain
+		get_checkout(input, repo_dir, function(checkout)
 			if checkout then
 				require("neoplane.helpers.file_windows").show(get_default_file(checkout))
 			end
