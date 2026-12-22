@@ -82,19 +82,24 @@ function M.open_filter(panel, options)
 	local render = options.render
 	local original_cursor = vim.api.nvim_win_get_cursor(panel.win)
 	local input = vim.api.nvim_create_buf(false, true)
-	local width = vim.api.nvim_win_get_width(panel.win)
-	local popup = vim.api.nvim_open_win(input, true, {
-		relative = "win",
-		win = panel.win,
-		row = vim.api.nvim_win_get_height(panel.win) - 1,
-		col = 0,
-		width = width,
-		height = 1,
-		style = "minimal",
-		border = "single",
-	})
+	local function popup_geometry()
+		return {
+			relative = "win",
+			win = panel.win,
+			row = vim.api.nvim_win_get_height(panel.win) - 1,
+			col = 0,
+			width = math.max(vim.api.nvim_win_get_width(panel.win), 1),
+			height = 1,
+		}
+	end
+	local popup = vim.api.nvim_open_win(
+		input,
+		true,
+		vim.tbl_extend("error", popup_geometry(), { style = "minimal", border = "single" })
+	)
 	vim.bo[input].bufhidden = "wipe"
 	vim.wo[popup].winblend = 0
+	vim.wo[popup][0].winfixbuf = true
 	vim.bo[input].buftype = "prompt"
 	vim.fn.prompt_setprompt(input, "")
 	local timer = assert(vim.uv.new_timer())
@@ -141,10 +146,18 @@ function M.open_filter(panel, options)
 			vim.api.nvim_win_set_cursor(panel.win, original_cursor)
 		end
 	end
+	local resize = vim.api.nvim_create_autocmd("WinResized", {
+		callback = function()
+			if vim.api.nvim_win_is_valid(popup) and vim.api.nvim_win_is_valid(panel.win) then
+				vim.api.nvim_win_set_config(popup, popup_geometry())
+			end
+		end,
+	})
 	vim.api.nvim_create_autocmd("BufWipeout", {
 		buffer = input,
 		once = true,
 		callback = function()
+			vim.api.nvim_del_autocmd(resize)
 			if not finished then
 				finished = true
 				timer:stop()

@@ -27,6 +27,7 @@ local T = MiniTest.new_set({
 					term_panel = { width = 40, keybindings = {} },
 					task_panel = { width = 40, keybindings = {} },
 					auto_panel = { width = 40, keybindings = {} },
+					filter = { keybindings = {} },
 					git_status_icons = { untracked = "?" },
 					llm_query = "echo named",
 					tasks = {
@@ -85,6 +86,39 @@ local T = MiniTest.new_set({
 					panel_win = vim.api.nvim_get_current_win()
 					panel_buf = vim.api.nvim_get_current_buf()
 					vim.v.errmsg = ""
+				end
+				function open_filterable_panel(name)
+					require("neoplane.config")[name .. "_panel"].keybindings["/"] = "filter"
+					open_panel(name)
+				end
+				function assert_filter_kept()
+					assert(vim.api.nvim_get_mode().mode == "n", vim.api.nvim_get_mode().mode)
+					assert(vim.api.nvim_win_get_buf(popup) == input)
+					assert(vim.api.nvim_buf_get_lines(input, 0, -1, false)[1] == "ma")
+				end
+				function close_other_windows()
+					for _, win in ipairs(vim.api.nvim_list_wins()) do
+						if win ~= panel_win and win ~= popup and win ~= other_win then
+							vim.api.nvim_win_close(win, false)
+						end
+					end
+				end
+				function assert_popup_fits_panel()
+					local row = vim.api.nvim_win_get_config(popup).row
+					assert(row == vim.api.nvim_win_get_height(panel_win) - 1, row)
+					local width = vim.api.nvim_win_get_width(popup)
+					assert(width == vim.api.nvim_win_get_width(panel_win), width)
+				end
+				function assert_new_window_beside_panel(path)
+					assert_panel_kept()
+					local current = vim.api.nvim_get_current_win()
+					assert(current ~= panel_win and current ~= popup)
+					assert(vim.api.nvim_win_get_config(current).relative == "")
+					assert(not vim.wo[current].winfixbuf)
+					assert(vim.api.nvim_buf_get_name(0) == path, vim.api.nvim_buf_get_name(0))
+					local row, col = unpack(vim.api.nvim_win_get_position(current))
+					local panel_row = vim.api.nvim_win_get_position(panel_win)[1]
+					assert(row == panel_row and col == vim.api.nvim_win_get_width(panel_win) + 1, row .. " " .. col)
 				end
 				function assert_panel_window_blanked()
 					assert(not vim.api.nvim_buf_is_valid(panel_buf))
@@ -317,6 +351,107 @@ T["the callback of a worktree created with only a panel left runs in a new windo
 	]],
 		{ panel }
 	)
+end
+
+local function type_filter()
+	child.type_keys("/", "ma")
+	child.lua([[
+		popup, input = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+		assert(vim.api.nvim_win_get_config(popup).relative == "win")
+	]])
+end
+
+T["an open step that ends while a panel filter is being typed opens its file in a file window"] = function(panel)
+	child.lua(
+		[[
+		open_file(vim.fs.joinpath(add_worktree(), "file.txt"))
+		open_filterable_panel(...)
+	]],
+		{ panel }
+	)
+	type_filter()
+	child.lua([[require("neoplane.terms.artifacts.commands").run({ name = "open", tag = "open", cwd = main })]])
+	child.lua([[
+		assert_shown_in_file_window(readme)
+		assert_filter_kept()
+		vim.api.nvim_set_current_win(popup)
+	]])
+	child.type_keys("in")
+	child.lua([[assert(vim.api.nvim_buf_get_lines(input, 0, -1, false)[1] == "main")]])
+	child.type_keys("<Esc>")
+	child.lua([[
+		assert(not vim.api.nvim_win_is_valid(popup) and not vim.api.nvim_buf_is_valid(input))
+		assert(vim.api.nvim_get_current_win() == panel_win)
+		assert_panel_kept()
+		assert(#vim.api.nvim_list_wins() == 2)
+	]])
+end
+
+T["a repository cloned while a filter is typed with only the panel left opens in a new window"] = function(panel)
+	child.lua([[
+		open_file(vim.fs.joinpath(add_worktree(), "file.txt"))
+		vim.ui.input = function(_, callback) callback("sample") end
+	]])
+	child.lua("open_filterable_panel(...); vim.cmd.only()", { panel })
+	type_filter()
+	child.lua([[
+		require("neoplane.git").clone_github()
+		assert(vim.wait(1000, function() return vim.api.nvim_get_current_win() ~= popup end))
+	]])
+	child.lua([[
+		assert_new_window_beside_panel(readme)
+		assert_filter_kept()
+		assert_popup_fits_panel()
+		assert(#vim.api.nvim_list_wins() == 3)
+	]])
+end
+
+T["a file opened from a panel filter splits beside its panel"] = function(panel)
+	child.lua([[
+		vim.cmd.new()
+		vim.bo.buftype = "nofile"
+		vim.cmd.wincmd("J")
+		other_win = vim.api.nvim_get_current_win()
+		vim.cmd.wincmd("k")
+	]])
+	child.lua("open_filterable_panel(...)", { panel })
+	type_filter()
+	child.lua([[
+		close_other_windows()
+		require("neoplane.helpers.file_windows").show(readme)
+	]])
+	child.lua([[
+		assert_new_window_beside_panel(readme)
+		assert_filter_kept()
+	]])
+end
+
+T["a file opened from a filter that outlived its panel window opens in a new window"] = function(panel)
+	child.lua([[
+		vim.cmd.new()
+		vim.bo.buftype = "nofile"
+		other_win = vim.api.nvim_get_current_win()
+		vim.cmd.wincmd("j")
+	]])
+	child.lua("open_filterable_panel(...)", { panel })
+	type_filter()
+	child.lua(
+		[[
+		close_other_windows()
+		toggles[...]()
+		assert(not vim.api.nvim_win_is_valid(panel_win) and vim.api.nvim_get_current_win() == popup)
+		require("neoplane.helpers.file_windows").show(readme)
+	]],
+		{ panel }
+	)
+	child.lua([[
+		local current = vim.api.nvim_get_current_win()
+		assert(current ~= popup and current ~= other_win)
+		assert(vim.api.nvim_win_get_config(current).relative == "")
+		assert(vim.api.nvim_buf_get_name(0) == readme, vim.api.nvim_buf_get_name(0))
+		assert(vim.bo[vim.api.nvim_win_get_buf(other_win)].buftype == "nofile")
+		assert_filter_kept()
+	]])
 end
 
 T["windows split from a panel show other buffers with the global options"] = function(panel)

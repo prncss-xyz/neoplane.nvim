@@ -1,15 +1,18 @@
 local child = MiniTest.new_child_neovim()
+
+local function restart_child()
+	child.restart({ "-u", "NONE" })
+	child.lua([=[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. package.path
+		package.loaded["neoplane.config"] = {
+			filter = { keybindings = { ["<C-n>"] = "next", ["<C-p>"] = "previous", ["<CR>"] = "accept" } },
+		}
+	]=])
+end
+
 local T = MiniTest.new_set({
 	hooks = {
-		pre_case = function()
-			child.restart({ "-u", "NONE" })
-			child.lua([=[
-				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. package.path
-				package.loaded["neoplane.config"] = {
-					filter = { keybindings = { ["<C-n>"] = "next", ["<C-p>"] = "previous", ["<CR>"] = "accept" } },
-				}
-			]=])
-		end,
+		pre_case = restart_child,
 		post_once = child.stop,
 	},
 })
@@ -117,6 +120,81 @@ T["accept flushes pending input and handles no matches"] = function()
 		query("missing")
 		press("<CR>")
 		assert(accepted == nil and panel.filter == nil and #panel.rows == 3)
+	]=])
+end
+
+local function setup_beside_window()
+	child.lua([=[
+		vim.cmd.vsplit()
+	]=])
+	setup()
+	child.lua([=[
+		popup = vim.api.nvim_get_current_win()
+		function assert_popup_fits_panel()
+			local config = vim.api.nvim_win_get_config(popup)
+			local width, height = vim.api.nvim_win_get_width(panel.win), vim.api.nvim_win_get_height(panel.win)
+			assert(config.width == width and config.row == height - 1, vim.inspect({ config.width, config.row, width, height }))
+			assert(config.col == 0 and config.win == panel.win and config.height == 1)
+		end
+		function resize_handlers()
+			return #vim.api.nvim_get_autocmds({ event = "WinResized" })
+		end
+	]=])
+end
+
+T["the popup follows a resize of its panel window and of the editor"] = function()
+	setup_beside_window()
+	for _, resize in ipairs({
+		"vim.api.nvim_win_set_width(panel.win, 20)",
+		"vim.api.nvim_win_call(panel.win, vim.cmd.split)",
+		"vim.o.columns, vim.o.lines = 50, 14",
+		"vim.o.columns, vim.o.lines = 120, 40",
+	}) do
+		child.lua(resize)
+		child.lua([=[
+			assert_popup_fits_panel()
+			assert(vim.wo[popup].winfixbuf and not vim.wo[popup].number)
+			assert(type(vim.api.nvim_win_get_config(popup).border) == "table")
+			assert(vim.v.errmsg == "", vim.v.errmsg)
+		]=])
+	end
+end
+
+T["the popup keeps a column when its panel window is squeezed to no width"] = function()
+	setup_beside_window()
+	child.lua([=[
+		vim.o.winminwidth, vim.o.equalalways = 0, false
+		vim.api.nvim_win_set_width(panel.win, 0)
+	]=])
+	child.lua([=[
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+		assert(vim.api.nvim_win_get_width(panel.win) == 0)
+		assert(vim.api.nvim_win_get_config(popup).width == 1)
+	]=])
+end
+
+T["the popup stops following resizes once it is closed"] = function()
+	for _, close in ipairs({ 'press("<CR>")', 'press("<Esc>")', 'vim.cmd("bwipeout!")' }) do
+		restart_child()
+		setup_beside_window()
+		child.lua([=[assert(resize_handlers() == 1)]=])
+		child.lua(close)
+		child.lua([=[
+			assert(not vim.api.nvim_win_is_valid(popup))
+			assert(resize_handlers() == 0)
+		]=])
+	end
+end
+
+T["a popup whose panel window closed first survives a resize"] = function()
+	setup_beside_window()
+	child.lua([=[vim.api.nvim_win_close(panel.win, false)]=])
+	child.lua([=[vim.o.columns, vim.o.lines = 50, 14]=])
+	child.lua([=[
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+		assert(vim.api.nvim_win_is_valid(popup))
+		press("<Esc>")
+		assert(not vim.api.nvim_win_is_valid(popup) and resize_handlers() == 0)
 	]=])
 end
 

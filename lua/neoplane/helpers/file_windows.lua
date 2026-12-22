@@ -56,8 +56,10 @@ function M.blank(win)
 end
 
 ---Get a window that can show another buffer in place of `win`: `win` itself, unless it has `winfixbuf`, such as a
----panel. Then it is the last file window, or, when there is none, a new split beside `win` made ordinary with `blank`,
----whose empty buffer is wiped once another one replaces it.
+---panel or its filter popup. Then it is the last file window, or, when there is none, a new split made ordinary with
+---`blank`, whose empty buffer is wiped once another one replaces it. The split is beside `win`. For a float, it is beside
+---the window the float is positioned on when it has `relative = "win"` and that window is open, and otherwise beside the
+---last non-floating window of the tabpage.
 ---@param win integer
 ---@return integer
 function M.ensure_replaceable_window(win)
@@ -68,7 +70,9 @@ function M.ensure_replaceable_window(win)
 	if file_win then
 		return file_win
 	end
-	return vim.api.nvim_win_call(win, function()
+	local config = vim.api.nvim_win_get_config(win)
+	local beside = config.relative == "win" and vim.api.nvim_win_is_valid(config.win) and config.win or win
+	return vim.api.nvim_win_call(beside, function()
 		vim.cmd.vsplit({ mods = { split = "belowright" } })
 		local new = vim.api.nvim_get_current_win()
 		M.blank(new)
