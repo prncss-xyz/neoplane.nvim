@@ -64,8 +64,9 @@ function M.update(path, change, opts)
 	end
 end
 
-function M.add_dependency()
-	local source = current_task()
+---@param task_path string? Task file to add the dependency to; the task of the current buffer when absent.
+function M.add_dependency(task_path)
+	local source = task_path or current_task()
 	if not source then
 		return
 	end
@@ -114,8 +115,9 @@ function M.statuses()
 	return require("neoplane.terms.artifacts.statuses").names()
 end
 
-function M.update_status()
-	local task = current_task()
+---@param task_path string? Task file to update; the task of the current buffer when absent.
+function M.update_status(task_path)
+	local task = task_path or current_task()
 	if not task then
 		return
 	end

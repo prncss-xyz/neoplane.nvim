@@ -138,6 +138,20 @@ T["update_status resolves the task of a plain checkout and a flat task file"] = 
 	)
 end
 
+T["update_status updates the given task file, not the current buffer's task"] = function()
+	child.lua([[
+		local current = write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "task.md"), { "current" })
+		given = write(vim.fs.joinpath(artifacts, "proj", "misc", "b", "task.md"), { "given" })
+		vim.cmd.edit(current)
+		frontmatter.update_status(given)
+		result = { given = lines(given), current = lines(current) }
+	]])
+	MiniTest.expect.equality(
+		child.lua_get("result"),
+		{ given = { "---", "status: done", "---", "", "given" }, current = { "current" } }
+	)
+end
+
 T["update_status notifies when no task is found"] = function()
 	child.lua([[
 		vim.cmd.edit(write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "plan.md"), { "plan" }))
@@ -172,6 +186,24 @@ T["add_dependency adds a dependency to the associated task"] = function()
 		result = lines(task)
 	]])
 	MiniTest.expect.equality(child.lua_get("result"), { "---", "dependencies:", "  - proj/misc/b/task.md", "---", "", "body" })
+end
+
+T["add_dependency adds the dependency to the given task, not the current buffer's task"] = function()
+	child.lua([[
+		local current = write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "task.md"), { "current" })
+		given = write(vim.fs.joinpath(artifacts, "proj", "misc", "b", "task.md"), { "given" })
+		local dependency = write(vim.fs.joinpath(artifacts, "proj", "misc", "c", "task.md"), { "dep" })
+		vim.cmd.edit(current)
+		package.loaded["neoplane.task_panel"] = {
+			list_tasks = function() return { { parts = { "c" }, path = dependency } } end,
+		}
+		frontmatter.add_dependency(given)
+		result = { given = lines(given), current = lines(current) }
+	]])
+	MiniTest.expect.equality(child.lua_get("result"), {
+		given = { "---", "dependencies:", "  - proj/misc/c/task.md", "---", "", "given" },
+		current = { "current" },
+	})
 end
 
 T["add_dependency notifies when no task is found"] = function()

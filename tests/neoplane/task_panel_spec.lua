@@ -210,6 +210,134 @@ T["accepting a filtered row finds it after its merge marker changes"] = function
 	]])
 end
 
+local task_actions_fixture = [[
+	vim.cmd.cd(checkout("sample", "main"))
+	local config = package.loaded["neoplane.config"]
+	config.task_panel.keybindings = {
+		c = "cancel",
+		m = "mergeable",
+		a = "add_dependency",
+		t = "update_status",
+		b = "block",
+		u = "unblock",
+		N = "create",
+	}
+	tasks = {}
+	for _, name in ipairs({ "alpha", "beta" }) do
+		table.insert(tasks, {
+			parts = { "sample", name },
+			path = vim.fs.joinpath(artifacts, "sample", name, "task.md"),
+			cwd = vim.fs.joinpath(artifacts, "sample", name),
+			status = "ready",
+			logical_status = "ready",
+		})
+	end
+	require("neoplane.terms.artifacts.tasks").get = function() return tasks end
+	require("neoplane.terms.artifacts.statuses").modes = function()
+		return { focus = { "draft", "ready" } }
+	end
+	require("neoplane.terms.artifacts.statuses").order = function()
+		return { draft = 1, ready = 2 }
+	end
+	require("neoplane.terms.artifacts.paths").task_directory = function(directory) return directory end
+	require("neoplane.terms.artifacts.cwd").resolve = function() return "/checkout" end
+	calls = {}
+	local function record(name)
+		return function(...)
+			table.insert(calls, { name, ... })
+		end
+	end
+	package.loaded["neoplane.helpers.prompt"] = {
+		create_artifact_file = function(filename, task) table.insert(calls, { "cancel", filename, task.parts[2] }) end,
+		mark_mergeable = function(task) table.insert(calls, { "mergeable", task.parts[2] }) end,
+		create_task = function(remove, directory, project_root, status)
+			table.insert(calls, { "create", remove, vim.fs.relpath(artifacts, directory), project_root, status })
+		end,
+		block_task = function(task) return task and task.parts[2] end,
+		unblock_task = function(task) return task and task.parts[2] end,
+	}
+	package.loaded["neoplane.helpers.frontmatter"] = {
+		add_dependency = function(path) table.insert(calls, { "add_dependency", vim.fs.basename(vim.fs.dirname(path)) }) end,
+		update_status = function(path) table.insert(calls, { "update_status", vim.fs.basename(vim.fs.dirname(path)) }) end,
+	}
+	package.loaded["neoplane.prompts"] = {
+		run = function(arg, name) table.insert(calls, { "run", arg, name }) end,
+	}
+	local other = vim.fs.joinpath(artifacts, "sample", "other", "task.md")
+	vim.fn.mkdir(vim.fs.dirname(other), "p")
+	vim.fn.writefile({ "other" }, other)
+	vim.cmd.edit(other)
+	require("neoplane.task_panel").toggle()
+	function goto_row(pattern)
+		for index, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+			if line:find(pattern) then
+				return vim.api.nvim_win_set_cursor(0, { index, 0 })
+			end
+		end
+		error("No row matching " .. pattern)
+	end
+]]
+
+T["task actions use the task under the cursor, not the current buffer"] = function()
+	child.lua(task_actions_fixture .. [[
+		goto_row(" beta$")
+		for _, key in ipairs({ "c", "m", "a", "t", "b", "u" }) do
+			press(key)
+		end
+		goto_row(" alpha$")
+		press("c")
+		press("t")
+		assert(vim.deep_equal(calls, {
+			{ "cancel", "cancellation.md", "beta" },
+			{ "mergeable", "beta" },
+			{ "add_dependency", "beta" },
+			{ "update_status", "beta" },
+			{ "run", "beta", "Block" },
+			{ "run", "beta", "Unblock" },
+			{ "cancel", "cancellation.md", "alpha" },
+			{ "update_status", "alpha" },
+		}), vim.inspect(calls))
+	]])
+end
+
+T["task actions do nothing and warn on a row without a task"] = function()
+	child.lua(task_actions_fixture .. [[
+		local messages = {}
+		vim.notify = function(message, level) table.insert(messages, { message, level }) end
+		for _, pattern in ipairs({ "^ready:", "%[focus%]" }) do
+			goto_row(pattern)
+			for _, key in ipairs({ "c", "m", "a", "t" }) do
+				press(key)
+			end
+		end
+		assert(#calls == 0, vim.inspect(calls))
+		assert(#messages == 8 and messages[1][1] == "No task under cursor", vim.inspect(messages))
+	]])
+end
+
+T["creating a task takes its directory and status from the cursor row"] = function()
+	child.lua(task_actions_fixture .. [[
+		tasks[2].status, tasks[2].logical_status = "draft", "draft"
+		require("neoplane.task_panel").toggle()
+		require("neoplane.task_panel").toggle()
+		goto_row(" alpha$")
+		press("N")
+		goto_row("^draft:")
+		press("N")
+		goto_row(" beta$")
+		press("N")
+		goto_row("%[focus%]")
+		press("N")
+		local created = vim.tbl_filter(function(call) return call[1] == "create" end, calls)
+		assert(vim.deep_equal(created, {
+			{ "create", false, "sample/alpha", "/checkout", "ready" },
+			{ "create", false, ".", "/checkout", "draft" },
+			{ "create", false, "sample/beta", "/checkout", "draft" },
+			{ "create", false, ".", "/checkout", nil },
+		}), vim.inspect(created))
+	]])
+end
+
 T["opens on the project of the current working directory"] = function()
 	child.lua([[
 		vim.fn.mkdir(vim.fs.joinpath(artifacts, "utils-mono"), "p")

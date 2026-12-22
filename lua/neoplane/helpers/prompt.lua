@@ -29,7 +29,11 @@ local function task_title(prompt, target)
 	return string.format("%s  ·  %s  ·  %s", prompt or "Task", paths.github_repo(project), scope)
 end
 
-function M.create_task(remove, directory, project_root)
+---@param remove boolean? Delete the visual selection once it has been used as the task text.
+---@param directory string? Task directory; selected when absent.
+---@param project_root string?
+---@param status string? Status of the new task; selected when absent.
+function M.create_task(remove, directory, project_root, status)
 	return function(input, prompt)
 		local artifact_cwd = require("neoplane.terms.artifacts.cwd")
 		local harness = require("neoplane.harness")
@@ -37,15 +41,21 @@ function M.create_task(remove, directory, project_root)
 
 		local function get_task(target)
 			input(task_title(prompt, target), function(contents, using_selection)
-				local frontmatter = require("neoplane.helpers.frontmatter")
-				vim.ui.select(frontmatter.statuses(), { prompt = "Select task status" }, function(status)
-					if status == nil then
-						return
-					end
+				local function create(selected_status)
 					if remove and using_selection then
 						vim.cmd.normal({ 'gv"_d', bang = true })
 					end
-					harness.create_artifact(contents, "task.md", root, target, status)
+					harness.create_artifact(contents, "task.md", root, target, selected_status)
+				end
+				if status then
+					return create(status)
+				end
+				local frontmatter = require("neoplane.helpers.frontmatter")
+				vim.ui.select(frontmatter.statuses(), { prompt = "Select task status" }, function(selected_status)
+					if selected_status == nil then
+						return
+					end
+					create(selected_status)
 				end)
 			end, input_term(root, {
 				["<C-s>"] = function(set_prompt)
@@ -114,16 +124,27 @@ function M.unblock_task(task)
 	end
 end
 
----Prompt for text, then save it as `filename` in the current artifact directory.
+---Prompt for text, then save it as `filename` in the artifact directory of `task`, or of the current checkout when
+---`task` is absent.
 ---@param filename string A single file name; it must not already exist in the directory.
-function M.create_artifact_file(filename)
+---@param task table? Folder task of the task panel; a flat task is refused.
+function M.create_artifact_file(filename, task)
 	assert(
 		filename ~= "" and filename ~= "." and filename ~= ".." and not filename:find("/"),
 		"filename must be a single file name"
 	)
 	local cwd = require("neoplane.terms.artifacts.cwd")
-	local checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
-	local directory = cwd.for_checkout(checkout)
+	local checkout, directory
+	if task then
+		if task.flat then
+			return vim.notify("Flat tasks cannot have " .. filename, vim.log.levels.ERROR)
+		end
+		checkout = cwd.resolve(task.cwd) or vim.uv.cwd()
+		directory = task.cwd
+	else
+		checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
+		directory = cwd.for_checkout(checkout)
+	end
 	local path = vim.fs.joinpath(directory, filename)
 	require("neoplane.prompts").run(function(input, prompt)
 		input(prompt, function(contents)
@@ -135,17 +156,30 @@ function M.create_artifact_file(filename)
 	end, "Artifact " .. filename)
 end
 
----After confirmation, mark the current task mergeable at the commit checked out in its checkout: write that hash
----to `mergeable.txt` in the task's artifact directory. Does nothing when the task is already mergeable at that hash.
-function M.mark_mergeable()
+---After confirmation, mark a task mergeable at the commit checked out in its checkout: write that hash to
+---`mergeable.txt` in the task's artifact directory. Does nothing when the task is already mergeable at that hash.
+---@param task table? Folder task of the task panel; the task of the current checkout when absent.
+function M.mark_mergeable(task)
 	local cwd = require("neoplane.terms.artifacts.cwd")
-	local checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
 	local paths = require("neoplane.terms.artifacts.paths")
-	local direct = paths.direct_project(checkout)
-	if direct then
-		return vim.notify(paths.direct_repo_message(direct), vim.log.levels.ERROR)
+	local checkout, directory
+	if task then
+		if task.flat then
+			return vim.notify("Flat tasks cannot be mergeable", vim.log.levels.ERROR)
+		end
+		checkout = paths.checkout(task.project, paths.source(task.path).branch)
+		if not paths.is_directory(checkout) then
+			return vim.notify("No worktree " .. checkout, vim.log.levels.ERROR)
+		end
+		directory = task.cwd
+	else
+		checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
+		local direct = paths.direct_project(checkout)
+		if direct then
+			return vim.notify(paths.direct_repo_message(direct), vim.log.levels.ERROR)
+		end
+		directory = cwd.for_checkout(checkout)
 	end
-	local directory = cwd.for_checkout(checkout)
 	local path = vim.fs.joinpath(directory, "mergeable.txt")
 	local hash = require("neoplane.git").head(checkout)
 	if vim.uv.fs_stat(path) and vim.trim(vim.fn.readfile(path)[1] or "") == hash then

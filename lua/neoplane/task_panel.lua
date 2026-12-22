@@ -235,12 +235,16 @@ function M.list_tasks()
 	return tasks
 end
 
+local function cursor_row()
+	return state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+end
+
 local function selected_task(selected)
 	return selected.task
 end
 
 local function open_selected()
-	local selected = state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+	local selected = cursor_row()
 	if not selected then
 		return
 	end
@@ -265,12 +269,12 @@ local function open_selected()
 end
 
 local function create_task()
-	local selected = state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+	local selected = cursor_row()
 	if not selected then
 		return
 	end
 	local directory
-	if selected.root then
+	if selected.root or selected.status_heading then
 		directory = state.root
 	elseif selected.task and selected.task.flat then
 		directory = vim.fs.dirname(selected.task.path)
@@ -284,14 +288,15 @@ local function create_task()
 	end
 	directory = require("neoplane.terms.artifacts.paths").task_directory(directory)
 	local project_root = require("neoplane.terms.artifacts.cwd").resolve(directory)
+	local status = state.status_names[selected.status] and selected.status or nil
 	require("neoplane.prompts").run(
-		require("neoplane.helpers.prompt").create_task(false, directory, project_root),
+		require("neoplane.helpers.prompt").create_task(false, directory, project_root, status),
 		"task"
 	)
 end
 
 local function set_root()
-	local selected = state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+	local selected = cursor_row()
 	if not selected or not selected.has_children then
 		return
 	end
@@ -346,7 +351,7 @@ local function delete_task_buffers(task)
 end
 
 local function delete_selected()
-	local selected = state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+	local selected = cursor_row()
 	if not selected then
 		return
 	end
@@ -436,14 +441,39 @@ function M.toggle()
 	vim.wo[win].winfixwidth = true
 	vim.wo[win].wrap = false
 	local function block_action(action)
-		local row = state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+		local row = cursor_row()
 		local prompt = require("neoplane.helpers.prompt")
 		require("neoplane.prompts").run(
 			prompt[action](row and row.task),
 			action == "block_task" and "Block" or "Unblock"
 		)
 	end
+	local function task_action(action)
+		local row = cursor_row()
+		if not (row and row.task) then
+			return vim.notify("No task under cursor", vim.log.levels.WARN)
+		end
+		action(row.task)
+	end
 	local operations = {
+		cancel = function()
+			task_action(function(task)
+				require("neoplane.helpers.prompt").create_artifact_file("cancellation.md", task)
+			end)
+		end,
+		mergeable = function()
+			task_action(require("neoplane.helpers.prompt").mark_mergeable)
+		end,
+		add_dependency = function()
+			task_action(function(task)
+				require("neoplane.helpers.frontmatter").add_dependency(task.path)
+			end)
+		end,
+		update_status = function()
+			task_action(function(task)
+				require("neoplane.helpers.frontmatter").update_status(task.path)
+			end)
+		end,
 		block = function()
 			block_action("block_task")
 		end,
