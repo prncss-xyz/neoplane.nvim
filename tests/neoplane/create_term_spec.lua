@@ -169,7 +169,7 @@ local closed_file_fixture = [[
 		end,
 	})
 	dir = vim.fs.joinpath(root, "projects", "sample", "feature")
-	local elsewhere = vim.fs.joinpath(root, "projects", "sample", "main")
+	elsewhere = vim.fs.joinpath(root, "projects", "sample", "main")
 	for _, checkout in ipairs({ dir, elsewhere }) do
 		vim.fn.mkdir(vim.fs.joinpath(checkout, ".git"), "p")
 	end
@@ -178,10 +178,17 @@ local closed_file_fixture = [[
 	vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(dir, "closed.txt")))
 	closed = vim.api.nvim_get_current_buf()
 	vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(elsewhere, "shown.txt")))
+	shown = vim.api.nvim_get_current_buf()
 	vim.cmd.bdelete(closed)
 	vim.v.oldfiles = { vim.fs.joinpath(dir, "closed.txt") }
 	vim.cmd.vsplit()
 	file_win = vim.api.nvim_get_current_win()
+	function report_dir(instance, path)
+		vim.api.nvim_exec_autocmds("TermRequest", {
+			buffer = instance.terminal.bufnr,
+			data = { sequence = "\27]7;file://localhost" .. path .. "\7" },
+		})
+	end
 	function layout()
 		return {
 			current = vim.api.nvim_get_current_win(),
@@ -240,46 +247,61 @@ T["create_term"]["keeps a newly opened float terminal shown and focused while at
 	assert.same({ open = true, focused = true }, child.lua_get("result"))
 end
 
-T["create_term"]["does not let OSC directory updates steal focus"] = function()
-	child.lua([[local ensured
-		local dir = vim.fs.joinpath(root, "zone")
-		vim.fn.mkdir(dir, "p")
-		vim.cmd.badd(vim.fs.joinpath(dir, "file.txt"))
-		vim.cmd.vsplit()
-		local terminal_win = vim.api.nvim_get_current_win()
-		local file_win = vim.fn.win_getid(vim.fn.winnr("h"))
-		package.loaded["neoplane.helpers.ensure_dir"].ensure_dir = function(target)
-			vim.api.nvim_set_current_win(file_win)
-			ensured = target
-		end
-
+T["create_term"]["an OSC 7 directory change of a visible terminal opens its file and keeps the focus"] = function()
+	child.lua(closed_file_fixture .. [[
+		vim.cmd.badd(vim.fn.fnameescape(vim.fs.joinpath(dir, "closed.txt")))
 		local cwd_events = {}
-		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function(event)
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = elsewhere }, function(event)
+			if event.type == "cwd" then
+				table.insert(cwd_events, event.value)
+			end
+		end)
+		instance:focus()
+		wait_for(function() return instance.attached_bufnr ~= nil end)
+		vim.wait(50)
+		report_dir(instance, dir)
+		wait_for(function() return vim.api.nvim_win_get_buf(file_win) == closed end)
+		assert(vim.deep_equal(cwd_events, { dir }), vim.inspect(cwd_events))
+		assert(vim.fn.getcwd() == dir, vim.fn.getcwd())
+		assert(vim.api.nvim_get_current_win() == instance.terminal.window)
+	]])
+end
+
+T["create_term"]["an OSC 7 directory change of a hidden terminal leaves windows, focus and the working directory alone"] = function()
+	child.lua(closed_file_fixture .. [[
+		vim.cmd.badd(vim.fn.fnameescape(vim.fs.joinpath(dir, "closed.txt")))
+		local cwd_events = {}
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = elsewhere }, function(event)
 			if event.type == "cwd" then
 				table.insert(cwd_events, event.value)
 			end
 		end, true)
 		wait_for(function() return instance.attached_bufnr ~= nil end)
-		assert(ensured == nil)
-		vim.api.nvim_set_current_win(terminal_win)
-		vim.api.nvim_exec_autocmds("TermRequest", {
-			buffer = instance.terminal.bufnr,
-			data = { sequence = "\27]7;file://localhost" .. dir .. "\7" },
-		})
-		wait_for(function() return ensured ~= nil end)
-		result = {
-			ensured = ensured == dir,
-			cwd_events = cwd_events,
-			focus_kept = vim.api.nvim_get_current_win() == terminal_win,
-		}
-		expected_dir = dir
+		local before = layout()
+		report_dir(instance, dir)
+		vim.wait(50)
+		local after = layout()
+		assert(vim.deep_equal(after, before), vim.inspect({ before = before, after = after }))
+		assert(instance.cwd == dir, instance.cwd)
+		assert(vim.deep_equal(cwd_events, { dir }), vim.inspect(cwd_events))
 	]])
+end
 
-	assert.same({
-		ensured = true,
-		cwd_events = { child.lua_get("expected_dir") },
-		focus_kept = true,
-	}, child.lua_get("result"))
+T["create_term"]["a terminal hidden right after an OSC 7 directory change leaves the file window alone"] = function()
+	child.lua(closed_file_fixture .. [[
+		vim.cmd.badd(vim.fn.fnameescape(vim.fs.joinpath(dir, "closed.txt")))
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = elsewhere }, function() end)
+		instance:focus()
+		wait_for(function() return instance.attached_bufnr ~= nil end)
+		vim.wait(50)
+		local buf = vim.api.nvim_win_get_buf(file_win)
+		report_dir(instance, dir)
+		instance:toggle()
+		vim.wait(50)
+		assert(not instance.terminal:is_open())
+		assert(vim.api.nvim_win_get_buf(file_win) == buf)
+		assert(vim.fn.getcwd() == elsewhere, vim.fn.getcwd())
+	]])
 end
 
 T["create_term"]["retains OSC title and progress for status detection"] = function()
@@ -415,27 +437,69 @@ T["create_term"]["resets status and screen detection when manually restarted"] =
 	}, child.lua_get("result"))
 end
 
-T["create_term"]["reopens a visible terminal in the host after a manual restart"] = function()
-	child.lua([[local instance = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
-		instance:focus()
-		local first = { bufnr = instance.terminal.bufnr, job_id = instance.terminal.job_id }
-		instance:restart()
-		wait_for(function() return instance.terminal.job_id ~= first.job_id end)
-		local window = instance.terminal.window
-		result = {
-			old_buffer_deleted = not vim.api.nvim_buf_is_valid(first.bufnr),
-			new_job_running = is_running(instance.terminal.job_id),
-			shown = window ~= nil and vim.api.nvim_win_get_buf(window) == instance.terminal.bufnr,
-			floating = window ~= nil and vim.api.nvim_win_get_config(window).relative == "editor",
-		}
-	]])
+for _, policy in ipairs({ "keep", "close" }) do
+	T["create_term"]["reopens a visible terminal in the host after a manual restart, exit policy " .. policy] = function()
+		child.lua(closed_file_fixture .. ([[
+			local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = dir, exit_policy = %q }, function() end)
+			instance:focus()
+			wait_for(function() return instance.attached_bufnr ~= nil end)
+			vim.wait(50)
+			vim.api.nvim_win_set_buf(file_win, shown)
+			vim.api.nvim_set_current_dir(elsewhere)
+			local first = { bufnr = instance.terminal.bufnr, job_id = instance.terminal.job_id }
+			instance:restart()
+			wait_for(function() return instance.terminal.job_id ~= first.job_id end)
+			local window = instance.terminal.window
+			assert(not vim.api.nvim_buf_is_valid(first.bufnr))
+			assert(is_running(instance.terminal.job_id))
+			assert(vim.api.nvim_win_get_buf(window) == instance.terminal.bufnr)
+			assert(vim.api.nvim_win_get_config(window).relative == "editor")
+			assert(vim.api.nvim_get_current_win() == window)
+			assert(vim.api.nvim_win_get_buf(file_win) == closed)
+			assert(vim.fn.getcwd() == dir, vim.fn.getcwd())
+		]]):format(policy))
+	end
+end
 
-	assert.same({
-		old_buffer_deleted = true,
-		new_job_running = true,
-		shown = true,
-		floating = true,
-	}, child.lua_get("result"))
+T["create_term"]["a terminal hidden while its manual restart is pending restarts hidden"] = function()
+	child.lua(closed_file_fixture .. [[
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = dir }, function() end)
+		instance:focus()
+		wait_for(function() return instance.attached_bufnr ~= nil end)
+		vim.wait(50)
+		vim.api.nvim_win_set_buf(file_win, shown)
+		vim.api.nvim_set_current_dir(elsewhere)
+		local first_job = instance.terminal.job_id
+		local jobstop = vim.fn.jobstop
+		vim.fn.jobstop = function() end
+		instance:restart()
+		instance:toggle()
+		local before = layout()
+		assert(is_running(first_job))
+		jobstop(first_job)
+		wait_for(function() return instance.terminal.job_id ~= first_job end)
+		vim.wait(50)
+		local after = layout()
+		assert(vim.deep_equal(after, before), vim.inspect({ before = before, after = after }))
+		assert(is_running(instance.terminal.job_id))
+		assert(not instance.terminal:is_open())
+	]])
+end
+
+T["create_term"]["a manual restart of a hidden terminal leaves windows, focus and the working directory alone"] = function()
+	child.lua(closed_file_fixture .. [[
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = dir }, function() end, true)
+		wait_for(function() return instance.attached_bufnr ~= nil end)
+		local before = layout()
+		local first_job = instance.terminal.job_id
+		instance:restart()
+		wait_for(function() return instance.terminal.job_id ~= first_job end)
+		vim.wait(50)
+		local after = layout()
+		assert(vim.deep_equal(after, before), vim.inspect({ before = before, after = after }))
+		assert(is_running(instance.terminal.job_id))
+		assert(not instance.terminal:is_open())
+	]])
 end
 
 T["create_term"]["kill stops the job and deletes the buffer without restarting"] = function()

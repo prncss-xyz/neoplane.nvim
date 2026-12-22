@@ -308,7 +308,11 @@ function Term:handle_osc(generation, sequence)
 	self.send({ type = "cwd", value = resolved_dir })
 	-- Leave TermRequest so opening a file can trigger BufRead and FileType autocmds.
 	vim.schedule(function()
-		if generation ~= self.attachment_generation or self.cwd ~= resolved_dir then
+		if
+			generation ~= self.attachment_generation
+			or self.cwd ~= resolved_dir
+			or not is_visible(self.terminal.window)
+		then
 			return
 		end
 		ensure_dir_without_focus(resolved_dir, true)
@@ -354,14 +358,15 @@ function Term:on_exit(terminal, _, exit_code)
 		if not should_restart and self.on_failure then
 			self.on_failure(exit_code)
 		end
+		local reopen = self.reopen_after_restart and is_visible(terminal.window)
 		vim.schedule(function()
 			if terminal.bufnr and vim.api.nvim_buf_is_valid(terminal.bufnr) then
 				vim.bo[terminal.bufnr].modified = false
 			end
 			terminal:shutdown()
 			if should_restart then
-				ensure_dir(self.cwd)
-				if self.reopen_after_restart then
+				if reopen then
+					ensure_dir(self.cwd)
 					terminal:open()
 				else
 					terminal:spawn()

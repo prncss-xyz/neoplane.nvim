@@ -20,7 +20,7 @@ T["terminal directory change only visits a directory with an open file buffer"] 
 	package.loaded["neoplane.terms.attach_term"] = { attach_term = function() end }
 	package.loaded["neoplane.terms.window"] = {
 		is_visible = function()
-			return false
+			return true
 		end,
 	}
 	package.loaded["neoplane.helpers.ensure_dir"] = {

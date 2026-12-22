@@ -32,8 +32,9 @@ terms.start
 - **Entry paths into a start:**
   - `Terminal:open`: a shown term with no buffer (first focus, `Term:focus`, `Term:put`, `toggle`).
   - `Terminal:spawn`: a background start (preparing, a `hidden` query, `exit_policy = "restart"`, restart without reopen).
-  - `Term:on_exit` restart: `shutdown`, then `open` or `spawn` again.
+  - `Term:on_exit` restart: `shutdown`, then `open` or `spawn` again. A manual restart (`Term:restart`) brings a file of the term's directory into view (`ensure_dir`) before `open` only when the term was shown at the request and is still shown when its job exits. Otherwise it only calls `spawn`, so the term restarts hidden.
   - `Term:new` schedules `attach_status` for the next tick, after `bufnr` exists. For a term that is not preparing, it first brings a file of the term's directory into view (`ensure_dir`) and keeps the focus where it was. A preparing term (a `hidden` query or `prepare`) leaves every window alone.
+- **Hidden terms and file windows:** an OSC 7 directory change updates the term's `cwd` and reports a `cwd` event. When a listed buffer already holds a file of that directory, it also brings a file of the directory into view (`ensure_dir`) and keeps the focus where it was, but only if the term is shown when that runs, one event-loop tick after the report. Showing a hidden term with `Term:focus` or `Term:toggle` runs `ensure_dir` for its current `cwd`, when that directory exists.
 - **Start failure:**
   - Without `on_failure`, a failed `jobstart` raises, as it always has.
   - With `on_failure`, `start` returns false. A fresh terminal shuts down and clears `bufnr`, so the next `open` retries with a fresh buffer. The host shows again the item it showed before (`Terminal:open`), and the term reports `status = "failure"` then `on_failure(nil, reason)`. `Terminal:open` and `Term:focus` return false, and `Term:put` sends nothing. An automatic restart that cannot start preserves the exited buffer and reports only `on_failure(nil, reason)`.
