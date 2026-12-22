@@ -221,6 +221,7 @@ local task_actions_fixture = [[
 		b = "block",
 		u = "unblock",
 		N = "create",
+		U = "up_root",
 	}
 	tasks = {}
 	for _, name in ipairs({ "alpha", "beta" }) do
@@ -320,6 +321,7 @@ T["creating a task takes its directory and status from the cursor row"] = functi
 		tasks[2].status, tasks[2].logical_status = "draft", "draft"
 		require("neoplane.task_panel").toggle()
 		require("neoplane.task_panel").toggle()
+		press("U")
 		goto_row(" alpha$")
 		press("N")
 		goto_row("^draft:")
@@ -331,9 +333,39 @@ T["creating a task takes its directory and status from the cursor row"] = functi
 		local created = vim.tbl_filter(function(call) return call[1] == "create" end, calls)
 		assert(vim.deep_equal(created, {
 			{ "create", false, "sample/alpha", "/checkout", "ready" },
-			{ "create", false, ".", "/checkout", "draft" },
+			{ "create", false, "sample", "/checkout", "draft" },
 			{ "create", false, "sample/beta", "/checkout", "draft" },
-			{ "create", false, ".", "/checkout", nil },
+			{ "create", false, "sample", "/checkout", nil },
+		}), vim.inspect(created))
+	]])
+end
+
+T["refuses to create a task in the artifacts root"] = function()
+	child.lua(task_actions_fixture .. [[
+		package.loaded["neoplane.terms.artifacts.paths"] = nil
+		local messages = {}
+		vim.notify = function(message, level) table.insert(messages, { message, level }) end
+		for _, pattern in ipairs({ "^%. %[focus%]", "^ready:" }) do
+			goto_row(pattern)
+			press("N")
+		end
+		assert(#calls == 0, vim.inspect(calls))
+		local refusal = { "Cannot create a task outside a project", vim.log.levels.WARN }
+		assert(vim.deep_equal(messages, { refusal, refusal }), vim.inspect(messages))
+	]])
+end
+
+T["creates a task from a row inside a project while in the artifacts root"] = function()
+	child.lua(task_actions_fixture .. [[
+		package.loaded["neoplane.terms.artifacts.paths"] = nil
+		goto_row(" sample$")
+		press("N")
+		goto_row(" alpha$")
+		press("N")
+		local created = vim.tbl_filter(function(call) return call[1] == "create" end, calls)
+		assert(vim.deep_equal(created, {
+			{ "create", false, "sample/misc", "/checkout", "ready" },
+			{ "create", false, "sample/alpha", "/checkout", "ready" },
 		}), vim.inspect(created))
 	]])
 end

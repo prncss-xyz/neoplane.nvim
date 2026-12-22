@@ -286,6 +286,9 @@ local function create_task()
 	if not directory then
 		return
 	end
+	if vim.fs.relpath(state.artifacts, directory) == "." then
+		return vim.notify("Cannot create a task outside a project", vim.log.levels.WARN)
+	end
 	directory = require("neoplane.terms.artifacts.paths").task_directory(directory)
 	local project_root = require("neoplane.terms.artifacts.cwd").resolve(directory)
 	local status = state.status_names[selected.status] and selected.status or nil
