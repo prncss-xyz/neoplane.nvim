@@ -108,7 +108,12 @@ local function render()
 		return entry.state ~= "skipped"
 	end, require("neoplane.terms.artifacts.merge_queue").entries(require("neoplane.terms.artifacts.tasks").get()))
 	local merge_rows, merge_count = create_merge_rows(merges, state.filter)
-	table.insert(rows, 1, { text = "auto mode: " .. (auto.is_enabled() and "on" or "off"), header = true })
+	local header = "auto mode: " .. (auto.is_enabled() and "on" or "off")
+	local agent = require("neoplane.agent_selection").default()
+	if agent then
+		header = header .. " (" .. agent .. ")"
+	end
+	table.insert(rows, 1, { text = header, header = true })
 	if #rows == 1 and merge_count == 0 then
 		table.insert(rows, { text = "No upcoming auto steps" })
 	end
@@ -179,6 +184,7 @@ function M.toggle()
 		require("neoplane.terms.artifacts.tasks").subscribe(refresh),
 		require("neoplane.terms.artifacts.auto").subscribe_auto(refresh),
 		require("neoplane.terms.artifacts.merge_queue").subscribe(refresh),
+		require("neoplane.agent_selection").subscribe(refresh),
 	}
 	state = {
 		win = win,

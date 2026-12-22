@@ -6,6 +6,8 @@ local T = MiniTest.new_set({
 			child.restart({ "-u", "NONE" })
 			child.lua([[
 				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+				state_dir = vim.fn.tempname()
+				vim.fn.stdpath = function() return state_dir end
 				package.loaded["neoplane.config"] = {
 					auto_panel = { width = 40, keybindings = { ["<CR>"] = "open", q = "close", ["/"] = "filter" } },
 					filter = { keybindings = { ["<C-n>"] = "next", ["<CR>"] = "accept" } },
@@ -59,6 +61,9 @@ local T = MiniTest.new_set({
 				end
 			]])
 		end,
+		post_case = function()
+			child.lua([[vim.fn.delete(state_dir, "rf")]])
+		end,
 		post_once = child.stop,
 	},
 })
@@ -80,6 +85,72 @@ T["lists upcoming auto steps in order and opens the step file"] = function()
 		assert(vim.deep_equal(lines(), { "auto mode: off", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
 		vim.api.nvim_feedkeys("q", "x", false)
 		assert(vim.bo.filetype ~= "neoplane-auto-panel" and tasks_listener == nil)
+	]])
+end
+
+T["shows the current default agent on the first line while open"] = function()
+	child.lua([[
+		package.loaded["neoplane.config"].agents = { { name = "claude" }, { name = "codex" } }
+		upcoming = {
+			{ task = { parts = { "sample", "a" } }, step = { name = "plan" }, file = "/a/task.md", cwd = "/p/main" },
+		}
+		local function header()
+			return lines()[1]
+		end
+		local function shows(text)
+			assert(vim.wait(1000, function()
+				return header() == text
+			end), header())
+		end
+		local function watchers()
+			local count = 0
+			vim.uv.walk(function(handle)
+				if handle:get_type() == "fs_event" and not handle:is_closing() then
+					count = count + 1
+				end
+			end)
+			return count
+		end
+		require("neoplane.auto_panel").toggle()
+		assert(header() == "auto mode: off (claude)", header())
+		vim.api.nvim_win_set_cursor(0, { 3, 2 })
+		vim.ui.select = function(items, _, callback) callback(items[2]) end
+		require("neoplane.agent_selection").select()
+		shows("auto mode: off (codex)")
+		assert(vim.deep_equal(vim.api.nvim_win_get_cursor(0), { 3, 2 }), vim.inspect(vim.api.nvim_win_get_cursor(0)))
+		vim.fn.writefile({ "claude" }, state_dir .. "/neoplane/default-agent")
+		shows("auto mode: off (claude)")
+		enabled = true
+		tasks_listener()
+		assert(header() == "auto mode: on (claude)", header())
+		assert(vim.fn.maparg("/", "n", false, true).callback)()
+		local panel_buf = vim.fn.bufnr("#")
+		local input = vim.api.nvim_get_current_buf()
+		vim.api.nvim_buf_set_lines(input, 0, -1, false, { "nothing" })
+		vim.api.nvim_exec_autocmds("TextChangedI", { buffer = input })
+		vim.fn.writefile({ "codex" }, state_dir .. "/neoplane/default-agent")
+		assert(vim.wait(1000, function()
+			return vim.deep_equal(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false), { "auto mode: on (codex)", "No upcoming auto steps", "count: 0" })
+		end), vim.inspect(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false)))
+		assert(vim.fn.maparg("<Esc>", "i", false, true).callback)()
+		assert(header() == "auto mode: on (codex)", header())
+		vim.api.nvim_feedkeys("q", "x", false)
+		assert(watchers() == 0, watchers())
+		require("neoplane.auto_panel").toggle()
+		vim.cmd.bwipeout()
+		assert(watchers() == 0, watchers())
+	]])
+end
+
+T["opens and closes when the state directory cannot be created"] = function()
+	child.lua([[
+		package.loaded["neoplane.config"].agents = { { name = "claude" } }
+		vim.fn.writefile({}, state_dir)
+		require("neoplane.auto_panel").toggle()
+		assert(lines()[1] == "auto mode: off (claude)", lines()[1])
+		require("neoplane.auto_panel").toggle()
+		assert(#vim.api.nvim_list_wins() == 1, #vim.api.nvim_list_wins())
+		assert(tasks_listener == nil and merge_listener == nil)
 	]])
 end
 

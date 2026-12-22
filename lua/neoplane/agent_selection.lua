@@ -17,6 +17,30 @@ function M.default()
 	return agents[1] and agents[1].name
 end
 
+---Call `listener` whenever the saved choice changes, including from another Neovim instance.
+---Best effort: `listener` is never called when the state directory cannot be created or watched.
+---@param listener fun()
+---@return fun() unsubscribe
+function M.subscribe(listener)
+	local dir = vim.fs.dirname(path())
+	pcall(vim.fn.mkdir, dir, "p")
+	local watcher = assert(vim.uv.new_fs_event())
+	local notify = vim.schedule_wrap(listener)
+	local ok = watcher:start(dir, {}, function(_, name)
+		if name == vim.fs.basename(path()) then
+			notify()
+		end
+	end)
+	if not ok then
+		watcher:close()
+	end
+	return function()
+		if not watcher:is_closing() then
+			watcher:close()
+		end
+	end
+end
+
 function M.select()
 	local names = {}
 	for _, agent in ipairs(require("neoplane.config").agents or {}) do
