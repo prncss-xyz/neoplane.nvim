@@ -251,7 +251,7 @@ end
 
 T["start"]["reports through on_failure every start that ends before a term exists"] = function()
 	local failures = child.lua([[
-		local worktree_ok, middleware_err = true, nil
+		local worktree_results, middleware_err = {}, nil
 		package.loaded["neoplane.terms.create_term"] = {
 			new = function()
 				return { focus = function() end, is_in_view = function() return false end }
@@ -270,7 +270,7 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		}
 		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return nil end }
 		package.loaded["neoplane.put.path"] = { display = function(path) return path end }
-		package.loaded["neoplane.git"] = { ensure_worktree = function(_, callback) callback(worktree_ok) end }
+		package.loaded["neoplane.git"] = { ensure_worktree = function(_, callback) callback(table.remove(worktree_results, 1) ~= false) end }
 		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 		local notified = {}
 		vim.notify = function(message) table.insert(notified, message) end
@@ -291,9 +291,8 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		end
 		start("started", { instance_count = 7 })
 		start("taken", { instance_count = 7 })
-		worktree_ok = false
+		worktree_results = { false }
 		start("no-worktree")
-		worktree_ok = true
 		middleware_err = "middleware refused"
 		start("refused")
 		middleware_err = nil
@@ -310,6 +309,15 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		assert(active.auto_step_count() == 1, active.auto_step_count())
 		start("counted", { instance_count = 7 }, counted)
 		assert(active.auto_step_count() == 0, active.auto_step_count())
+		local function abandon_fork(key)
+			local forking = terms.fork({ name = key, cmd = key, cmd_expanded = true, cwd = "/tmp", hidden = true, task_path = "/" .. key, task_project = "p", auto_step = true })
+			start(key, nil, forking)
+			assert(active.auto_step_count() == 0, key .. " kept its auto-step slot")
+		end
+		worktree_results = { false }
+		abandon_fork("fork-no-worktree")
+		worktree_results = { true, false }
+		abandon_fork("command-no-worktree")
 		assert(#notified == 0, vim.inspect(notified))
 		return failures
 	]])
@@ -321,6 +329,8 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		{ key = "forked", code = vim.NIL, reason = "a matching terminal is already preparing" },
 		{ key = "shared", code = vim.NIL, reason = "a matching terminal is already preparing" },
 		{ key = "counted", code = vim.NIL, reason = "Terminal instance 7 already exists" },
+		{ key = "fork-no-worktree", code = vim.NIL, reason = "no worktree at /tmp" },
+		{ key = "command-no-worktree", code = vim.NIL, reason = "no worktree at /tmp" },
 	})
 end
 
