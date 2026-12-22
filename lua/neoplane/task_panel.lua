@@ -403,10 +403,7 @@ function M.toggle()
 	local mode_statuses = require("neoplane.terms.artifacts.statuses").modes()
 	local modes = vim.tbl_keys(mode_statuses)
 	table.sort(modes)
-	vim.cmd(string.format("topleft %dvsplit", width))
-	local win = vim.api.nvim_get_current_win()
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.api.nvim_win_set_buf(win, buf)
+	local win, buf = panel_utils.open_window(width, "neoplane-task-panel")
 	state = {
 		win = win,
 		buf = buf,
@@ -432,17 +429,6 @@ function M.toggle()
 		unsubscribe_tasks()
 		unsubscribe_merges()
 	end
-	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].filetype = "neoplane-task-panel"
-	vim.bo[buf].swapfile = false
-	vim.bo[buf].modifiable = false
-	vim.wo[win].cursorline = true
-	vim.wo[win].number = false
-	vim.wo[win].relativenumber = false
-	vim.wo[win].signcolumn = "no"
-	vim.wo[win].winfixwidth = true
-	vim.wo[win].wrap = false
 	local function block_action(action)
 		local row = cursor_row()
 		local prompt = require("neoplane.helpers.prompt")

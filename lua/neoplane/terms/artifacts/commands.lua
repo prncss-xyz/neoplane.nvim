@@ -412,7 +412,7 @@ local function run_ready(definition, forking)
 				link(definition)
 				local path = require("neoplane.helpers.project_file").get_project_file(definition.cwd)
 					or vim.fs.joinpath(definition.cwd, "README.md")
-				config.create(path)
+				require("neoplane.helpers.file_windows").show(path)
 			end
 			if forking then
 				require("neoplane.terms").finish_fork(forking)

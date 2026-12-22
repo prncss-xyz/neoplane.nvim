@@ -577,23 +577,7 @@ end
 local function open(query, history, subscribe, create_in_dir)
 	local deps = get_dependencies(history, subscribe, create_in_dir)
 	local tab = current_tab()
-	vim.cmd(string.format("topleft %dvsplit", deps.width))
-	local win = vim.api.nvim_get_current_win()
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.api.nvim_win_set_buf(win, buf)
-
-	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].filetype = "neoplane-panel"
-	vim.bo[buf].swapfile = false
-	vim.bo[buf].modifiable = false
-	vim.wo[win][0].cursorline = true
-	vim.wo[win][0].number = false
-	vim.wo[win][0].relativenumber = false
-	vim.wo[win][0].signcolumn = "no"
-	vim.wo[win][0].winfixwidth = true
-	vim.wo[win][0].winfixbuf = true
-	vim.wo[win][0].wrap = false
+	local win, buf = panel_utils.open_window(deps.width, "neoplane-panel")
 
 	local state = {
 		tab = tab,

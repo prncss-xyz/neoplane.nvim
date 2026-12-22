@@ -171,10 +171,7 @@ function M.toggle()
 		return
 	end
 	local config = require("neoplane.config")
-	vim.cmd(string.format("topleft %dvsplit", config.auto_panel.width))
-	local win = vim.api.nvim_get_current_win()
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.api.nvim_win_set_buf(win, buf)
+	local win, buf = panel_utils.open_window(config.auto_panel.width, "neoplane-auto-panel")
 	local function refresh()
 		if state and state.buf == buf then
 			render()
@@ -197,17 +194,6 @@ function M.toggle()
 		end,
 	}
 	local panel = state
-	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].filetype = "neoplane-auto-panel"
-	vim.bo[buf].swapfile = false
-	vim.bo[buf].modifiable = false
-	vim.wo[win].cursorline = true
-	vim.wo[win].number = false
-	vim.wo[win].relativenumber = false
-	vim.wo[win].signcolumn = "no"
-	vim.wo[win].winfixwidth = true
-	vim.wo[win].wrap = false
 	panel_utils.bind(panel, config.auto_panel.keybindings, {
 		filter = filter_panel,
 		open = open_selected,

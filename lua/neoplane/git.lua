@@ -186,7 +186,7 @@ function M.clone_github()
 
 		obtain(input, vim.fs.joinpath(projects, vim.fs.basename(input)), function(checkout)
 			if checkout then
-				config.create(get_default_file(checkout))
+				require("neoplane.helpers.file_windows").show(get_default_file(checkout))
 			end
 		end)
 	end)
@@ -370,7 +370,7 @@ function M.vacate_worktree(worktree_path)
 end
 
 --- Remove a worktree after vacating it (see `vacate_worktree`). When the current buffer is then unnamed and
---- not modifiable, it is replaced with an empty buffer.
+--- not modifiable, it is replaced with an empty buffer, unless its window has `winfixbuf`, such as a panel.
 --- @param worktree_path string
 --- @param on_success fun(worktree_path: string)|nil
 --- @param force boolean|nil  Remove even with tracked changes or untracked files
@@ -378,7 +378,7 @@ function M.remove_worktree(worktree_path, on_success, force)
 	local debug_worktree = require("neoplane.debug_worktree")
 	debug_worktree.start("remove_worktree", worktree_path)
 	M.vacate_worktree(worktree_path)
-	if vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modifiable then
+	if vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modifiable and not vim.wo.winfixbuf then
 		vim.cmd.enew()
 	end
 	local command = { "git", "-C", worktree_path, "worktree", "remove" }
@@ -631,12 +631,19 @@ function M.dirty(path)
 	return output ~= ""
 end
 
+---Prompt for a branch name, create its worktree and call `cb` with the file to open there and the worktree path. When
+---the current window has `winfixbuf` by then, such as a panel, focus first moves to the last file window, or to a new
+---split when there is none, so `cb` can run `:edit`.
+---@param cb fun(file: string, worktree_path: string)
 function M.create_worktree_from_input(cb)
 	vim.ui.input({ prompt = "Branch name: " }, function(branch)
 		if not branch or branch == "" then
 			return
 		end
-		M.create_worktree(branch, cb)
+		M.create_worktree(branch, function(file, worktree_path)
+			require("neoplane.helpers.file_windows").focus_replaceable_window()
+			cb(file, worktree_path)
+		end)
 	end)
 end
 

@@ -56,9 +56,23 @@ local function directory_with_parent(item, picker)
 	return ret
 end
 
+---When no file window exists, the picker's main window can be a panel, which keeps its buffer: give the picker another
+---window.
+local function leave_panel(picker)
+	picker.main = require("neoplane.helpers.file_windows").ensure_replaceable_window(picker.main)
+end
+
+---Actions that run `action` in the chosen directory, from a window that can show another buffer.
+---@param action string
+---@return string[]
+local function in_directory(action)
+	return { "leave_panel", "tcd", action }
+end
+
 local pick_config = {
 	format = directory_with_parent,
-	confirm = { { "tcd", "open_project" } },
+	actions = { leave_panel = leave_panel },
+	confirm = { in_directory("open_project") },
 	recent = true,
 	matcher = {
 		frecency = true,
@@ -70,10 +84,10 @@ local pick_config = {
 		preview = { minimal = true },
 		input = {
 			keys = {
-				["<c-e>"] = { { "tcd", "picker_explorer" }, mode = { "n", "i" } },
-				["<c-f>"] = { { "tcd", "picker_files" }, mode = { "n", "i" } },
-				["<c-g>"] = { { "tcd", "picker_grep" }, mode = { "n", "i" } },
-				["<c-r>"] = { { "tcd", "picker_recent" }, mode = { "n", "i" } },
+				["<c-e>"] = { in_directory("picker_explorer"), mode = { "n", "i" } },
+				["<c-f>"] = { in_directory("picker_files"), mode = { "n", "i" } },
+				["<c-g>"] = { in_directory("picker_grep"), mode = { "n", "i" } },
+				["<c-r>"] = { in_directory("picker_recent"), mode = { "n", "i" } },
 				["<c-w>"] = { { "tcd" }, mode = { "n", "i" } },
 				["<c-t>"] = {
 					function(picker)

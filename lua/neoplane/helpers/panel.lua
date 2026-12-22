@@ -1,5 +1,42 @@
 local M = {}
 
+---Open a panel window on the left, focused, with a new scratch buffer it keeps: `winfixbuf` makes `:edit` and
+---`:buffer` raise E1513 there, so code that may run from a panel shows buffers with `file_windows.show`. The window
+---options are local to the window and its buffer, so windows split from the panel do not inherit them. A window that
+---outlives the panel buffer, being the last one, can show other buffers again.
+---@param width integer
+---@param filetype string
+---@return integer win
+---@return integer buf
+function M.open_window(width, filetype)
+	vim.cmd(string.format("topleft %dvsplit", width))
+	local win = vim.api.nvim_get_current_win()
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_win_set_buf(win, buf)
+	vim.bo[buf].bufhidden = "wipe"
+	vim.bo[buf].buftype = "nofile"
+	vim.bo[buf].filetype = filetype
+	vim.bo[buf].swapfile = false
+	vim.bo[buf].modifiable = false
+	vim.wo[win][0].cursorline = true
+	vim.wo[win][0].number = false
+	vim.wo[win][0].relativenumber = false
+	vim.wo[win][0].signcolumn = "no"
+	vim.wo[win][0].winfixwidth = true
+	vim.wo[win][0].winfixbuf = true
+	vim.wo[win][0].wrap = false
+	vim.api.nvim_create_autocmd("BufWipeout", {
+		buffer = buf,
+		once = true,
+		callback = function()
+			if vim.api.nvim_win_is_valid(win) then
+				vim.wo[win][0].winfixbuf = false
+			end
+		end,
+	})
+	return win, buf
+end
+
 -- Case-insensitive literal words must all occur in the displayed row.
 function M.filter_rows(rows, query)
 	if query and query ~= "" then

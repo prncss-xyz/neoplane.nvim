@@ -21,6 +21,7 @@ local T = MiniTest.new_set({
 				package.loaded["neoplane.config"] = {
 					dirs = { projects = projects, artifacts = root .. "/artifacts" },
 					tasks = { default_status = "ready", status = { { name = "ready" } } },
+					open_files_do_not_replace_types = {},
 				}
 				Snacks = { picker = { pick = function(opts) picker_opts = opts end } }
 				tasks = require("neoplane.terms.artifacts.tasks")
@@ -58,6 +59,22 @@ T["warm pickers use the shared index without filesystem scans or processes"] = f
 		assert(pick(true)[1].file == main)
 		vim.cmd.tcd(root)
 		assert(#pick(true) == 0)
+	]])
+end
+
+T["choosing a project leaves a panel that is the only window as it was"] = function()
+	child.lua([[
+		pickers.pick_project()
+		local panel_win, panel_buf = require("neoplane.helpers.panel").open_window(40, "panel")
+		vim.cmd.only()
+		local picker = { main = panel_win }
+		assert(vim.deep_equal(picker_opts.confirm, { { "leave_panel", "tcd", "open_project" } }))
+		picker_opts.actions.leave_panel(picker)
+		assert(vim.api.nvim_win_get_buf(panel_win) == panel_buf)
+		assert(picker.main ~= panel_win and require("neoplane.helpers.file_windows").can_replace(picker.main))
+		local opened = picker.main
+		picker_opts.actions.leave_panel(picker)
+		assert(picker.main == opened)
 	]])
 end
 
