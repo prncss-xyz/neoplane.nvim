@@ -44,4 +44,22 @@ T["command and env use prompt variables with command cwd"] = function()
 	assert.same("{artifacts}/tasks", result.original_command)
 end
 
+T["command templates preserve Claude JSON settings"] = function()
+	child.lua([[
+		local put = require("neoplane.put.init")
+		local command = require("neoplane.agents.claude").builder({ sandbox = "bwrap", prompt = "{filename}" })
+		result = put.expand_values(command, { path = "/tmp/example.lua" })
+	]])
+	assert.same(
+		{ "claude", "--dangerously-skip-permissions", "--settings", '{"sandbox":{"enabled":false}}', "example.lua" },
+		child.lua_get("result")
+	)
+end
+
+T["unknown template identifiers still fail"] = function()
+	local result = child.lua_get([[{ pcall(require("neoplane.put.init").expand, "{unknown}", {}) }]])
+	assert.same(false, result[1])
+	assert(result[2]:find("unknown template variable: unknown", 1, true))
+end
+
 return T

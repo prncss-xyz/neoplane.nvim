@@ -75,7 +75,7 @@ end
 
 function M.expand(str, ctx, instance)
 	return (
-		string.gsub(str, "{(.-)}", function(key)
+		string.gsub(str, "{([%a_][%w_]*)}", function(key)
 			return assert(vars[key], "unknown template variable: " .. key)(ctx, instance)
 		end)
 	)
