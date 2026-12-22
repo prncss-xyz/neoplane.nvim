@@ -362,9 +362,17 @@ local function format_git_status(output)
 	return table.concat(parts)
 end
 
+local function record_no_git_status(state, dir)
+	state.git_statuses[dir] = { checked_at = os.time(), value = false }
+end
+
 local function update_git_status(state, dir)
 	local cached = state.git_statuses[dir]
 	if cached and os.time() - cached.checked_at < 30 then
+		return
+	end
+	if not vim.uv.fs_stat(dir) then
+		record_no_git_status(state, dir)
 		return
 	end
 	state.git_statuses[dir] = { checked_at = os.time(), pending = true }
@@ -372,11 +380,12 @@ local function update_git_status(state, dir)
 		local root = vim.trim(root_result.stdout or "")
 		if root_result.code ~= 0 or vim.fs.normalize(root) ~= vim.fs.normalize(dir) then
 			vim.schedule(function()
-				state.git_statuses[dir] = { checked_at = os.time(), value = false }
+				record_no_git_status(state, dir)
 			end)
 			return
 		end
-		vim.system(
+		local spawned, err = pcall(
+			vim.system,
 			{ "git", "status", "--porcelain=v1", "--branch", "--show-stash" },
 			{ cwd = dir, text = true },
 			function(result)
@@ -387,6 +396,15 @@ local function update_git_status(state, dir)
 				end)
 			end
 		)
+		if not spawned then
+			if vim.uv.fs_stat(dir) then
+				error(err, 0)
+			end
+			vim.schedule(function()
+				record_no_git_status(state, dir)
+				refresh(state)
+			end)
+		end
 	end)
 end
 
@@ -569,12 +587,13 @@ local function open(query, history, subscribe, create_in_dir)
 	vim.bo[buf].filetype = "neoplane-panel"
 	vim.bo[buf].swapfile = false
 	vim.bo[buf].modifiable = false
-	vim.wo[win].cursorline = true
-	vim.wo[win].number = false
-	vim.wo[win].relativenumber = false
-	vim.wo[win].signcolumn = "no"
-	vim.wo[win].winfixwidth = true
-	vim.wo[win].wrap = false
+	vim.wo[win][0].cursorline = true
+	vim.wo[win][0].number = false
+	vim.wo[win][0].relativenumber = false
+	vim.wo[win][0].signcolumn = "no"
+	vim.wo[win][0].winfixwidth = true
+	vim.wo[win][0].winfixbuf = true
+	vim.wo[win][0].wrap = false
 
 	local state = {
 		tab = tab,

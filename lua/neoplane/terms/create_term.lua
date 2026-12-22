@@ -208,7 +208,9 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 	vim.schedule(function()
 		local terminal = instance.terminal
 		if terminal and terminal.bufnr and terminal.bufnr > 0 then
-			ensure_dir_without_focus(instance.cwd)
+			if not prepare then
+				ensure_dir_without_focus(instance.cwd)
+			end
 			instance:attach_status(terminal)
 		end
 	end)

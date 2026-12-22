@@ -56,6 +56,31 @@ function M.create(touch)
 	}
 	local term = {}
 
+	---Show `bufnr`, or else open `path`, in the current window. When the current window has `winfixbuf`, such as a
+	---panel, use the last file window instead, or a new split beside the current window when there is none. The split
+	---resets every window option with `:set {option}<`: a local option takes its global value instead of the value the
+	---current window sets locally, and a global-local option loses its local value, so it keeps following the global.
+	---@param path string|nil
+	---@param bufnr integer|nil
+	local function show(path, bufnr)
+		if vim.wo.winfixbuf then
+			if require("neoplane.helpers.file_windows").open(path, bufnr) then
+				return
+			end
+			vim.cmd.vsplit({ mods = { split = "belowright" } })
+			for name, info in pairs(vim.api.nvim_get_all_options_info()) do
+				if info.scope == "win" then
+					vim.cmd.set(name .. "<")
+				end
+			end
+		end
+		if bufnr then
+			vim.cmd.buffer(bufnr)
+		else
+			require("neoplane.config").create(path)
+		end
+	end
+
 	local function focus_buffer(bufnr)
 		if bufnr == vim.api.nvim_get_current_buf() then
 			return
@@ -64,7 +89,7 @@ function M.create(touch)
 		if target_window then
 			vim.api.nvim_set_current_win(target_window)
 		else
-			vim.cmd.buffer(bufnr)
+			show(nil, bufnr)
 		end
 	end
 
@@ -87,7 +112,7 @@ function M.create(touch)
 					dir,
 					{ require("neoplane.config").dirs.artifacts }
 				) or vim.fs.joinpath(dir, "README.md")
-				require("neoplane.config").create(target)
+				show(target)
 				touch()
 			end)
 		end
@@ -103,7 +128,7 @@ function M.create(touch)
 			else
 				vim.fn.mkdir(target_dir, "p")
 				return artifact_cwd.select_artifact_file(dir, target_dir, function(file)
-					require("neoplane.config").create(file)
+					show(file)
 					touch()
 				end)
 			end

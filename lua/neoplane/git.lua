@@ -284,9 +284,21 @@ local function change_dir(win, command, dir)
 	end)
 end
 
+---Wipe `bufnr` so that no window can show it again. A file buffer is first closed with `config.bdelete` (see
+---`helpers.delete_buffer`), which decides what its windows show next; the windows of any other buffer, such as a file
+---explorer's, close with it. Raises when the buffer still has unsaved changes.
+---@param bufnr integer
+local function wipe_buffer(bufnr)
+	if vim.bo[bufnr].buftype == "" then
+		require("neoplane.helpers.delete_buffer")(bufnr)
+	end
+	if vim.api.nvim_buf_is_valid(bufnr) then
+		vim.api.nvim_buf_delete(bufnr, {})
+	end
+end
+
 local function move_out_and_close(worktree_path)
 	local debug_worktree = require("neoplane.debug_worktree")
-	local delete_buffer = require("neoplane.helpers.delete_buffer")
 	local fallback_dir = vim.fs.dirname(worktree_path)
 	local function inside(dir)
 		dir = vim.fs.normalize(dir)
@@ -310,8 +322,8 @@ local function move_out_and_close(worktree_path)
 		local path = vim.api.nvim_buf_get_name(bufnr)
 		if path ~= "" and vim.startswith(vim.fs.normalize(path), worktree_path .. "/") then
 			debug_worktree.log("delete buffer", bufnr, path)
-			local ok, err = xpcall(delete_buffer, debug.traceback, bufnr)
-			debug_worktree.log("  ->", ok and "ok" or ("ERROR " .. err), "loaded", vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_is_loaded(bufnr))
+			local ok, err = xpcall(wipe_buffer, debug.traceback, bufnr)
+			debug_worktree.log("  ->", ok and "ok" or ("ERROR " .. err), "valid", vim.api.nvim_buf_is_valid(bufnr))
 			if not ok then
 				error(err, 0)
 			end
@@ -325,8 +337,10 @@ end
 M.vacating = false
 
 --- Prepare a worktree for removal by another process: kill its non-artifact terminals, move the window, tab and
---- global working directories set inside it to its parent directory, and close its buffers with `config.bdelete`,
---- or force-delete them when it is not set.
+--- global working directories set inside it to its parent directory, and wipe its buffers. A file buffer is first
+--- closed with `config.bdelete`, which decides what its windows show next, or force-deleted when it is not set; the
+--- windows of any other buffer, such as a file explorer's, close with it. Raises, leaving that buffer and the next
+--- ones, when a buffer keeps unsaved changes.
 --- Leaves every other directory, window and buffer as it was.
 --- @param worktree_path string
 function M.vacate_worktree(worktree_path)

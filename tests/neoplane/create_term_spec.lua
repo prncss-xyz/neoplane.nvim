@@ -159,22 +159,63 @@ T["create_term"]["passes OSC notifications to the configured notifier"] = functi
 	assert.same({ "Build", "Finished" }, child.lua_get("result"))
 end
 
-T["create_term"]["does not steal focus when attaching a created terminal"] = function()
-	child.lua([[local ensured = false
-		vim.cmd.vsplit()
-		local terminal_win = vim.api.nvim_get_current_win()
-		local file_win = vim.fn.win_getid(vim.fn.winnr("h"))
-		package.loaded["neoplane.helpers.ensure_dir"].ensure_dir = function()
-			vim.api.nvim_set_current_win(file_win)
-			ensured = true
-		end
+local closed_file_fixture = [[
+	package.loaded["neoplane.helpers.ensure_dir"] = nil
+	require("neoplane.config").default_branches = { "main" }
+	require("neoplane.config").open_files_do_not_replace_types = {}
+	vim.api.nvim_create_autocmd("BufEnter", {
+		callback = function()
+			require("neoplane.rooter").on_buf_enter()
+		end,
+	})
+	dir = vim.fs.joinpath(root, "projects", "sample", "feature")
+	local elsewhere = vim.fs.joinpath(root, "projects", "sample", "main")
+	for _, checkout in ipairs({ dir, elsewhere }) do
+		vim.fn.mkdir(vim.fs.joinpath(checkout, ".git"), "p")
+	end
+	vim.fn.writefile({ "closed" }, vim.fs.joinpath(dir, "closed.txt"))
+	vim.fn.writefile({ "shown" }, vim.fs.joinpath(elsewhere, "shown.txt"))
+	vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(dir, "closed.txt")))
+	closed = vim.api.nvim_get_current_buf()
+	vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(elsewhere, "shown.txt")))
+	vim.cmd.bdelete(closed)
+	vim.v.oldfiles = { vim.fs.joinpath(dir, "closed.txt") }
+	vim.cmd.vsplit()
+	file_win = vim.api.nvim_get_current_win()
+	function layout()
+		return {
+			current = vim.api.nvim_get_current_win(),
+			cwd = vim.fn.getcwd(),
+			wins = vim.tbl_map(function(win)
+				return { win = win, buf = vim.api.nvim_win_get_buf(win) }
+			end, vim.api.nvim_tabpage_list_wins(0)),
+		}
+	end
+]]
 
-		require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end, true)
-		wait_for(function() return ensured end)
-		result = vim.api.nvim_get_current_win() == terminal_win
+T["create_term"]["a prepared terminal leaves windows, focus and the working directory alone"] = function()
+	child.lua(closed_file_fixture .. [[
+		local before = layout()
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = dir }, function() end, true)
+		wait_for(function() return instance.attached_bufnr ~= nil end)
+		vim.wait(50)
+		local after = layout()
+		assert(vim.deep_equal(after, before), vim.inspect({ before = before, after = after }))
+		assert(not vim.api.nvim_buf_is_loaded(closed))
 	]])
+end
 
-	assert.same(true, child.lua_get("result"))
+T["create_term"]["a focused terminal opens a closed file of its directory as before"] = function()
+	child.lua(closed_file_fixture .. [[
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = dir }, function() end)
+		instance:focus()
+		wait_for(function() return instance.attached_bufnr ~= nil end)
+		vim.wait(50)
+		assert(vim.api.nvim_win_get_buf(file_win) == closed)
+		assert(vim.fn.getcwd() == dir, vim.fn.getcwd())
+		assert(instance.terminal:is_open())
+		assert(vim.api.nvim_get_current_win() == instance.terminal.window)
+	]])
 end
 
 T["create_term"]["keeps a newly opened float terminal shown and focused while attaching"] = function()
@@ -218,8 +259,8 @@ T["create_term"]["does not let OSC directory updates steal focus"] = function()
 				table.insert(cwd_events, event.value)
 			end
 		end, true)
-		wait_for(function() return ensured ~= nil end)
-		ensured = nil
+		wait_for(function() return instance.attached_bufnr ~= nil end)
+		assert(ensured == nil)
 		vim.api.nvim_set_current_win(terminal_win)
 		vim.api.nvim_exec_autocmds("TermRequest", {
 			buffer = instance.terminal.bufnr,

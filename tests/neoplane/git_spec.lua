@@ -214,6 +214,59 @@ T["vacate_worktree force-deletes its buffers without config.bdelete"] = function
 	]])
 end
 
+T["vacate_worktree wipes file buffers after config.bdelete and other buffers with their windows"] = function()
+	child.lua([[
+		package.loaded["neoplane.terms"] = { kill_in_dir = function() end }
+		local worktree = vim.fs.joinpath(projects, "sample", "feature")
+		local sibling = vim.fs.joinpath(projects, "sample", "feature-other")
+		vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(sibling, "kept.txt")))
+		local kept = vim.api.nvim_get_current_buf()
+		local explorer = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_set_name(explorer, vim.fs.joinpath(worktree, "explorer [1]"))
+		vim.cmd.vsplit()
+		local explorer_win = vim.api.nvim_get_current_win()
+		vim.api.nvim_win_set_buf(explorer_win, explorer)
+		vim.cmd.split()
+		local file_win = vim.api.nvim_get_current_win()
+		vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(worktree, "shown.txt")))
+		local shown = vim.api.nvim_get_current_buf()
+		local hidden = vim.fn.bufadd(vim.fs.joinpath(worktree, "hidden.txt"))
+		vim.fn.bufload(hidden)
+		local deleted = {}
+		package.loaded["neoplane.config"].bdelete = function(bufnr)
+			table.insert(deleted, bufnr)
+			for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+				vim.api.nvim_win_set_buf(win, kept)
+			end
+			vim.cmd.bdelete({ tostring(bufnr), bang = true })
+		end
+		git.vacate_worktree(worktree)
+		table.sort(deleted)
+		assert(vim.deep_equal(deleted, { shown, hidden }), vim.inspect(deleted))
+		for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+			local name = vim.api.nvim_buf_get_name(bufnr)
+			assert(not vim.startswith(name, worktree .. "/"), name)
+		end
+		assert(not vim.api.nvim_win_is_valid(explorer_win))
+		assert(vim.api.nvim_win_get_buf(file_win) == kept)
+	]])
+end
+
+T["vacate_worktree raises and keeps a buffer config.bdelete leaves with unsaved changes"] = function()
+	child.lua([[
+		package.loaded["neoplane.terms"] = { kill_in_dir = function() end }
+		package.loaded["neoplane.config"].bdelete = function() end
+		local worktree = vim.fs.joinpath(projects, "sample", "feature")
+		local bufnr = vim.fn.bufadd(vim.fs.joinpath(worktree, "file.txt"))
+		vim.fn.bufload(bufnr)
+		vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "unsaved" })
+		local ok, err = pcall(git.vacate_worktree, worktree)
+		assert(not ok and err:find("Failed to unload buffer", 1, true), err)
+		assert(vim.api.nvim_buf_is_valid(bufnr) and vim.bo[bufnr].modified)
+		assert(not git.vacating)
+	]])
+end
+
 T["default_branch_ref, worktree and dirty read the local repository"] = function()
 	child.lua([[
 		local repo = vim.fs.joinpath(projects, "sample", "master")
