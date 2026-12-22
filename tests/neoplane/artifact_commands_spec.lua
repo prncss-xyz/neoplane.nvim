@@ -189,7 +189,7 @@ T["running a step records its name, variant and time in the source frontmatter"]
 	MiniTest.expect.equality(child.lua_get("unsaved_file"), recorded)
 end
 
-T["step commands appear in the menu without recording frontmatter"] = function()
+T["task commands appear in the menu without recording frontmatter"] = function()
 	child.lua([[
 		local root = vim.fn.tempname()
 		local cwd = vim.fs.joinpath(root, "projects", "sample", "main")
@@ -201,14 +201,17 @@ T["step commands appear in the menu without recording frontmatter"] = function()
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = artifacts },
 			default_branches = { "main" },
-			steps = {},
-			step_commands = { { name = "command", source = "task.md" } },
+			steps = { { name = "plan", source = "task.md" } },
+			task_commands = { { name = "command", source = "task.md" } },
 		}
 		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
 		vim.api.nvim_buf_set_name(0, source)
 		vim.ui.select = function(items, _, callback)
-			assert(#items == 1 and items[1].step_label == nil)
-			callback(items[1])
+			assert(#items == 2)
+			local command = vim.iter(items):find(function(item) return vim.startswith(item.name, "command:") end)
+			assert(command and command.step_label == nil)
+			assert(vim.iter(items):any(function(item) return item.step_label == "plan" end))
+			callback(command)
 		end
 		vim.cmd.lcd(cwd)
 		require("neoplane.terms.artifacts.commands").select_for_current_file()

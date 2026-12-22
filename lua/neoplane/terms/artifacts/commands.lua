@@ -191,7 +191,7 @@ local function definition(step, source, cwd, variant)
 	task.step_source = source
 	local config = require("neoplane.config")
 	require("neoplane.terms.artifacts.steps").all()
-	if not vim.iter(config.step_commands or {}):find(function(command) return command.name == step.name end) then
+	if not vim.iter(config.task_commands or {}):find(function(command) return command.name == step.name end) then
 		task.step_label = variant and step.name .. ":" .. variant or step.name
 	end
 	return task

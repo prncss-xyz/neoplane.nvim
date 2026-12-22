@@ -68,7 +68,7 @@ local T = MiniTest.new_set({
 					default_branches = { "main" },
 					max_parallel_flows = 1,
 					tasks = { blocking = { status = "blocked", unblock = { "done" } } },
-					step_commands = { { name = "merge", source = "implementation.md", target = "merge.txt", auto = { "small-change.txt" }, command = { confirm = true, cmd = "merge" } } },
+					task_commands = { { name = "merge", source = "implementation.md", target = "merge.txt", auto = { "small-change.txt" }, command = { confirm = true, cmd = "merge" } } },
 					steps = {
 						{ name = "always", source = "task.md", auto = {}, target = "done.txt", command = { cmd = "always" } },
 						{ name = "manual", source = "implementation.md", command = { cmd = "manual" } },
@@ -202,7 +202,7 @@ T["upcoming selects the first enabled step and excludes commands"] = function()
 			{ name = "a", source = "task.md", target = "a.md", variants = { "first", "second" }, command = { cmd = "a" } },
 			{ name = "b", source = "task.md", target = "b.md", command = { cmd = "b" } },
 		}
-		config.step_commands = { { name = "command", source = "task.md", command = { cmd = "command" } } }
+		config.task_commands = { { name = "command", source = "task.md", command = { cmd = "command" } } }
 		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
 			return vim.tbl_filter(predicate, { task() })
 		end
@@ -225,7 +225,7 @@ T["upcoming searches each task once, reads Git once per checkout and sees later 
 			{ name = "b", source = "task.md", target = "b.md", command = { cmd = "b" } },
 			{ name = "c", source = "task.md", target = "c.md", command = { cmd = "c" } },
 		}
-		config.step_commands = {}
+		config.task_commands = {}
 		write("a.md")
 		write("b.md")
 		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
