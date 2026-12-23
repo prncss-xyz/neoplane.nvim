@@ -487,7 +487,7 @@ T["queue"]["a dirty worktree holds its task and polling starts it once clean"] =
 	]])
 end
 
-T["queue"]["listing resolves targets asynchronously and refreshes them with the task index"] = function()
+T["queue"]["listing resolves targets asynchronously with Git, skipping a missing branch"] = function()
 	child.lua([[
 		local feature = folder_task("sample", "feature")
 		mark(feature)
@@ -500,9 +500,8 @@ T["queue"]["listing resolves targets asynchronously and refreshes them with the 
 		end
 		git("init", "-b", "main")
 		git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
-		git("branch", "develop")
 		local config = package.loaded["neoplane.config"]
-		config.default_branches = { "missing", "main", "develop" }
+		config.default_branches = { "missing", "main" }
 		local sync_system, sync_systemlist = vim.fn.system, vim.fn.systemlist
 		vim.fn.system = function() error("synchronous system call while listing") end
 		vim.fn.systemlist = function() error("synchronous system call while listing") end
@@ -514,42 +513,152 @@ T["queue"]["listing resolves targets asynchronously and refreshes them with the 
 		assert(vim.wait(3000, function() return queue.entries(tasks)[1].target == "main" end))
 		assert(updates == 1)
 		for _ = 1, 3 do assert(queue.entries(tasks)[1].target == "main") end
-		vim.fn.system, vim.fn.systemlist = sync_system, sync_systemlist
-		git("checkout", "develop")
-		git("branch", "-D", "main")
-		vim.fn.system = function() error("synchronous system call while listing") end
-		vim.fn.systemlist = function() error("synchronous system call while listing") end
-		tasks = { indexed(feature) }
-		assert(queue.entries(tasks)[1].target == nil)
-		assert(vim.wait(3000, function() return queue.entries(tasks)[1].target == "develop" end))
-		assert(updates == 2)
 		unsubscribe()
 		vim.fn.system, vim.fn.systemlist = sync_system, sync_systemlist
 	]])
 end
 
-T["queue"]["an old target lookup cannot overwrite a newer task index"] = function()
+local function stub_lookups()
+	child.lua([[
+		lookups = {}
+		vim.system = function(command, _, callback)
+			table.insert(lookups, { branch = command[#command]:match("^refs/heads/(.*)$"), callback = callback })
+		end
+		local answered = 0
+		function answer(existing)
+			while answered < #lookups do
+				answered = answered + 1
+				local lookup = lookups[answered]
+				lookup.callback({ code = lookup.branch == existing and 0 or 1 })
+				vim.wait(20)
+			end
+		end
+		updates = 0
+		queue.subscribe(function() updates = updates + 1 end)
+		function targets(tasks)
+			return vim.tbl_map(function(entry) return entry.target or "?" end, queue.entries(tasks))
+		end
+	]])
+end
+
+T["queue"]["rebuilds that keep every merge target notify no subscriber"] = function()
+	stub_lookups()
+	child.lua([[
+		local queued = { folder_task("sample", "one"), folder_task("sample", "two"), folder_task("other", "three") }
+		for _, task in ipairs(queued) do
+			mark(task)
+		end
+		targets(vim.tbl_map(indexed, queued))
+		answer("main")
+		assert(updates == 3, updates)
+		local shown = {}
+		for _ = 1, 5 do
+			local tasks = vim.tbl_map(indexed, queued)
+			table.insert(shown, targets(tasks))
+			answer("main")
+			table.insert(shown, targets(tasks))
+		end
+		assert(updates == 3, updates)
+		assert(#lookups == 18, #lookups)
+		for _, listed in ipairs(shown) do
+			assert(vim.deep_equal(listed, { "main", "main", "main" }), vim.inspect(shown))
+		end
+	]])
+end
+
+T["queue"]["a merge target that changes or stops resolving after a rebuild is shown"] = function()
+	stub_lookups()
+	child.lua([[
+		package.loaded["neoplane.config"].default_branches = { "main", "develop" }
+		local feature = folder_task("sample", "feature")
+		mark(feature)
+		local function rebuild(existing, immediate, settled, notified)
+			local tasks = { indexed(feature) }
+			local before = targets(tasks)[1]
+			answer(existing)
+			local after = targets(tasks)[1]
+			assert(before == immediate and after == settled and updates == notified, vim.inspect({ before, after, updates }))
+		end
+		rebuild("main", "?", "main", 1)
+		rebuild("develop", "main", "develop", 2)
+		rebuild(nil, "develop", "?", 3)
+		rebuild(nil, "?", "?", 3)
+		rebuild("main", "?", "main", 4)
+		vim.fn.delete(vim.fs.joinpath(projects, "sample", feature.branch), "d")
+		local count = #lookups
+		rebuild("main", "?", "?", 4)
+		assert(#lookups == count, #lookups)
+	]])
+end
+
+T["queue"]["a rebuild during a lookup keeps the shown target and applies only the newest result"] = function()
+	stub_lookups()
+	child.lua([[
+		package.loaded["neoplane.config"].default_branches = { "main", "develop" }
+		local feature = folder_task("sample", "feature")
+		mark(feature)
+		targets({ indexed(feature) })
+		answer("main")
+		assert(targets({ indexed(feature) })[1] == "main")
+		local newest = { indexed(feature) }
+		assert(targets(newest)[1] == "main")
+		assert(#lookups == 3, #lookups)
+		lookups[2].callback({ code = 1 })
+		vim.wait(20)
+		assert(#lookups == 3 and updates == 1, vim.inspect({ #lookups, updates }))
+		lookups[3].callback({ code = 1 })
+		vim.wait(20)
+		assert(#lookups == 4 and targets(newest)[1] == "main" and updates == 1, vim.inspect({ #lookups, updates }))
+		lookups[4].callback({ code = 0 })
+		vim.wait(20)
+		assert(targets(newest)[1] == "develop" and updates == 2, updates)
+		targets({ indexed(feature) })
+		local latest = { indexed(feature) }
+		assert(targets(latest)[1] == "develop")
+		assert(#lookups == 6, #lookups)
+		lookups[5].callback({ code = 0 })
+		vim.wait(20)
+		assert(targets(latest)[1] == "develop" and updates == 2, vim.inspect({ targets(latest), updates }))
+		lookups[6].callback({ code = 0 })
+		vim.wait(20)
+		assert(targets(latest)[1] == "main" and updates == 3, updates)
+	]])
+end
+
+T["queue"]["a rebuild while a merge is running keeps its target for the lookup after a failure"] = function()
+	stub_lookups()
+	child.lua([[
+		local feature = folder_task("sample", "feature")
+		index = { feature }
+		mark(feature)
+		targets({ indexed(feature) })
+		answer("main")
+		check()
+		assert(#started == 1, vim.inspect(started))
+		local tasks
+		for _ = 1, 2 do
+			tasks = { indexed(feature) }
+			assert(targets(tasks)[1] == "main")
+		end
+		started[1].on_failure(1)
+		local notified = updates
+		assert(targets(tasks)[1] == "main", targets(tasks)[1])
+		answer("main")
+		assert(targets(tasks)[1] == "main" and updates == notified, vim.inspect({ updates, notified }))
+	]])
+end
+
+T["queue"]["a task that leaves the list is forgotten"] = function()
+	stub_lookups()
 	child.lua([[
 		local feature = folder_task("sample", "feature")
 		mark(feature)
-		local callbacks = {}
-		vim.system = function(_, _, callback)
-			table.insert(callbacks, callback)
-		end
-		local first = { indexed(feature) }
-		local second = { indexed(feature) }
-		local updates = 0
-		local unsubscribe = queue.subscribe(function() updates = updates + 1 end)
-		assert(queue.entries(first)[1].target == nil)
-		assert(queue.entries(second)[1].target == nil)
-		assert(#callbacks == 2)
-		callbacks[1]({ code = 0 })
-		vim.wait(20)
-		assert(queue.entries(second)[1].target == nil and updates == 0)
-		callbacks[2]({ code = 0 })
-		assert(vim.wait(1000, function() return queue.entries(second)[1].target == "main" end))
-		assert(updates == 1)
-		unsubscribe()
+		targets({ indexed(feature) })
+		answer("main")
+		assert(#queue.entries({}) == 0)
+		assert(targets({ indexed(feature) })[1] == "?")
+		answer("main")
+		assert(updates == 2, updates)
 	]])
 end
 

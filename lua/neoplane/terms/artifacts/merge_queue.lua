@@ -31,6 +31,7 @@ local listeners = {}
 local timer
 local target_tasks
 local targets = {}
+local last_targets = {}
 
 ---Merge settings from `config.merge`, with defaults applied.
 ---@return { cmd?: string|string[], max_parallel: integer, poll_interval: integer, on_success?: function }
@@ -427,7 +428,7 @@ function M.state(task)
 	return { task = task, state = "waiting", reason = reason }
 end
 
-local function panel_target(task)
+local function panel_target(task, previous)
 	local cached = targets[task.path]
 	if cached then
 		return cached.target
@@ -444,11 +445,19 @@ local function panel_target(task)
 	then
 		return nil
 	end
+	cached.target = previous
 	local branches = vim.deepcopy(require("neoplane.config").default_branches)
+	local function settle(branch)
+		if cached.target ~= branch then
+			cached.target = branch
+			last_targets[task.path] = branch
+			notify_listeners()
+		end
+	end
 	local function find(index)
 		local branch = branches[index]
 		if not branch then
-			return
+			return settle(nil)
 		end
 		vim.system(
 			{ "git", "-C", cwd, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch },
@@ -458,8 +467,7 @@ local function panel_target(task)
 					return
 				end
 				if result.code == 0 then
-					cached.target = branch
-					notify_listeners()
+					settle(branch)
 				else
 					find(index + 1)
 				end
@@ -467,12 +475,17 @@ local function panel_target(task)
 		)
 	end
 	find(1)
+	return cached.target
 end
 
 ---Merge queue state of every queued or running task among `tasks`, with its merge target when it resolves.
+---A new `tasks` list resolves the targets again, keeping the previous ones meanwhile; subscribers are notified when a
+---lookup changes one.
 ---@param tasks table[]
 ---@return neoplane.MergeState[]
 function M.entries(tasks)
+	local previous = last_targets
+	last_targets = {}
 	if target_tasks ~= tasks then
 		target_tasks = tasks
 		targets = {}
@@ -481,7 +494,8 @@ function M.entries(tasks)
 	for _, task in ipairs(tasks) do
 		local state = M.state(task)
 		if state then
-			state.target = state.target or panel_target(task)
+			state.target = state.target or panel_target(task, previous[task.path])
+			last_targets[task.path] = state.target
 			table.insert(result, state)
 		end
 	end
