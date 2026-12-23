@@ -96,7 +96,9 @@ function M.select_artifact_directory(root, callback)
 			add_directory(branch_directory)
 		end
 	end
-	add_directory(project_directory)
+	if project_directory then
+		add_directory(project_directory)
+	end
 
 	local existing_directories = {}
 	local function is_visible(name)

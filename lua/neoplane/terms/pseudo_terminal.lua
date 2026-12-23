@@ -11,7 +11,8 @@ local function project_dir()
 		or vim.fs.root(current, require("neoplane.config").rooter_patterns)
 		or vim.fn.getcwd()
 	dir = vim.uv.fs_realpath(dir) or vim.fs.normalize(dir)
-	if vim.fs.relpath(require("neoplane.config").dirs.projects, dir) == nil then
+	local relative = vim.fs.relpath(require("neoplane.config").dirs.projects, dir)
+	if relative == nil or relative == "." then
 		return nil
 	end
 	return dir
@@ -94,7 +95,7 @@ function M.create(touch)
 		end
 		local dir = project_dir()
 		if dir == nil then
-			vim.notify("Project is outside projects directory", vim.log.levels.WARN)
+			vim.notify("No project found", vim.log.levels.WARN)
 			return
 		end
 		artifact_cwd.select_artifacts(dir, function(target_dir)

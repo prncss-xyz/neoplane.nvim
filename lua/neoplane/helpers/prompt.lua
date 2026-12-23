@@ -139,7 +139,11 @@ local function resolve_target(task, flat_refusal, task_checkout, refuse_current)
 		if refuse_current and refuse_current(checkout) then
 			return
 		end
-		return checkout, cwd.for_checkout(checkout)
+		local directory = cwd.for_checkout(checkout)
+		if directory then
+			return checkout, directory
+		end
+		return
 	end
 	if task.flat then
 		vim.notify(flat_refusal, vim.log.levels.ERROR)

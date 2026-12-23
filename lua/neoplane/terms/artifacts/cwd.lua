@@ -96,6 +96,9 @@ end
 
 function M.select_artifacts(project_dir, callback)
 	local folder, available = paths.preferred_folder(project_dir)
+	if not folder then
+		return
+	end
 	if not available then
 		vim.fn.mkdir(folder, "p")
 		local index = vim.fs.joinpath(folder, "index.md")
@@ -146,7 +149,8 @@ function M.select_artifact_file(project_dir, folder, callback)
 end
 
 function M.for_project(project_dir)
-	return paths.project_artifacts(paths.project(project_dir))
+	local project = paths.project(project_dir)
+	return project and paths.project_artifacts(project) or nil
 end
 
 function M.project_file(path)

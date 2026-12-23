@@ -42,6 +42,73 @@ local T = MiniTest.new_set({
 	},
 })
 
+T["projects root has no project artifacts or available steps"] = function()
+	child.lua([[
+		vim.fn.mkdir(projects, "p")
+		vim.fn.system({ "git", "init", "-b", "main", projects })
+		local file = source("stores/feature/task.md")
+		assert(paths.project(projects) == nil)
+		assert(paths.project(projects .. "/utils-mono/main") == "utils-mono")
+		assert(paths.direct_project(projects) == nil)
+		assert(cwd.for_project(projects) == nil)
+		assert(cwd.for_checkout(projects) == nil)
+		cwd.select_artifacts(projects, function() error("Unexpected artifact folder") end)
+		assert(vim.deep_equal(paths.artifact_folders(projects), {}))
+		assert(vim.deep_equal(paths.artifact_files(projects), {}))
+		local commands = require("neoplane.terms.artifacts.commands")
+		local steps = { { name = "read", source = "task.md" } }
+		assert(#commands.for_file({ cwd = projects, file = file, steps = steps, executables = false }) == 0)
+		assert(#commands.for_file({ cwd = projects .. "/utils-mono/main", file = file, steps = steps, executables = false }) == 1)
+	]])
+end
+
+T["a terminal started at the projects root does not create artifacts"] = function()
+	child.lua([[
+		vim.fn.mkdir(projects, "p")
+		local config = package.loaded["neoplane.config"]
+		config.middlewares = {}
+		config.on_status = function() end
+		local created
+		package.loaded["neoplane.terms.create_term"] = { new = function(_, options)
+			created = options
+			return { focus = function() end }
+		end }
+		package.loaded["neoplane.terms.window"] = { get_ctx = function() return nil end }
+		package.loaded["neoplane.terms.get_commands"] = { get_commands = function(_, _, callback)
+			callback({ shell = { key = "shell", cwd = projects, cmd = "echo" } })
+		end }
+		local terms = require("neoplane.terms")
+		terms.focus({ key = "shell", cwd = projects, instance_count = 2 })
+		assert(created and created.artifact_dir == nil)
+		assert(vim.fn.filereadable(artifacts .. "/index.md") == 0)
+	]])
+end
+
+T["root artifact navigation does not open or create an artifact"] = function()
+	child.lua([[
+		vim.fn.mkdir(projects, "p")
+		vim.cmd.cd(projects)
+		package.loaded["neoplane.config"].rooter_patterns = { ".git" }
+		local message
+		vim.notify = function(text) message = text end
+		local artifact = require("neoplane.terms.pseudo_terminal").create(function() error("Unexpected touch") end)
+		artifact.term:toggle()
+		assert(message == "No project found")
+		assert(vim.fn.filereadable(artifacts .. "/index.md") == 0)
+	]])
+end
+
+T["artifact template at the projects root falls back to an open artifact"] = function()
+	child.lua([[
+		vim.fn.mkdir(projects, "p")
+		vim.fn.system({ "git", "init", projects })
+		local file = source("stores/feature/task.md")
+		vim.cmd.edit(vim.fn.fnameescape(file))
+		local expanded = require("neoplane.put.init").expand("{artifacts}", { cwd = projects })
+		assert(expanded == vim.fn.fnamemodify(vim.fs.dirname(file), ":~"))
+	]])
+end
+
 T["commit messages use the scope and the last step of the task"] = function()
 	child.lua([[
 		for _, case in ipairs({

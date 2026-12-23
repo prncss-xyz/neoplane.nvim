@@ -363,7 +363,10 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 			if ok then
 				if item.artifact_dir then
 					require("neoplane.terms.artifacts.cwd").link(item.cwd, item.artifact_dir, item.artifact_source)
-				elseif config.dirs and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil then
+				elseif config.dirs
+					and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil
+					and require("neoplane.terms.artifacts.paths").project(item.cwd)
+				then
 					return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, function(folder)
 						item.artifact_dir = folder
 						create()

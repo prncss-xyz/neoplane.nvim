@@ -80,7 +80,6 @@ T["is_direct_repo needs a git root and no default branch directory"] = function(
 		uncloned = false,
 		missing = false,
 		root = "direct",
-		projects = ".",
 	})
 end
 

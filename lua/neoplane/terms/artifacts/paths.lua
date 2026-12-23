@@ -46,13 +46,12 @@ function M.is_directory(path)
 	return stat ~= nil and stat.type == "directory"
 end
 
----Project of `checkout`, a path under the projects directory. The projects directory itself yields ".", which
----`project_artifacts` maps to the artifacts root.
+---Project of `checkout`, a path under the projects directory; nil for the projects directory itself.
 ---@param checkout string
----@return string
+---@return string?
 function M.project(checkout)
 	local parts = assert(parts_under(dirs.projects, checkout), "Checkout is outside projects directory")
-	return parts[1] or "."
+	return parts[1]
 end
 
 function M.project_artifacts(project)
@@ -294,7 +293,7 @@ local function links(checkout, current_branch)
 end
 
 function M.link(checkout, folder, source)
-	local project = M.project(checkout)
+	local project = assert(M.project(checkout), "Checkout must belong to a project")
 	assert(
 		vim.fs.relpath(M.project_artifacts(project), vim.fs.abspath(folder)) ~= nil,
 		"Artifact link must stay inside its project"
@@ -339,6 +338,10 @@ function M.folders(project, branch)
 end
 
 function M.artifact_folders(checkout)
+	local project = M.project(checkout)
+	if not project then
+		return {}
+	end
 	local sources, folders = links(checkout)
 	for _, source in ipairs(sources) do
 		table.insert(folders, vim.fs.dirname(source))
@@ -346,7 +349,7 @@ function M.artifact_folders(checkout)
 	if #folders > 0 then
 		return unique_locations(folders)
 	end
-	return M.folders(M.project(checkout), M.current_branch(checkout))
+	return M.folders(project, M.current_branch(checkout))
 end
 
 local function same_task(left, right)
@@ -355,7 +358,11 @@ local function same_task(left, right)
 end
 
 function M.preferred_folder(checkout)
-	local root = M.project_artifacts(M.project(checkout))
+	local project = M.project(checkout)
+	if not project then
+		return nil, false
+	end
+	local root = M.project_artifacts(project)
 	local selected, depth = root, -1
 	for _, folder in ipairs(M.artifact_folders(checkout)) do
 		if M.is_directory(folder) then
@@ -437,10 +444,10 @@ end
 ---@return string?
 function M.direct_project(path)
 	local parts = parts_under(dirs.projects, path)
-	if not parts or #parts > 1 then
+	if not parts or #parts ~= 1 then
 		return nil
 	end
-	local project = parts[1] or "."
+	local project = parts[1]
 	return M.is_direct_repo(project) and project or nil
 end
 

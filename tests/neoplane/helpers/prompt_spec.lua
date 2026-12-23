@@ -49,6 +49,30 @@ local function wait_input()
 	eventually([[shown_input_view() ~= nil and vim.api.nvim_get_mode().mode == "i"]])
 end
 
+T["artifact creation and mergeable refuse the projects root"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local projects = root .. "/projects"
+		vim.fn.mkdir(projects, "p")
+		require("neoplane.config").dirs = { projects = projects, artifacts = root .. "/artifacts" }
+		vim.cmd.cd(projects)
+		package.loaded["neoplane.prompts"] = { run = function() error("Unexpected prompt") end }
+		package.loaded["neoplane.git"] = { head = function() error("Unexpected head lookup") end }
+		vim.ui.input = function() error("Unexpected confirmation") end
+		local prompt = require("neoplane.helpers.prompt")
+		local function check()
+			prompt.create_artifact_file("notes.md")
+			prompt.mark_mergeable()
+			assert(vim.fn.filereadable(projects .. "/notes.md") == 0)
+			assert(vim.fn.filereadable(projects .. "/mergeable.txt") == 0)
+		end
+		check()
+		vim.fn.system({ "git", "init", projects })
+		assert(vim.v.shell_error == 0)
+		check()
+	]])
+end
+
 T["writes the submitted input term draft to the current artifact directory"] = function()
 	child.lua([[
 		dir = vim.fn.tempname()
