@@ -93,4 +93,48 @@ T["searches upward at most two levels without falling back to nvim cwd"] = funct
 	}, child.lua_get("result"))
 end
 
+T["treats null fields as absent and ignores the package manager of a workspace"] = function()
+	child.lua([[
+		local root = vim.fn.tempname()
+		local function package(path, contents)
+			vim.fn.mkdir(vim.fs.joinpath(root, path), "p")
+			vim.fn.writefile({ contents }, vim.fs.joinpath(root, path, "package.json"))
+		end
+		package("", '{"name": null, "scripts": null, "workspaces": ["*"], "packageManager": null}')
+		package("one", '{"scripts": {"test": "test"}, "packageManager": null}')
+		package("two", '{"scripts": {"build": "build"}, "packageManager": {}}')
+		local async = require("neoplane.helpers.term_templates")
+		async.executable = function(_, callback) vim.schedule(function() callback(true) end) end
+		local definitions
+		require("neoplane.templates.npm")({ dir = root }, function(value) definitions = value end)
+		vim.wait(1000, function() return definitions ~= nil end)
+		result = type(definitions) == "table"
+			and vim.tbl_map(function(definition) return definition.name end, definitions)
+			or { definitions }
+		table.sort(result)
+	]])
+	assert.same({ "npm install", "npm[one] test", "npm[two] build" }, child.lua_get("result"))
+end
+
+for name, contents in pairs({
+	scalar = "1",
+	null = "null",
+	["scripts of another type"] = '{"scripts": "test", "workspaces": []}',
+	["package manager of another type"] = '{"scripts": {}, "packageManager": {}}',
+}) do
+	T["reports a package.json it cannot use: " .. name] = function()
+		child.lua(
+			[[
+			local root = vim.fn.tempname()
+			vim.fn.mkdir(root, "p")
+			vim.fn.writefile({ ... }, vim.fs.joinpath(root, "package.json"))
+			require("neoplane.templates.npm")({ dir = root }, function(value) result = value end)
+			vim.wait(1000, function() return result ~= nil end)
+		]],
+			{ contents }
+		)
+		assert.same("No package.json file found", child.lua_get("result"))
+	end
+end
+
 return T

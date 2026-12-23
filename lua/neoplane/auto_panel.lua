@@ -108,7 +108,7 @@ local function render()
 		return entry.state ~= "skipped"
 	end, require("neoplane.terms.artifacts.merge_queue").entries(require("neoplane.terms.artifacts.tasks").get()))
 	local merge_rows, merge_count = create_merge_rows(merges, state.filter)
-	local header = "auto mode: " .. (auto.is_enabled() and "on" or "off")
+	local header = "auto mode: " .. auto.mode()
 	local agent = require("neoplane.agent_selection").default()
 	if agent then
 		header = header .. " (" .. agent .. ")"

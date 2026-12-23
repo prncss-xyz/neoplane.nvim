@@ -59,8 +59,8 @@ function M.read_json(path, callback)
 		if content == nil then
 			return callback(nil)
 		end
-		local ok, data = pcall(vim.json.decode, content)
-		callback(ok and data or nil)
+		local ok, data = pcall(vim.json.decode, content, { luanil = { object = true } })
+		callback(ok and type(data) == "table" and data or nil)
 	end)
 end
 

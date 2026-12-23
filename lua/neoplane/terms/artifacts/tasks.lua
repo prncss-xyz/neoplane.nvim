@@ -11,6 +11,8 @@ local started = false
 local generation = 0
 local rebuilding = false
 local rebuild_again = false
+local refresh_callbacks = {}
+local queued_refresh_callbacks = {}
 
 local function stop_watchers()
 	for _, watcher in ipairs(watchers) do
@@ -307,19 +309,18 @@ local function finish_rebuild(id, directories, next_files, candidates)
 					table.insert(dependencies, dependency)
 				end
 			end
+			local indirect_error = false
+			for _, dependency in ipairs(dependencies) do
+				local dependency_status = dependency.logical_status
+				if vim.startswith(dependency_status, "ERROR:") then
+					indirect_error = true
+				elseif blocking and not vim.tbl_contains(blocking.unblock, dependency_status) then
+					task.dependency_blocked = true
+				end
+			end
 			if not vim.startswith(task.logical_status, "ERROR:") then
 				local status = task.status or config.default_status
-				local blocked, indirect_error = task.blocked, false
-				for _, dependency in ipairs(dependencies) do
-					local dependency_status = dependency.logical_status
-					if vim.startswith(dependency_status, "ERROR:") then
-						indirect_error = true
-					else
-						if blocking and not vim.tbl_contains(blocking.unblock, dependency_status) then
-							blocked = true
-						end
-					end
-				end
+				local blocked = task.blocked or task.dependency_blocked
 				if indirect_error then
 					task.logical_status = "ERROR:INDIRECT"
 				elseif blocked and blocking and order[status] and order[status] < order[blocking.status] then
@@ -340,7 +341,12 @@ local function finish_rebuild(id, directories, next_files, candidates)
 		projects = { branches = branches, checkouts = checkouts }
 		install_watchers(directories, project_directories)
 		rebuilding = false
+		local callbacks = refresh_callbacks
+		refresh_callbacks, queued_refresh_callbacks = queued_refresh_callbacks, {}
 		notify_listeners()
+		for _, callback in ipairs(callbacks) do
+			callback()
+		end
 		if rebuild_again then
 			rebuild_again = false
 			request_rebuild()
@@ -371,6 +377,7 @@ local function finish_rebuild(id, directories, next_files, candidates)
 			candidate.block_reasons =
 				require("neoplane.terms.artifacts.blocks").reasons(candidate.block_present or candidate.present)
 			candidate.blocked = #candidate.block_reasons > 0
+			candidate.dependency_blocked = false
 			candidate.logical_status = candidate.status
 			candidate.dependencies = explicit_dependencies(text)
 			candidate.dependents = {}
@@ -528,6 +535,14 @@ function M.start()
 	started = true
 	root = assert(require("neoplane.config").dirs.artifacts, "Artifact directory is not configured")
 	refresh_timer = assert(vim.uv.new_timer())
+	request_rebuild()
+end
+
+---Rebuild the index, then call `callback` once it reflects every artifact written before this call.
+---@param callback fun()
+function M.refresh(callback)
+	M.start()
+	table.insert(rebuilding and queued_refresh_callbacks or refresh_callbacks, callback)
 	request_rebuild()
 end
 

@@ -10,6 +10,7 @@ local get_commands = commands.get_commands
 local format_item = require("neoplane.terms.format_item").format_item
 local create_pseudo_terminal = require("neoplane.terms.pseudo_terminal").create
 local create_input_term = require("neoplane.terms.input_term").create
+local start_guard = require("neoplane.terms.start_guard")
 
 local history = create_history("instance_count")
 local instance_owners = {}
@@ -131,10 +132,13 @@ local function track_task(event, item)
 	local active = require("neoplane.terms.artifacts.active")
 	if event.type == "create" then
 		active.add(item.task_path, item.task_project, item)
-	elseif
-		event.type == "detach" or (event.type == "status" and (event.value == "success" or event.value == "failure"))
-	then
+	elseif event.type == "detach" or event.ended then
 		active.remove(item.task_path, item)
+	elseif event.type == "status" and (event.value == "success" or event.value == "failure") then
+		active.release_auto_step(item)
+	end
+	if item.auto_launch then
+		require("neoplane.terms.artifacts.auto").track(event, item)
 	end
 end
 
@@ -180,9 +184,13 @@ function M.fork(definition)
 	return item
 end
 
-function M.finish_fork(item)
-	if item then
-		notify({ type = "detach" }, item)
+---Remove a forking item, once.
+---@param item? table
+---@param failure? string why its start ended without a term
+function M.finish_fork(item, failure)
+	if item and not item.finished then
+		item.finished = true
+		notify({ type = "detach", failure = failure }, item)
 		release_instance(item)
 	end
 end
@@ -243,35 +251,40 @@ local function create_and_notify(item, cb, forking)
 		end
 		notify(event, item)
 	end, cb == prepare, config.min_runtime, config.notify)
+	instance_owners[item.instance_count] = item
 	notify({ type = "create" }, item)
 	M.finish_fork(forking)
 	cb(item)
 end
 
 ---End a start before its job exists: release the forking item, if any, then report through `on_failure(nil, reason)`
----when given, otherwise by notifying `reason` as an error when `loud`, or not at all.
+---when given, otherwise by notifying `reason` as an error when `loud` and auto mode did not, or not at all.
 ---@param forking? table
 ---@param on_failure? fun(exit_code: integer|nil, reason: string|nil)
 ---@param reason string
 ---@param loud? boolean
 local function abandon(forking, on_failure, reason, loud)
-	M.finish_fork(forking)
+	local reported = start_guard.fail(forking, reason)
 	if on_failure then
 		on_failure(nil, reason)
-	elseif loud then
+	elseif loud and not reported then
 		vim.notify(reason, vim.log.levels.ERROR)
 	end
 end
 
 local function make_item(item, cb, requested_instance, forking)
-	if item.confirm == true then
-		return require("neoplane.helpers.confirm")("Run " .. (item.name or item.key) .. "?", function(confirmed)
-			if not confirmed then
-				abandon(forking, item.on_failure, "the run was not confirmed")
-				return
-			end
-			make_item(vim.tbl_extend("force", item, { confirm = false }), cb, requested_instance, forking)
-		end)
+	local unattended = item.auto_launch and require("neoplane.terms.artifacts.auto").is_unattended()
+	if item.confirm == true and not unattended then
+		return require("neoplane.helpers.confirm")(
+			"Run " .. (item.name or item.key) .. "?",
+			start_guard.wrap(forking, function(confirmed)
+				if not confirmed then
+					abandon(forking, item.on_failure, "the run was not confirmed")
+					return
+				end
+				make_item(vim.tbl_extend("force", item, { confirm = false }), cb, requested_instance, forking)
+			end)
+		)
 	end
 	item.status = item.status or "idle"
 	item.changed = nil
@@ -286,11 +299,10 @@ local function make_item(item, cb, requested_instance, forking)
 		local function apply(index)
 			local name = config.middlewares[index]
 			if not name then
-				instance_owners[item.instance_count] = item
 				create_and_notify(item, cb, forking)
 				return
 			end
-			local function continue(next_item, err)
+			local continue = start_guard.wrap(forking, function(next_item, err)
 				if err then
 					release_instance(item)
 					abandon(forking, item.on_failure, err, true)
@@ -298,7 +310,7 @@ local function make_item(item, cb, requested_instance, forking)
 				end
 				item = next_item
 				apply(index + 1)
-			end
+			end)
 			local next_item = require("neoplane.middlewares." .. name)(item, continue)
 			if next_item then
 				continue(next_item)
@@ -308,29 +320,32 @@ local function make_item(item, cb, requested_instance, forking)
 	end
 	local function create()
 		if type(item.cmd) == "function" then
-			return item.cmd(function(cmd)
+			return item.cmd(start_guard.wrap(forking, function(cmd)
 				item.cmd = cmd
 				spawn()
-			end)
+			end))
 		end
 		spawn()
 	end
-	require("neoplane.git").ensure_worktree(item.cwd, function(ok)
-		if ok then
-			if item.artifact_dir then
-				require("neoplane.terms.artifacts.cwd").link(item.cwd, item.artifact_dir, item.artifact_source)
-			elseif config.dirs and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil then
-				return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, function(folder)
-					item.artifact_dir = folder
-					create()
-				end)
+	require("neoplane.git").ensure_worktree(
+		item.cwd,
+		start_guard.wrap(forking, function(ok)
+			if ok then
+				if item.artifact_dir then
+					require("neoplane.terms.artifacts.cwd").link(item.cwd, item.artifact_dir, item.artifact_source)
+				elseif config.dirs and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil then
+					return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, function(folder)
+						item.artifact_dir = folder
+						create()
+					end)
+				end
+				create()
+			else
+				release_instance(item)
+				abandon(forking, item.on_failure, "no worktree at " .. item.cwd)
 			end
-			create()
-		else
-			release_instance(item)
-			abandon(forking, item.on_failure, "no worktree at " .. item.cwd)
-		end
-	end)
+		end)
+	)
 end
 
 local lt_item =
@@ -383,7 +398,7 @@ local function without_query_options(query)
 	return item
 end
 
-local function get_query_commands(query, filter, callback, prefer_direct)
+local function get_query_commands(query, filter, callback, prefer_direct, forking)
 	local cwd = type(query.cwd) == "table" and query.cwd[1] or nil
 	if prefer_direct and query.tag == "agent" and not query.key then
 		local agent = require("neoplane.agent_selection").default()
@@ -400,7 +415,7 @@ local function get_query_commands(query, filter, callback, prefer_direct)
 			return callback({ [agent] = item })
 		end
 	end
-	get_commands(filter, cwd, callback, prefer_direct)
+	get_commands(filter, cwd, callback, prefer_direct, forking)
 end
 
 local function with_query(query, cb)
@@ -717,22 +732,31 @@ function M.start(query, forking)
 		)
 	end
 	local function start_command()
-		get_query_commands(query, get_filter(query), function(commands)
-			local item = any_command(commands)
-				or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
-			make_item(item, query.hidden and prepare or function(instance)
-				instance.term:focus()
-			end, query.instance_count, forking)
-		end, true)
+		get_query_commands(
+			query,
+			get_filter(query),
+			start_guard.wrap(forking, function(commands)
+				local item = any_command(commands)
+					or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
+				make_item(item, query.hidden and prepare or function(instance)
+					instance.term:focus()
+				end, query.instance_count, forking)
+			end),
+			true,
+			forking
+		)
 	end
 	if query.cwd[1] then
-		require("neoplane.git").ensure_worktree(query.cwd[1], function(ok)
-			if ok then
-				start_command()
-			else
-				abandon(forking, query.on_failure, "no worktree at " .. query.cwd[1])
-			end
-		end)
+		require("neoplane.git").ensure_worktree(
+			query.cwd[1],
+			start_guard.wrap(forking, function(ok)
+				if ok then
+					start_command()
+				else
+					abandon(forking, query.on_failure, "no worktree at " .. query.cwd[1])
+				end
+			end)
+		)
 	else
 		start_command()
 	end

@@ -2,8 +2,28 @@ local M = {}
 
 local started = false
 local fired = {}
-local enabled = false
-local pending = {}
+
+---@alias neoplane.AutoMode "off"|"series"|"night"|"max"
+
+---@type neoplane.AutoMode
+local mode = "off"
+
+---One automatic launch, shared by every term it goes through.
+---@class neoplane.AutoLaunch
+---@field path string task file
+---@field project string
+---@field scope string
+---@field step string
+---@field terminal? boolean whether the step runs a terminal
+---@field started? boolean whether a term other than the preparing one was created
+---@field held? boolean whether it keeps its slot without ever having run a terminal
+---@field failed? boolean
+
+---Terms of each launch, mapped to whether they have not ended.
+---@type table<neoplane.AutoLaunch, table<table, boolean>>
+local launches = {}
+local refreshing = 0
+local refresh_scheduled = false
 local watching = false
 local auto_listeners = {}
 
@@ -225,11 +245,19 @@ end
 
 local function settled(task)
 	local blocking = require("neoplane.config").tasks.blocking
-	return blocking ~= nil
-		and (task.logical_status == blocking.status or vim.tbl_contains(blocking.unblock, task.logical_status))
+	return blocking ~= nil and vim.tbl_contains(blocking.unblock, task.logical_status)
 end
 
----Auto steps `trigger_next` would run, in execution order. `checkouts` lists every checkout
+---Whether `task` waits for a human or for another task: in review, or blocked by a reason or a dependency.
+local function paused(task)
+	local blocking = require("neoplane.config").tasks.blocking
+	return task.status == "review"
+		or task.blocked
+		or task.dependency_blocked
+		or (blocking ~= nil and task.logical_status == blocking.status)
+end
+
+---Steps auto mode would run, in execution order, before its limits apply. `checkouts` lists every checkout
 ---matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
 ---@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
 function M.upcoming()
@@ -243,7 +271,7 @@ function M.upcoming()
 	end
 	local validated = false
 	local function auto_step(task)
-		if task.blocked or settled(task) then
+		if paused(task) or settled(task) then
 			return nil
 		end
 		if not validated then
@@ -284,21 +312,7 @@ function M.upcoming()
 	)
 end
 
----Run the first upcoming auto step whose task satisfies `predicate`, starting its terminal in the background when
----`hidden`.
----@param predicate? fun(task: table): boolean
----@param hidden? boolean
----@return table? task
-function M.trigger_next(predicate, hidden)
-	local item = vim.iter(M.upcoming()):find(function(candidate)
-		return predicate == nil or predicate(candidate.task)
-	end)
-	if not item then
-		if predicate == nil then
-			vim.notify("No auto task")
-		end
-		return
-	end
+local function run(item, launch)
 	assert(
 		item.cwd,
 		"Expected at most one checkout for " .. item.file .. ", found " .. table.concat(item.checkouts, ", ")
@@ -308,8 +322,24 @@ function M.trigger_next(predicate, hidden)
 	local commands = require("neoplane.terms.artifacts.commands")
 	local definitions = commands.for_file({ cwd = item.cwd, file = item.file, steps = { step }, executables = false })
 	assert(#definitions == 1, "Expected one definition for " .. step.name .. " on " .. item.file)
-	definitions[1].hidden = hidden
-	commands.run(definitions[1])
+	local definition = definitions[1]
+	if launch then
+		definition.hidden = true
+		definition.auto_launch = launch
+		launch.terminal = commands.has_terminal(definition)
+	end
+	commands.run(definition)
+end
+
+---Run the first upcoming auto step once, in any mode. Its terminal counts as a manual one.
+---@return table? task
+function M.trigger_next()
+	local item = M.upcoming()[1]
+	if not item then
+		vim.notify("No auto task")
+		return
+	end
+	run(item)
 	return item.task
 end
 
@@ -319,77 +349,247 @@ local function notify_auto()
 	end
 end
 
-local function advance(force)
-	if not enabled then
+local function stop(reason)
+	if mode == "off" then
+		return
+	end
+	mode = "off"
+	vim.notify("Auto mode stopped: " .. reason, vim.log.levels.ERROR)
+	notify_auto()
+end
+
+---Scope of `task`: the first directory below its project, or `misc` when it is stored without one.
+local function scope_key(task)
+	local depth = task.flat and #task.parts - 1 or #task.parts
+	return task.project .. "\0" .. (depth >= 2 and task.parts[2] or "misc")
+end
+
+local function paused_paths()
+	local result = {}
+	for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
+		result[task.path] = paused(task)
+	end
+	return result
+end
+
+---Launches holding an auto slot, by task file. A launch holds one while it has no term yet or one of its terms has not
+---ended; series also keeps it while a term of a paused task exists.
+---@return table<string, neoplane.AutoLaunch>
+local function occupied_slots()
+	local retained = mode == "series" and paused_paths() or {}
+	local result = {}
+	for launch, items in pairs(launches) do
+		if next(items) == nil or retained[launch.path] or vim.tbl_contains(vim.tbl_values(items), true) then
+			result[launch.path] = launch
+		end
+	end
+	return result
+end
+
+local function next_item(occupied)
+	local active = require("neoplane.terms.artifacts.active")
+	local scopes = {}
+	local projects = vim.deepcopy(active.projects())
+	for _, launch in pairs(occupied) do
+		scopes[launch.scope] = true
+	end
+	for launch, items in pairs(launches) do
+		if next(items) == nil then
+			projects[launch.project] = true
+		end
+	end
+	local eligible = vim.tbl_filter(function(item)
+		return not occupied[item.task.path]
+			and not active.has(item.task.path)
+			and (mode == "max" or not scopes[scope_key(item.task)])
+	end, M.upcoming())
+	return vim.iter(eligible):find(function(item)
+		return not projects[item.task.project]
+	end) or eligible[1]
+end
+
+local advance
+
+local function fail(launch, reason)
+	launch.failed = true
+	stop(string.format("step %s of %s: %s", launch.step, launch.path, reason))
+end
+
+---Release a launch left without any term. A launch that never had one is a failure when its step runs a terminal;
+---otherwise it keeps its slot for a while, so that a step that changed nothing does not run again at once.
+local function settle(launch)
+	local items = launches[launch]
+	if items == nil or next(items) ~= nil then
+		return
+	end
+	if launch.terminal and not launch.started and not launch.failed then
+		fail(launch, "no terminal started")
+	end
+	if launch.started or launch.failed then
+		launches[launch] = nil
+	elseif not launch.held then
+		launch.held = true
+		vim.defer_fn(function()
+			launches[launch] = nil
+			advance()
+		end, 30000)
+	end
+end
+
+local function start(item)
+	local launch = {
+		path = item.task.path,
+		project = item.task.project,
+		scope = scope_key(item.task),
+		step = item.step.name,
+	}
+	launches[launch] = {}
+	local ok, err = pcall(run, item, launch)
+	if not ok then
+		fail(launch, tostring(err))
+	end
+	settle(launch)
+end
+
+local function retire_paused()
+	local paused_tasks = paused_paths()
+	for launch, items in pairs(launches) do
+		if paused_tasks[launch.path] then
+			for item in pairs(items) do
+				item.term:kill(true)
+			end
+		end
+	end
+end
+
+advance = function()
+	if mode == "off" or refreshing > 0 then
 		return
 	end
 	local limit = positive_integer_option("max_parallel_flows")
-	local occupied = vim.deepcopy(require("neoplane.terms.artifacts.active").projects())
-	for _, project in pairs(pending) do
-		occupied[project] = true
+	if M.is_unattended() then
+		retire_paused()
 	end
-	local busy = vim.tbl_count(occupied)
 	local launched = false
-	while busy < limit do
-		local ok, result = pcall(M.trigger_next, function(task)
-			return not occupied[task.project]
-		end, true)
-		if not ok then
-			vim.notify("Auto mode stopped: " .. tostring(result), vim.log.levels.ERROR)
-			enabled = false
+	while mode ~= "off" do
+		local occupied = occupied_slots()
+		if vim.tbl_count(occupied) >= limit then
 			break
+		end
+		local ok, result = pcall(function()
+			local item = next_item(occupied)
+			if item then
+				start(item)
+			end
+			return item
+		end)
+		if not ok then
+			return stop(tostring(result))
 		end
 		if result == nil then
 			break
 		end
 		launched = true
-		busy = busy + 1
-		occupied[result.project] = true
-		pending[result.path] = result.project
-		vim.defer_fn(function()
-			if pending[result.path] then
-				pending[result.path] = nil
-				advance()
-			end
-		end, 30000)
 	end
-	if launched or not enabled or force then
+	if launched then
 		notify_auto()
 	end
 end
 
-function M.auto_trigger_next()
-	enabled = not enabled
+---Advance once the task index reflects what is on disk now, such as what an ended term just wrote.
+local function reconsider()
+	notify_auto()
+	if mode == "off" or refresh_scheduled then
+		return
+	end
+	refresh_scheduled = true
+	refreshing = refreshing + 1
+	vim.schedule(function()
+		refresh_scheduled = false
+		require("neoplane.terms.artifacts.tasks").refresh(function()
+			refreshing = refreshing - 1
+			advance()
+		end)
+	end)
+end
+
+---Follow a term of an automatic launch, identified by `item.auto_launch`, in every mode including off.
+---@param event table term event
+---@param item table
+function M.track(event, item)
+	local launch = item.auto_launch
+	if event.type == "create" then
+		launches[launch] = launches[launch] or {}
+		launches[launch][item] = true
+		launch.started = launch.started or item.status ~= "preparing"
+	elseif launches[launch] == nil then
+		return
+	elseif event.type == "detach" then
+		launches[launch][item] = nil
+		if event.failure then
+			fail(launch, event.failure)
+		end
+		settle(launch)
+	elseif event.ended then
+		launches[launch][item] = false
+	else
+		return
+	end
+	reconsider()
+end
+
+local function set_mode(value)
+	mode = value
 	if not watching then
 		watching = true
 		require("neoplane.terms.artifacts.tasks").subscribe(advance)
 	end
-	if enabled then
-		advance(true)
-	else
-		pending = {}
-		notify_auto()
-	end
+	reconsider()
 end
 
+---Select the auto mode with `vim.ui.select`; cancelling keeps the current one.
+function M.auto_trigger_next()
+	vim.ui.select({ "off", "series", "night", "max" }, { prompt = "Auto mode: " }, function(choice)
+		if choice then
+			set_mode(choice)
+		end
+	end)
+end
+
+---@return neoplane.AutoMode
+function M.mode()
+	return mode
+end
+
+---Whether the auto mode is any other than `off`.
+---@return boolean
 function M.is_enabled()
-	return enabled
+	return mode ~= "off"
+end
+
+---Whether auto mode runs without a human around: it ends the terms of tasks waiting for one and accepts the confirm
+---prompts of the steps it starts.
+---@return boolean
+function M.is_unattended()
+	return mode == "night" or mode == "max"
 end
 
 function M.auto_status()
-	if enabled then
-		local active = require("neoplane.terms.artifacts.active")
-		local names = {}
-		for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
-			if active.has(task.path) or pending[task.path] then
-				table.insert(names, table.concat(task.parts, "/"))
-			end
-		end
-		if #names == 0 then
-			return "waiting for new tasks"
-		end
-		return "waiting for task " .. table.concat(names, ", ")
+	if mode == "off" then
+		return
 	end
+	local active = require("neoplane.terms.artifacts.active")
+	local occupied = occupied_slots()
+	local names = {}
+	for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
+		if active.has(task.path) or occupied[task.path] then
+			table.insert(names, table.concat(task.parts, "/"))
+		end
+	end
+	if #names == 0 then
+		return "waiting for new tasks"
+	end
+	return "waiting for task " .. table.concat(names, ", ")
 end
 
 ---@param listener fun()
@@ -401,14 +601,6 @@ function M.subscribe_auto(listener)
 	end
 end
 
-require("neoplane.terms.artifacts.active").subscribe(function()
-	for _, path in ipairs(vim.tbl_keys(pending)) do
-		if require("neoplane.terms.artifacts.active").has(path) then
-			pending[path] = nil
-		end
-	end
-	notify_auto()
-	vim.schedule(advance)
-end)
+require("neoplane.terms.artifacts.active").subscribe(reconsider)
 
 return M

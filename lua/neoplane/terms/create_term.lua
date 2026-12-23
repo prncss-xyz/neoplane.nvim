@@ -171,7 +171,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		osc_status = opts.osc_status,
 		detect_urls = opts.detect_urls,
 		min_runtime = min_runtime or 0,
-		restart_scheduled = false,
+		start_failed = false,
 		restart_requested = false,
 		kill_requested = false,
 		reopen_after_restart = false,
@@ -196,7 +196,8 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 			instance:on_exit(terminal, job_id, exit_code)
 		end,
 		on_start_failure = instance.on_failure and function(reason)
-			instance.send({ type = "status", value = "failure" })
+			instance.start_failed = true
+			instance.send({ type = "status", value = "failure", ended = true })
 			instance.on_failure(nil, reason)
 		end,
 	})
@@ -226,7 +227,7 @@ end
 
 function Term:on_create(terminal)
 	self.started_at = vim.uv.hrtime()
-	self.restart_scheduled = false
+	self.follow_up = nil
 	self:attach_status(terminal)
 end
 
@@ -318,7 +319,7 @@ function Term:attach_status(terminal)
 	if not terminal.bufnr or terminal.bufnr <= 0 or terminal.bufnr == self.attached_bufnr then
 		return
 	end
-	local replacing = self.attached_bufnr ~= nil
+	local reported_gone = self.attached_bufnr ~= nil or self.start_failed
 	self.attached_bufnr = terminal.bufnr
 	self.osc.title = ""
 	self.osc.progress = ""
@@ -337,9 +338,26 @@ function Term:attach_status(terminal)
 			self.send(event)
 		end
 	end, self.screen_manifest, self.osc, self.detect_urls)
-	if replacing then
+	if reported_gone then
 		self.send({ type = "create" })
 	end
+end
+
+---Run `action` on the next tick, after an exit. It replaces the action an earlier exit, kill or restart scheduled, and
+---is dropped when a job starts first.
+---@param action fun()
+function Term:schedule_follow_up(action)
+	self.follow_up = action
+	vim.schedule(function()
+		if self.follow_up ~= action then
+			return
+		end
+		local bufnr = self.terminal.bufnr
+		if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+			vim.bo[bufnr].modified = false
+		end
+		action()
+	end)
 end
 
 function Term:on_exit(terminal, _, exit_code)
@@ -350,14 +368,11 @@ function Term:on_exit(terminal, _, exit_code)
 		local should_restart = self.restart_requested
 		self.restart_requested = false
 		self.kill_requested = false
-		if not should_restart and self.on_failure then
+		if not should_restart and not self.retired and self.on_failure then
 			self.on_failure(exit_code)
 		end
 		local reopen = self.reopen_after_restart and terminal:is_open()
-		vim.schedule(function()
-			if terminal.bufnr and vim.api.nvim_buf_is_valid(terminal.bufnr) then
-				vim.bo[terminal.bufnr].modified = false
-			end
+		self:schedule_follow_up(function()
 			terminal:shutdown()
 			if should_restart then
 				if reopen then
@@ -370,30 +385,27 @@ function Term:on_exit(terminal, _, exit_code)
 		end)
 		return
 	end
+	local runtime = self.started_at and (vim.uv.hrtime() - self.started_at) / 1000000 or 0
+	local should_restart = self.exit_policy == "restart" and exit_code ~= 0 and runtime >= self.min_runtime
+	if should_restart then
+		self:schedule_follow_up(function()
+			local ok, err = pcall(terminal.spawn, terminal)
+			if not ok then
+				self.send({ type = "status", value = "failure", ended = true })
+				error(err, 0)
+			end
+		end)
+	end
 	self.send({
 		type = "status",
 		value = exit_code == 0 and "success" or "failure",
+		ended = not should_restart,
 	})
-	local runtime = self.started_at and (vim.uv.hrtime() - self.started_at) / 1000000 or 0
-	local should_restart = self.exit_policy == "restart"
-		and exit_code ~= 0
-		and runtime >= self.min_runtime
-		and not self.restart_scheduled
 	if exit_code == 0 and self.on_success then
 		self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
 	elseif exit_code ~= 0 and not should_restart and self.on_failure then
 		self.on_failure(exit_code)
 	end
-	if not should_restart then
-		return
-	end
-	self.restart_scheduled = true
-	vim.schedule(function()
-		if terminal.bufnr and vim.api.nvim_buf_is_valid(terminal.bufnr) then
-			vim.bo[terminal.bufnr].modified = false
-		end
-		terminal:spawn()
-	end)
 end
 
 function Term:toggle()
@@ -453,6 +465,18 @@ function Term:read(read_opts, cb)
 	cb(vim.list_slice(matches, start))
 end
 
+---Stop the job for the kill or restart just requested, or handle that request here when the job has already ended.
+---`jobwait` delivers an exit that is still queued: `on_exit` then handles the request and clears its flag, so the flags
+---are read again before calling `on_exit` a second time.
+function Term:end_job()
+	local job_id = self.terminal.job_id
+	if job_id and vim.fn.jobwait({ job_id }, 0)[1] == -1 then
+		vim.fn.jobstop(job_id)
+	elseif self.restart_requested or self.kill_requested then
+		self:on_exit(self.terminal, job_id, 0)
+	end
+end
+
 function Term:restart()
 	if self.restart_requested or self.kill_requested then
 		return
@@ -463,23 +487,18 @@ function Term:restart()
 	self.send({ type = "status", value = "idle" })
 	self.reopen_after_restart = self.terminal:is_open()
 	self.restart_requested = true
-	if self.terminal.job_id and vim.fn.jobwait({ self.terminal.job_id }, 0)[1] == -1 then
-		vim.fn.jobstop(self.terminal.job_id)
-	else
-		self:on_exit(self.terminal, self.terminal.job_id, 0)
-	end
+	self:end_job()
 end
 
-function Term:kill()
+---Stop the job and delete the buffer.
+---@param retired? boolean end the term on purpose, without calling `on_failure`
+function Term:kill(retired)
 	if self.kill_requested or self.restart_requested then
 		return
 	end
 	self.kill_requested = true
-	if self.terminal.job_id and vim.fn.jobwait({ self.terminal.job_id }, 0)[1] == -1 then
-		vim.fn.jobstop(self.terminal.job_id)
-	else
-		self:on_exit(self.terminal, self.terminal.job_id, 0)
-	end
+	self.retired = retired
+	self:end_job()
 end
 
 return Term

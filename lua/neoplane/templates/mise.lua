@@ -1,4 +1,5 @@
 local async = require("neoplane.helpers.term_templates")
+local system = require("neoplane.helpers.system")
 
 local function is_mise_path(name, kind)
 	name = name:lower()
@@ -19,27 +20,26 @@ return function(opts, callback)
 		end
 
 		local cwd = vim.fs.dirname(mise_file)
-		vim.system(
-			{ "mise", "tasks", "--json" },
-			{ cwd = cwd, text = true },
-			vim.schedule_wrap(function(out)
-				local ok, data = pcall(vim.json.decode, out.stdout or "", { luanil = { object = true } })
-				if not ok then
-					return callback(data)
-				end
+		system({ "mise", "tasks", "--json" }, { cwd = cwd, text = true }, function(out, err)
+			if not out then
+				return callback(err)
+			end
+			local ok, data = pcall(vim.json.decode, out.stdout or "", { luanil = { object = true } })
+			if not ok then
+				return callback(data)
+			end
 
-				local definitions = {}
-				for _, value in pairs(data) do
-					local name = value.name
-					table.insert(definitions, {
-						name = string.format("mise %s", name),
-						desc = value.description ~= "" and value.description or nil,
-						cmd = { "mise", "run", name },
-						cwd = cwd,
-					})
-				end
-				callback(definitions)
-			end)
-		)
+			local definitions = {}
+			for _, value in pairs(data) do
+				local name = value.name
+				table.insert(definitions, {
+					name = string.format("mise %s", name),
+					desc = value.description ~= "" and value.description or nil,
+					cmd = { "mise", "run", name },
+					cwd = cwd,
+				})
+			end
+			callback(definitions)
+		end)
 	end)
 end

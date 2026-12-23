@@ -32,6 +32,17 @@ function M.add(path, project, owner)
 	end
 end
 
+---Stop counting `owner` toward `auto_step_count`; its task stays active.
+---@param owner table
+function M.release_auto_step(owner)
+	if auto_owners[owner] then
+		auto_owners[owner] = nil
+		for listener in pairs(auto_step_listeners) do
+			listener()
+		end
+	end
+end
+
 ---@param path string
 ---@param owner table
 function M.remove(path, owner)
@@ -40,12 +51,7 @@ function M.remove(path, owner)
 		return
 	end
 	entry.owners[owner] = nil
-	if auto_owners[owner] then
-		auto_owners[owner] = nil
-		for listener in pairs(auto_step_listeners) do
-			listener()
-		end
-	end
+	M.release_auto_step(owner)
 	if next(entry.owners) == nil then
 		tasks[path] = nil
 		projects[entry.project] = projects[entry.project] > 1 and projects[entry.project] - 1 or nil

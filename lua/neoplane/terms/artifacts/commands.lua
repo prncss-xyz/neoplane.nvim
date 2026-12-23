@@ -1,6 +1,7 @@
 local config = require("neoplane.config")
 local dirs = config.dirs
 local paths = require("neoplane.terms.artifacts.paths")
+local start_guard = require("neoplane.terms.start_guard")
 
 local M = {}
 
@@ -385,6 +386,13 @@ local function record_step(path, label)
 	end)
 end
 
+---Whether running `definition` starts a terminal, rather than opening a file or only calling `on_success`.
+---@param definition table
+---@return boolean
+function M.has_terminal(definition)
+	return definition.tag == "agent" or definition.cmd ~= nil
+end
+
 local function run_ready(definition, forking)
 	if definition.refusal then
 		return vim.notify(definition.refusal, vim.log.levels.ERROR)
@@ -392,32 +400,27 @@ local function run_ready(definition, forking)
 	if definition.step_label and definition.step_source and vim.endswith(definition.step_source, ".md") then
 		record_step(definition.step_source, definition.step_label)
 	end
-	if definition.tag == nil and definition.cmd == nil then
-		if definition.on_success then
-			return require("neoplane.git").ensure_worktree(definition.cwd, function(ok)
-				if ok then
-					link(definition)
+	if not M.has_terminal(definition) then
+		if definition.tag == nil and definition.on_success == nil then
+			return
+		end
+		return require("neoplane.git").ensure_worktree(
+			definition.cwd,
+			start_guard.wrap(forking, function(ok)
+				if not ok then
+					return start_guard.fail(forking, "no worktree at " .. definition.cwd)
+				end
+				link(definition)
+				if definition.tag == "open" then
+					local path = require("neoplane.helpers.project_file").get_project_file(definition.cwd)
+						or vim.fs.joinpath(definition.cwd, "README.md")
+					require("neoplane.helpers.file_windows").show(path)
+				else
 					definition.on_success()
 				end
-				if forking then
-					require("neoplane.terms").finish_fork(forking)
-				end
-			end)
-		end
-		return
-	end
-	if definition.tag == "open" then
-		return require("neoplane.git").ensure_worktree(definition.cwd, function(ok)
-			if ok then
-				link(definition)
-				local path = require("neoplane.helpers.project_file").get_project_file(definition.cwd)
-					or vim.fs.joinpath(definition.cwd, "README.md")
-				require("neoplane.helpers.file_windows").show(path)
-			end
-			if forking then
 				require("neoplane.terms").finish_fork(forking)
-			end
-		end)
+			end)
+		)
 	end
 	definition.key = definition.name
 	definition.display_name = definition.name
@@ -433,28 +436,33 @@ function M.run(definition)
 	then
 		return run_ready(definition)
 	end
-	local terms = require("neoplane.terms")
-	local forking = terms.fork(definition)
+	local forking = require("neoplane.terms").fork(definition)
 	if not forking then
 		return
 	end
-	require("neoplane.git").ensure_project(definition.checkout_project, function(checkout)
+	local prepare_worktree = start_guard.wrap(forking, function(checkout)
 		if not checkout then
-			terms.finish_fork(forking)
+			start_guard.fail(forking, "no checkout of " .. definition.checkout_project)
 			return
 		end
 		definition.cwd = definition.checkout_branch
 				and paths.checkout(definition.checkout_project, definition.checkout_branch)
 			or checkout
-		require("neoplane.git").ensure_worktree(definition.cwd, function(ok)
-			if ok then
-				forking.cwd = definition.cwd
-				run_ready(definition, forking)
-			else
-				terms.finish_fork(forking)
-			end
-		end)
+		require("neoplane.git").ensure_worktree(
+			definition.cwd,
+			start_guard.wrap(forking, function(ok)
+				if ok then
+					forking.cwd = definition.cwd
+					run_ready(definition, forking)
+				else
+					start_guard.fail(forking, "no worktree at " .. definition.cwd)
+				end
+			end)
+		)
 	end)
+	start_guard.wrap(forking, function()
+		require("neoplane.git").ensure_project(definition.checkout_project, prepare_worktree)
+	end)()
 end
 
 local function current_cwd(file)

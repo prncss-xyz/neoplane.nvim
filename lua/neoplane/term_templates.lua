@@ -12,7 +12,8 @@ local function validate_task(task)
 	return task
 end
 
-function M.add_commands(commands, module_names, opts, callback)
+---@param forking? table forking item of the start that needs the commands
+function M.add_commands(commands, module_names, opts, callback, forking)
 	local pending = #module_names
 	if pending == 0 then
 		return callback(commands)
@@ -33,11 +34,11 @@ function M.add_commands(commands, module_names, opts, callback)
 		local generator = require("neoplane.templates." .. module_name)
 		assert(type(generator) == "function", "Template provider must be a function")
 		local called = false
-		local function done(definitions)
+		local done = require("neoplane.terms.start_guard").wrap(forking, function(definitions)
 			assert(not called, "Template generator completed twice")
 			called = true
 			complete(definitions)
-		end
+		end)
 		local definitions = generator(opts, done)
 		if definitions ~= nil then
 			done(definitions)

@@ -97,6 +97,19 @@ T["ensure_worktree creates the project before adding the worktree"] = function()
 	]])
 end
 
+T["a command that cannot start is reported as a failure"] = function()
+	child.lua([[
+		local system = vim.system
+		vim.system = function(command, ...)
+			assert(command[1] ~= "gh", "ENOENT: no such file or directory (cmd): 'gh'")
+			return system(command, ...)
+		end
+		vim.fn.writefile({ "---", "remote: someone/sample", "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
+		assert(ensure("sample") == nil)
+		assert(#notifications == 1 and notifications[1]:find("ENOENT.*'gh'"), vim.inspect(notifications))
+	]])
+end
+
 T["remove_worktree forcibly removes the given worktree"] = function()
 	child.lua([[
 		package.loaded["neoplane.terms"] = { kill_in_dir = function() end }

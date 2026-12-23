@@ -211,7 +211,12 @@ T["task tracking"]["marks a task active from terminal creation until it exits or
 		assert(active.has("/a/task.md") and active.projects().alpha == 1)
 		send({ type = "status", value = "working" })
 		assert(active.has("/a/task.md"))
-		send({ type = "status", value = "success" })
+		item.auto_step = true
+		send({ type = "create" })
+		assert(active.auto_step_count() == 1)
+		send({ type = "status", value = "failure" })
+		assert(active.has("/a/task.md") and active.auto_step_count() == 0)
+		send({ type = "status", value = "success", ended = true })
 		assert(not active.has("/a/task.md"))
 		send({ type = "create" })
 		assert(active.has("/a/task.md"))

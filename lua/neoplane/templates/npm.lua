@@ -7,6 +7,14 @@ local manager_lockfiles = {
 	bun = { "bun.lockb", "bun.lock" },
 }
 
+---Read `path`; `callback` receives nil unless it is a package whose `scripts`, if any, is an object.
+local function read_package(path, callback)
+	async.read_json(path, function(data)
+		local valid = data and (data.scripts == nil or type(data.scripts) == "table")
+		callback(valid and data or nil)
+	end)
+end
+
 local function detect_package_manager(package_dir, package, callback)
 	if package.packageManager then
 		return callback(package.packageManager:gsub("@.*", ""))
@@ -39,14 +47,17 @@ local function find_package(candidate_packages, callback)
 	local function next_candidate()
 		local package_file = candidate_packages[index]
 		if package_file == nil then
-			return callback(fallback, fallback and "npm" or nil)
+			return callback(fallback and fallback.file, "npm", fallback and fallback.data)
 		end
 		index = index + 1
-		async.read_json(package_file, function(data)
+		read_package(package_file, function(data)
 			if not data or (not data.scripts and not data.workspaces) then
 				return next_candidate()
 			end
-			fallback = fallback or package_file
+			if data.packageManager ~= nil and type(data.packageManager) ~= "string" then
+				return next_candidate()
+			end
+			fallback = fallback or { file = package_file, data = data }
 			detect_package_manager(vim.fs.dirname(package_file), data, function(manager)
 				if manager then
 					return callback(package_file, manager, data)
@@ -83,59 +94,52 @@ return function(opts, callback)
 						return callback(string.format("Could not find command '%s'", manager))
 					end
 					local root = vim.fs.dirname(package_file)
-					local function finish(data)
-						local definitions = {}
-						add_scripts(definitions, data, manager, root)
-						async.walk_files(root, 2, {
-							match = function(name)
-								return name == "package.json"
-							end,
-							skip_dir = function(name)
-								return name == "node_modules" or vim.startswith(name, ".")
-							end,
-						}, function(package_files)
-							local workspaces = {}
-							for _, path in ipairs(package_files) do
-								if path ~= package_file then
-									table.insert(workspaces, path)
+					local definitions = {}
+					add_scripts(definitions, package_data, manager, root)
+					async.walk_files(root, 2, {
+						match = function(name)
+							return name == "package.json"
+						end,
+						skip_dir = function(name)
+							return name == "node_modules" or vim.startswith(name, ".")
+						end,
+					}, function(package_files)
+						local workspaces = {}
+						for _, path in ipairs(package_files) do
+							if path ~= package_file then
+								table.insert(workspaces, path)
+							end
+						end
+						local pending = #workspaces
+						local function complete()
+							table.insert(definitions, {
+								name = manager .. " install",
+								cmd = { manager, "install" },
+								cwd = root,
+							})
+							callback(definitions)
+						end
+						if pending == 0 then
+							return complete()
+						end
+						for _, path in ipairs(workspaces) do
+							read_package(path, function(workspace_data)
+								if workspace_data then
+									add_scripts(
+										definitions,
+										workspace_data,
+										manager,
+										vim.fs.dirname(path),
+										assert(vim.fs.relpath(root, vim.fs.dirname(path)))
+									)
 								end
-							end
-							local pending = #workspaces
-							local function complete()
-								table.insert(definitions, {
-									name = manager .. " install",
-									cmd = { manager, "install" },
-									cwd = root,
-								})
-								callback(definitions)
-							end
-							if pending == 0 then
-								return complete()
-							end
-							for _, path in ipairs(workspaces) do
-								async.read_json(path, function(workspace_data)
-									if workspace_data then
-										add_scripts(
-											definitions,
-											workspace_data,
-											manager,
-											vim.fs.dirname(path),
-											assert(vim.fs.relpath(root, vim.fs.dirname(path)))
-										)
-									end
-									pending = pending - 1
-									if pending == 0 then
-										complete()
-									end
-								end)
-							end
-						end)
-					end
-					if package_data then
-						finish(package_data)
-					else
-						async.read_json(package_file, finish)
-					end
+								pending = pending - 1
+								if pending == 0 then
+									complete()
+								end
+							end)
+						end
+					end)
 				end)
 			end)
 		end

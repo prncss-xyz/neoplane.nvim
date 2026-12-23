@@ -90,8 +90,8 @@ T["create_term"]["reports process exit status"] = function()
 	]])
 
 	assert.same({
-		{ type = "status", value = "success" },
-		{ type = "status", value = "failure" },
+		{ type = "status", value = "success", ended = true },
+		{ type = "status", value = "failure", ended = true },
 	}, child.lua_get("result"))
 end
 
@@ -499,7 +499,7 @@ T["create_term"]["reattaches status and URL detection when the exited buffer is 
 		buffer_replaced = true,
 		events = {
 			{ type = "url", value = "http://localhost:3000/output" },
-			{ type = "status", value = "success" },
+			{ type = "status", value = "success", ended = true },
 			{ type = "detach" },
 			{ type = "create" },
 			{ type = "url", value = "http://localhost:3000/output" },
@@ -639,24 +639,153 @@ T["create_term"]["kill stops the job and deletes the buffer without restarting"]
 	}, child.lua_get("result"))
 end
 
+T["create_term"]["kill and restart handle an exit that is still queued once"] = function()
+	child.lua([[
+		result = {}
+		for _, request in ipairs({ "kill", "restart" }) do
+			local calls, spawned = {}, 0
+			local instance = require("neoplane.terms.create_term"):new({
+				cmd = "exit 0",
+				on_success = function() table.insert(calls, "success") end,
+				on_failure = function(code) table.insert(calls, "failure " .. code) end,
+			}, function() end, true)
+			local on_create = instance.terminal.on_create
+			instance.terminal.on_create = function(...)
+				spawned = spawned + 1
+				instance.on_success = nil
+				return on_create(...)
+			end
+			vim.uv.sleep(100)
+			vim.fn.system({ "sleep", "0.1" })
+			instance[request](instance)
+			vim.wait(200)
+			result[request] = { calls = calls, spawned = spawned }
+		end
+	]])
+	assert.same({
+		kill = { calls = { "failure 0" }, spawned = 0 },
+		restart = { calls = {}, spawned = 1 },
+	}, child.lua_get("result"))
+end
+
+local requests_after_exit = {
+	{ requests = {}, spawned = 1, creates = 0 },
+	{ requests = { "kill" }, spawned = 0, creates = 0, failures = { 0 } },
+	{ requests = { "reopen" }, spawned = 1, creates = 1 },
+	{ requests = { "retire" }, spawned = 0, creates = 0 },
+	{ requests = { "restart" }, spawned = 1, creates = 1 },
+	{ requests = { "restart", "kill" }, spawned = 0, creates = 0, failures = { 0 } },
+	{ requests = { "restart", "retire" }, spawned = 0, creates = 0 },
+	{ requests = { "restart", "restart" }, spawned = 1, creates = 1 },
+	{ requests = { "kill", "restart" }, spawned = 1, creates = 1, failures = { 0 } },
+	{ requests = { "retire", "restart" }, spawned = 1, creates = 1 },
+	{ on_status = "kill", requests = {}, spawned = 0, creates = 0, failures = { 0 } },
+	{ on_status = "retire", requests = {}, spawned = 0, creates = 0 },
+	{ on_status = "restart", requests = {}, spawned = 1, creates = 1 },
+	{ on_status = "kill", requests = { "restart" }, spawned = 1, creates = 1, failures = { 0 } },
+	{ before_exit = "restart", requests = { "kill" }, spawned = 0, creates = 0, failures = { 0 } },
+	{ before_exit = "restart", requests = { "retire" }, spawned = 0, creates = 0 },
+	{ before_exit = "restart", requests = { "restart" }, spawned = 1, creates = 1 },
+	{ before_exit = "retire", requests = { "restart" }, spawned = 1, creates = 1 },
+	{ before_exit = "retire", requests = { "retire" }, spawned = 0, creates = 0 },
+}
+for _, case in ipairs(requests_after_exit) do
+	local name = (case.before_exit and case.before_exit .. ", " or "")
+		.. (case.on_status and case.on_status .. " from the status of the " or "")
+		.. table.concat({ "exit", unpack(case.requests) }, ", ")
+	T["create_term"]["the last request before a scheduled restart decides: " .. name] = function()
+		child.lua(
+			[[
+			local case = ...
+			local request = {
+				kill = function(term) term:kill() end,
+				retire = function(term) term:kill(true) end,
+				restart = function(term) term:restart() end,
+				reopen = function(term)
+					vim.api.nvim_buf_delete(term.terminal.bufnr, { force = true })
+					term:focus()
+				end,
+			}
+			local failures, creates, spawned, exits = {}, 0, 0, 0
+			local instance
+			instance = require("neoplane.terms.create_term"):new({
+				cmd = "read -r line; exit 1",
+				exit_policy = "restart",
+				on_failure = function(code) table.insert(failures, code) end,
+			}, function(event)
+				creates = creates + (event.type == "create" and 1 or 0)
+				if case.on_status and event.value == "failure" then
+					request[case.on_status](instance)
+				end
+			end, true, 0)
+			local terminal = instance.terminal
+			local on_exit, on_create = terminal.on_exit, terminal.on_create
+			terminal.on_create = function(...)
+				spawned = spawned + 1
+				on_create(...)
+			end
+			terminal.on_exit = function(...)
+				exits = exits + 1
+				on_exit(...)
+				if exits == 1 then
+					for _, name in ipairs(case.requests) do
+						request[name](instance)
+					end
+				end
+			end
+			vim.wait(20)
+			if case.before_exit then
+				request[case.before_exit](instance)
+			else
+				vim.api.nvim_chan_send(terminal.job_id, "\n")
+			end
+			wait_for(function() return exits > 0 end)
+			vim.wait(150)
+			result = {
+				spawned = spawned,
+				running = is_running(terminal.job_id),
+				exits = exits,
+				failures = failures,
+				creates = creates,
+			}
+		]],
+			{ case }
+		)
+		assert.same({
+			spawned = case.spawned,
+			running = case.spawned == 1,
+			exits = 1,
+			failures = case.failures or {},
+			creates = case.creates,
+		}, child.lua_get("result"))
+	end
+end
+
 T["create_term"]["restarts failed processes in the same buffer"] = function()
 	child.lua([[local marker = vim.fn.tempname()
 		local failures = {}
+		local events = {}
 		local instance = require("neoplane.terms.create_term"):new({
 			cmd = "test -e " .. marker .. " && cat || { touch " .. marker .. "; exit 1; }",
 			exit_policy = "restart",
 			on_failure = function(code) table.insert(failures, code) end,
-		}, function() end, true, 0)
+		}, function(event) table.insert(events, event) end, true, 0)
 		local first = { bufnr = instance.terminal.bufnr, job_id = instance.terminal.job_id }
 		wait_for(function() return instance.terminal.job_id ~= first.job_id end)
 		result = {
 			same_buffer = instance.terminal.bufnr == first.bufnr,
 			new_job_running = is_running(instance.terminal.job_id),
 			failures = failures,
+			statuses = of_types(events, { "status" }),
 		}
 	]])
 
-	assert.same({ same_buffer = true, new_job_running = true, failures = {} }, child.lua_get("result"))
+	assert.same({
+		same_buffer = true,
+		new_job_running = true,
+		failures = {},
+		statuses = { { type = "status", value = "failure", ended = false } },
+	}, child.lua_get("result"))
 end
 
 T["create_term"]["retains output and reports one failure when a restart cannot start"] = function()

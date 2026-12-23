@@ -45,7 +45,7 @@ local T = MiniTest.new_set({
 					upcoming = function()
 						return upcoming
 					end,
-					is_enabled = function() return enabled == true end,
+					mode = function() return mode or "off" end,
 					subscribe_auto = function()
 						return function() end
 					end,
@@ -120,9 +120,9 @@ T["shows the current default agent on the first line while open"] = function()
 		assert(vim.deep_equal(vim.api.nvim_win_get_cursor(0), { 3, 2 }), vim.inspect(vim.api.nvim_win_get_cursor(0)))
 		vim.fn.writefile({ "claude" }, state_dir .. "/neoplane/default-agent")
 		shows("auto mode: off (claude)")
-		enabled = true
+		mode = "night"
 		tasks_listener()
-		assert(header() == "auto mode: on (claude)", header())
+		assert(header() == "auto mode: night (claude)", header())
 		assert(vim.fn.maparg("/", "n", false, true).callback)()
 		local panel_buf = vim.fn.bufnr("#")
 		local input = vim.api.nvim_get_current_buf()
@@ -130,10 +130,10 @@ T["shows the current default agent on the first line while open"] = function()
 		vim.api.nvim_exec_autocmds("TextChangedI", { buffer = input })
 		vim.fn.writefile({ "codex" }, state_dir .. "/neoplane/default-agent")
 		assert(vim.wait(1000, function()
-			return vim.deep_equal(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false), { "auto mode: on (codex)", "No upcoming auto steps", "count: 0" })
+			return vim.deep_equal(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false), { "auto mode: night (codex)", "No upcoming auto steps", "count: 0" })
 		end), vim.inspect(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false)))
 		assert(vim.fn.maparg("<Esc>", "i", false, true).callback)()
-		assert(header() == "auto mode: on (codex)", header())
+		assert(header() == "auto mode: night (codex)", header())
 		vim.api.nvim_feedkeys("q", "x", false)
 		assert(watchers() == 0, watchers())
 		require("neoplane.auto_panel").toggle()
@@ -222,11 +222,11 @@ T["groups nested directories without changing task order"] = function()
 		}) do
 			table.insert(upcoming, { task = { parts = parts, path = "/" .. table.concat(parts, "/") .. "/task.md" }, step = { name = "plan" }, file = "/" .. table.concat(parts, "/") .. "/task.md", cwd = "/p/main" })
 		end
-		enabled = true
+		mode = "night"
 		working = { ["/alpha/nested/a/task.md"] = true, ["/beta/nested/a/task.md"] = true }
 		require("neoplane.auto_panel").toggle()
 		assert(vim.deep_equal(lines(), {
-			"auto mode: on",
+			"auto mode: night",
 			"alpha/",
 			"  nested/",
 			"●   a  plan  → main",

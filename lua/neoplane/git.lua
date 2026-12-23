@@ -2,17 +2,18 @@ local M = {}
 
 local config = require("neoplane.config")
 local paths = require("neoplane.terms.artifacts.paths")
+local system = require("neoplane.helpers.system")
 local dirs = config.dirs
 local projects = dirs.projects
 
+---Run `command`; a command that cannot start fails like one that exits with an error.
 local function run(command, callback)
-	vim.system(
-		command,
-		{ text = true },
-		vim.schedule_wrap(function(result)
-			callback(result.code == 0, result.code == 0 and result.stdout or result.stderr or result.stdout or "")
-		end)
-	)
+	system(command, { text = true }, function(result, err)
+		if not result then
+			return callback(false, err)
+		end
+		callback(result.code == 0, result.code == 0 and result.stdout or result.stderr or result.stdout or "")
+	end)
 end
 
 local function add_worktree(repo_root, worktree_path, branch, default_branch, callback)
@@ -55,7 +56,11 @@ local function obtain(repo, repo_dir, callback)
 		if vim.uv.fs_stat(clone_dir) then
 			return callback(clone_dir)
 		end
-		vim.fn.mkdir(repo_dir, "p")
+		local ok, err = pcall(vim.fn.mkdir, repo_dir, "p")
+		if not ok then
+			vim.notify("Failed to create " .. repo_dir .. ": " .. err, vim.log.levels.ERROR)
+			return callback(nil)
+		end
 		run({ "gh", "repo", "clone", repo, clone_dir }, function(cloned, output)
 			if not cloned then
 				vim.notify("Failed to clone " .. repo .. ": " .. output, vim.log.levels.ERROR)

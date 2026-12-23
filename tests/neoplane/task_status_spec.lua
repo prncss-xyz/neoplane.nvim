@@ -178,12 +178,25 @@ T["dependency blocking competes with task statuses by configuration order"] = fu
 			})
 		end
 		write("project/files/implementation.md", {})
+		local function dependency_blocked()
+			local names = {}
+			for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
+				if task.dependency_blocked then
+					table.insert(names, task.branch)
+				end
+			end
+			table.sort(names)
+			return table.concat(names, " ")
+		end
 		blocked = wait_for("project/early", "blocked")
 			and wait_for("project/later", "ready")
 			and wait_for("project/files", "review")
 			and wait_for("project/unknown", "custom")
+			and dependency_blocked() == "early files later unknown"
 		write("project/dependency/task.md", { "---", "status: done", "---" })
-		unblocked = wait_for("project/early", "inbox") and wait_for("project/dependency", "done")
+		unblocked = wait_for("project/early", "inbox")
+			and wait_for("project/dependency", "done")
+			and dependency_blocked() == ""
 		write("project/dependency/task.md", {})
 		reblocked = wait_for("project/early", "blocked") and wait_for("project/later", "ready")
 	]])

@@ -99,6 +99,32 @@ T["project index follows checkout and git marker creation and deletion"] = funct
 	]])
 end
 
+T["refresh calls back with everything written before the call, also during a rebuild"] = function()
+	child.lua([[
+		local seen = {}
+		local function observe(name)
+			tasks.refresh(function()
+				seen[name] = tasks.status(vim.fs.joinpath(folder, "task.md"))
+			end)
+		end
+		write("task.md", { "---", "status: initial", "---" })
+		observe("initial")
+		assert(vim.wait(3000, function() return seen.initial end))
+		local statuses = require("neoplane.terms.artifacts.statuses")
+		local resolve = statuses.resolve
+		statuses.resolve = function(...)
+			statuses.resolve = resolve
+			write("task.md", { "---", "status: second", "---" })
+			observe("second")
+			return resolve(...)
+		end
+		write("task.md", { "---", "status: first", "---" })
+		observe("first")
+		assert(vim.wait(3000, function() return seen.second end), vim.inspect(seen))
+		assert(vim.deep_equal(seen, { initial = "initial", first = "first", second = "second" }), vim.inspect(seen))
+	]])
+end
+
 T["listener errors are reported without preventing other listeners"] = function()
 	child.lua([[
 		local notifications = {}
