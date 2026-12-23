@@ -29,7 +29,7 @@ local T = MiniTest.new_set({
 					["github.com/other/sample"] = "https://github.com/other/sample",
 				}
 				default_branch = "main"
-				notifications, calls = {}, {}
+				notifications, calls, prompts = {}, {}, {}
 				vim.notify = function(message, level) table.insert(notifications, { message = message, level = level }) end
 				local system = vim.system
 				vim.system = function(command, opts, callback)
@@ -82,8 +82,14 @@ local T = MiniTest.new_set({
 					vim.fn.writefile({ branch }, vim.fs.joinpath(worktree, "README.md"))
 					return worktree
 				end
-				function clone(input)
-					vim.ui.input = function(_, callback) callback(input) end
+				function clone(input, answer)
+					vim.ui.input = function(opts, callback)
+						if vim.endswith(opts.prompt, "[y/N]: ") then
+							table.insert(prompts, opts.prompt)
+							return callback(answer)
+						end
+						callback(input)
+					end
 					require("neoplane.git").clone_github()
 					assert(vim.wait(5000, function()
 						return #notifications > 0 or vim.api.nvim_buf_get_name(0) ~= ""
@@ -460,6 +466,16 @@ T["ignores a blank or cancelled request"]["for request"] = function(request)
 	]],
 		{ request }
 	)
+end
+
+T["creates and opens nothing when creating the repository is declined"] = function()
+	child.lua([[
+		clone("me/unknown", "n")
+		assert_nothing_cloned()
+		assert(#prompts == 1, vim.inspect(prompts))
+		assert(#notifications == 1 and notifications[1].level == vim.log.levels.ERROR, vim.inspect(notifications))
+		assert(vim.api.nvim_buf_get_name(0) == "", vim.api.nvim_buf_get_name(0))
+	]])
 end
 
 T["opens an existing default branch directory"] = function()

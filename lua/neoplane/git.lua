@@ -46,7 +46,9 @@ local function add_worktree(repo_root, worktree_path, branch, default_branch, ca
 	end)
 end
 
---- Clone `repo` from GitHub into <repo_dir>/<default branch>, creating it upstream when missing.
+--- Clone `repo` from GitHub into <repo_dir>/<default branch>. When it cannot be looked up, notify why as an error
+--- and ask before creating it upstream as a public repository; without confirmation nothing is created and `callback`
+--- gets nil.
 --- @param repo string  user/repo or repo, or a URL, in a form gh accepts
 --- @param repo_dir string
 --- @param callback fun(checkout: string|nil)
@@ -99,19 +101,26 @@ local function obtain(repo, repo_dir, callback)
 			if exists then
 				return clone(config.default_branches[1], true)
 			end
-			run({ "gh", "repo", "create", repo, "--public" }, function(created, result)
-				if not created then
-					vim.notify("Failed to create repo " .. repo .. ": " .. result, vim.log.levels.ERROR)
+			vim.notify("Failed to look up repo " .. repo .. ": " .. vim.trim(output), vim.log.levels.ERROR)
+			local question = "Create " .. repo .. " as a public GitHub repository?"
+			require("neoplane.helpers.confirm")(question, function(confirmed)
+				if not confirmed then
 					return callback(nil)
 				end
-				clone(config.default_branches[1], true)
+				run({ "gh", "repo", "create", repo, "--public" }, function(created, result)
+					if not created then
+						vim.notify("Failed to create repo " .. repo .. ": " .. result, vim.log.levels.ERROR)
+						return callback(nil)
+					end
+					clone(config.default_branches[1], true)
+				end)
 			end)
 		end
 	)
 end
 
---- Find the default checkout of a project, cloning or creating its repo when missing. A direct repository is its own
---- default checkout.
+--- Find the default checkout of a project, cloning its repo when missing, or creating it once confirmed when it cannot
+--- be looked up (see `obtain`). A direct repository is its own default checkout.
 --- The repo comes from the `remote` frontmatter field of the project's artifact index.md.
 --- @param project string
 --- @param callback fun(checkout: string|nil)
@@ -130,7 +139,7 @@ function M.ensure_project(project, callback)
 end
 
 --- Create a missing <projects>/<repo>/<branch> worktree before using it,
---- cloning or creating the repo first when needed. Other paths are left alone.
+--- cloning the repo first when needed, or creating it once confirmed. Other paths are left alone.
 function M.ensure_worktree(dir, callback)
 	if vim.uv.fs_stat(dir) then
 		return callback(true)
@@ -307,7 +316,8 @@ end
 ---repository has no such worktree, an error is notified. Surrounding whitespace is trimmed from the request, an HTTP(S)
 ---URL of a page inside a repository on `github.com` or `www.github.com` is cut to the repository, and trailing slashes and
 ---a `.git` suffix are dropped. One that then names no repository, or whose only `/` were trailing ones, is refused with
----an error notification; an empty or blank one is ignored.
+---an error notification; an empty or blank one is ignored. A repository that cannot be looked up is only created once
+---confirmed (see `obtain`).
 function M.clone_github()
 	vim.ui.input({ prompt = "Github repo (user/repo or repo): " }, function(input)
 		local request = vim.trim(input or "")

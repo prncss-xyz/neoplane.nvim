@@ -15,7 +15,11 @@ local T = MiniTest.new_set({
 					default_branches = { "main", "master" },
 				}
 				calls, upstream = {}, nil
-				notifications = {}
+				notifications, prompts, answer = {}, {}, nil
+				vim.ui.input = function(opts, callback)
+					table.insert(prompts, opts.prompt)
+					callback(answer)
+				end
 				vim.notify = function(message) table.insert(notifications, message) end
 				local system = vim.system
 				vim.system = function(command, opts, callback)
@@ -23,13 +27,14 @@ local T = MiniTest.new_set({
 						return system(command, opts, callback)
 					end
 					table.insert(calls, table.concat(command, " "))
-					local code, stdout = 0, ""
+					local code, stdout, stderr = 0, "", ""
 					if command[1] == "gh" and command[3] == "view" then
 						code, stdout = upstream and 0 or 1, upstream or ""
+						stderr = upstream and "" or "error connecting to api.github.com\n"
 					elseif command[1] == "gh" and command[3] == "clone" then
 						vim.fn.mkdir(command[5], "p")
 					end
-					callback({ code = code, stdout = stdout, stderr = "" })
+					callback({ code = code, stdout = stdout, stderr = stderr })
 				end
 				git = require("neoplane.git")
 				function ensure(project)
@@ -65,11 +70,13 @@ T["an existing upstream is cloned into its default branch directory"] = function
 			"gh repo view someone/sample-repo --json defaultBranchRef -q .defaultBranchRef.name",
 			"gh repo clone someone/sample-repo " .. checkout,
 		}), vim.inspect(calls))
+		assert(#prompts == 0, vim.inspect(prompts))
 	]])
 end
 
-T["a missing upstream is created, cloned and given an initial commit"] = function()
+T["a failed lookup, once confirmed, creates, clones and gives an initial commit"] = function()
 	child.lua([[
+		answer = "y"
 		local checkout = vim.fs.joinpath(projects, "sample", "main")
 		assert(ensure("sample") == checkout)
 		assert(vim.deep_equal(calls, {
@@ -80,6 +87,25 @@ T["a missing upstream is created, cloned and given an initial commit"] = functio
 			"git -C " .. checkout .. " commit --allow-empty -m chore: initial commit",
 			"git -C " .. checkout .. " push -u origin main",
 		}), vim.inspect(calls))
+		assert(vim.deep_equal(prompts, { "Create sample as a public GitHub repository? [y/N]: " }), vim.inspect(prompts))
+		assert(vim.deep_equal(notifications, {
+			"Failed to look up repo sample: error connecting to api.github.com",
+		}), vim.inspect(notifications))
+	]])
+end
+
+T["a failed lookup, once declined, creates nothing"] = function()
+	child.lua([[
+		answer = "n"
+		assert(ensure("sample") == nil)
+		local done, ok = false, nil
+		git.ensure_worktree(vim.fs.joinpath(projects, "sample", "feature"), function(result) done, ok = true, result end)
+		assert(vim.wait(1000, function() return done end))
+		assert(ok == false)
+		local view = "gh repo view sample --json defaultBranchRef -q .defaultBranchRef.name"
+		assert(vim.deep_equal(calls, { view, view }), vim.inspect(calls))
+		assert(#prompts == 2, vim.inspect(prompts))
+		assert(not vim.uv.fs_stat(vim.fs.joinpath(projects, "sample")))
 	]])
 end
 
@@ -105,8 +131,11 @@ T["a command that cannot start is reported as a failure"] = function()
 			return system(command, ...)
 		end
 		vim.fn.writefile({ "---", "remote: someone/sample", "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
+		answer = "y"
 		assert(ensure("sample") == nil)
-		assert(#notifications == 1 and notifications[1]:find("ENOENT.*'gh'"), vim.inspect(notifications))
+		assert(#notifications == 2, vim.inspect(notifications))
+		assert(notifications[1]:find("look up.*ENOENT.*'gh'"), notifications[1])
+		assert(notifications[2]:find("create.*ENOENT.*'gh'"), notifications[2])
 	]])
 end
 
