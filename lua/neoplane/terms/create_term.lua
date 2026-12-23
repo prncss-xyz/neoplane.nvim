@@ -155,10 +155,12 @@ vim.api.nvim_create_autocmd("ExitPre", {
 })
 
 local function report_failed_end(term, exit_code, reason)
+	term.reporting_failure = true
 	term.send({ type = "status", value = "failure", ended = true })
 	if term.on_failure then
 		term.on_failure(exit_code, reason)
 	end
+	term.reporting_failure = false
 end
 
 ---@class neoplane.TermOpts
@@ -385,8 +387,10 @@ function Term:on_exit(terminal, _, exit_code)
 		local failed_first_start = self.start_failed and not self.attached_bufnr and not terminal.bufnr
 		self.restart_requested = false
 		self.kill_requested = false
-		if not should_restart and not failed_first_start and not self.retired and self.on_failure then
+		if not should_restart and not failed_first_start and not self.retired and not self.reporting_failure and self.on_failure then
+			self.reporting_failure = true
 			self.on_failure(exit_code)
+			self.reporting_failure = false
 		end
 		local reopen = self.reopen_after_restart and terminal:is_open()
 		self:schedule_follow_up(function()
@@ -423,6 +427,10 @@ function Term:on_exit(terminal, _, exit_code)
 			end
 		end)
 	end
+	local final_failure = exit_code ~= 0 and not should_restart
+	if final_failure then
+		self.reporting_failure = true
+	end
 	self.send({
 		type = "status",
 		value = exit_code == 0 and "success" or "failure",
@@ -430,8 +438,11 @@ function Term:on_exit(terminal, _, exit_code)
 	})
 	if exit_code == 0 and self.on_success then
 		self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
-	elseif exit_code ~= 0 and not should_restart and self.on_failure then
+	elseif final_failure and self.on_failure then
 		self.on_failure(exit_code)
+	end
+	if final_failure then
+		self.reporting_failure = false
 	end
 end
 
