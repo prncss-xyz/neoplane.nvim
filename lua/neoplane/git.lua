@@ -47,7 +47,7 @@ local function add_worktree(repo_root, worktree_path, branch, default_branch, ca
 end
 
 --- Clone `repo` from GitHub into <repo_dir>/<default branch>, creating it upstream when missing.
---- @param repo string  user/repo or repo, passed as-is to gh
+--- @param repo string  user/repo or repo, or a URL, in a form gh accepts
 --- @param repo_dir string
 --- @param callback fun(checkout: string|nil)
 local function obtain(repo, repo_dir, callback)
@@ -183,6 +183,13 @@ local function get_default_file(repo_dir, preferred_rel)
 	return repo_dir .. "/README.md"
 end
 
+---`repo` without trailing slashes and `.git` suffix.
+---@param repo string  Repository path, name or URL
+---@return string
+local function trim_repo_suffix(repo)
+	return (repo:gsub("/+$", ""):gsub("%.git$", ""))
+end
+
 ---The `host/owner/name` a remote URL points to, without credentials or port; nil when it has no such form, as for a
 ---local path.
 ---@param url string  URL with a scheme, or scp-like `[user@]host:owner/name`
@@ -196,7 +203,7 @@ local function remote_repo(url)
 		return nil
 	end
 	local host = authority:gsub("^.*@", ""):gsub(":%d*$", "")
-	local owner, name = path:gsub("/+$", ""):gsub("%.git$", ""):match("^([^/]+)/([^/]+)$")
+	local owner, name = trim_repo_suffix(path):match("^([^/]+)/([^/]+)$")
 	return owner and string.format("%s/%s/%s", host, owner, name)
 end
 
@@ -248,7 +255,7 @@ end
 
 ---Use the repository at `root` for `repo`, leaving it untouched, when its `origin` is the same GitHub repository and it
 ---has a checkout to open (see `existing_checkout`). Otherwise notify an error.
----@param repo string  user/repo or repo, passed as-is to gh
+---@param repo string  user/repo or repo, or a URL, in a form gh accepts
 ---@param root string
 ---@param callback fun(checkout: string|nil)
 local function reuse(repo, root, callback)
@@ -297,16 +304,24 @@ end
 ---Prompt for a GitHub repository, clone it into <projects>/<name>/<default branch> and open it. When
 ---<projects>/<name> is itself a repository, nothing is cloned: if its `origin` is the requested repository, it is opened
 ---as it is, at its default branch worktree when it is bare (see `existing_checkout`). Otherwise, or when a bare
----repository has no such worktree, an error is notified.
+---repository has no such worktree, an error is notified. Trailing slashes and a `.git` suffix are dropped from the
+---request. One that then names no repository, or whose only `/` were trailing ones, is refused with an error
+---notification; an empty one is ignored.
 function M.clone_github()
 	vim.ui.input({ prompt = "Github repo (user/repo or repo): " }, function(input)
 		if not input or input == "" then
 			return
 		end
+		local repo = trim_repo_suffix(input)
+		local name = vim.fs.basename(repo)
+		if name == "" or (input:find("/") and not repo:find("/")) then
+			vim.notify(string.format("Cannot clone %s: it names no repository", input), vim.log.levels.ERROR)
+			return
+		end
 
-		local repo_dir = vim.fs.joinpath(projects, vim.fs.basename(input))
+		local repo_dir = vim.fs.joinpath(projects, name)
 		local get_checkout = vim.uv.fs_stat(vim.fs.joinpath(repo_dir, ".git")) and reuse or obtain
-		get_checkout(input, repo_dir, function(checkout)
+		get_checkout(repo, repo_dir, function(checkout)
 			if checkout then
 				require("neoplane.helpers.file_windows").show(get_default_file(checkout))
 			end

@@ -22,6 +22,8 @@ local T = MiniTest.new_set({
 					["github.com/me/sample"] = "https://github.com/me/sample",
 					["github.com/me/old-name"] = "https://github.com/me/sample",
 					["ssh.github.com/me/sample"] = "https://github.com/me/sample",
+					["https://github.com/me/sample"] = "https://github.com/me/sample",
+					["git@github.com:me/sample"] = "https://github.com/me/sample",
 					["other/sample"] = "https://github.com/other/sample",
 					["github.com/other/sample"] = "https://github.com/other/sample",
 				}
@@ -335,17 +337,89 @@ T["a bare repository"]["is refused without a default branch worktree of its own"
 	)
 end
 
-T["clones into the default branch directory when there is no repository"] = function()
-	child.lua([[
-		clone("me/sample")
+T["reuses the repository named by a request with trailing slashes or a .git suffix"] = MiniTest.new_set({
+	parametrize = {
+		{ "https://github.com/me/sample.git" },
+		{ "git@github.com:me/sample.git" },
+		{ "https://github.com/me/sample/" },
+		{ "https://github.com/me/sample.git/" },
+		{ "me/sample/" },
+		{ "me/sample.git" },
+		{ "me/sample.git//" },
+	},
+})
+
+T["reuses the repository named by a request with trailing slashes or a .git suffix"]["for request"] = function(request)
+	child.lua(
+		[[
+		init("git@github.com:me/sample.git")
+		clone(...)
+		assert_reused()
+		assert(not vim.uv.fs_stat(root .. ".git"))
+	]],
+		{ request }
+	)
+end
+
+T["clones into the default branch directory when there is no repository"] = MiniTest.new_set({
+	parametrize = {
+		{ "me/sample", "me/sample" },
+		{ "me/sample/", "me/sample" },
+		{ "me/sample.git", "me/sample" },
+		{ "https://github.com/me/sample.git", "https://github.com/me/sample" },
+		{ "https://github.com/me/sample.git/", "https://github.com/me/sample" },
+		{ "git@github.com:me/sample.git", "git@github.com:me/sample" },
+	},
+})
+
+T["clones into the default branch directory when there is no repository"]["for request"] = function(request, repo)
+	child.lua(
+		[[
+		local request, repo = ...
+		clone(request)
 		local checkout = vim.fs.joinpath(root, "main")
 		assert(vim.api.nvim_buf_get_name(0) == vim.fs.joinpath(checkout, "README.md"))
 		assert(#notifications == 0, vim.inspect(notifications))
 		assert(vim.deep_equal(calls, {
-			"gh repo view me/sample --json defaultBranchRef -q .defaultBranchRef.name",
-			"gh repo clone me/sample " .. checkout,
+			"gh repo view " .. repo .. " --json defaultBranchRef -q .defaultBranchRef.name",
+			"gh repo clone " .. repo .. " " .. checkout,
 		}), vim.inspect(calls))
-	]])
+	]],
+		{ request, repo }
+	)
+end
+
+T["refuses a request naming no repository"] = MiniTest.new_set({
+	parametrize = { { "octocat/" }, { "https://" }, { "sample/" }, { "/" }, { ".git" } },
+})
+
+T["refuses a request naming no repository"]["for request"] = function(request)
+	child.lua(
+		[[
+		local request = ...
+		vim.ui.input = function(_, callback) callback(request) end
+		require("neoplane.git").clone_github()
+		assert(#calls == 0, vim.inspect(calls))
+		assert(#notifications == 1 and notifications[1].level == vim.log.levels.ERROR, vim.inspect(notifications))
+		assert(notifications[1].message:find(request, 1, true), notifications[1].message)
+	]],
+		{ request }
+	)
+end
+
+T["ignores an empty or cancelled request"] = MiniTest.new_set({ parametrize = { { "" }, { vim.NIL } } })
+
+T["ignores an empty or cancelled request"]["for request"] = function(request)
+	child.lua(
+		[[
+		local request = ...
+		vim.ui.input = function(_, callback) callback(request ~= vim.NIL and request or nil) end
+		require("neoplane.git").clone_github()
+		assert(#calls == 0, vim.inspect(calls))
+		assert(#notifications == 0, vim.inspect(notifications))
+	]],
+		{ request }
+	)
 end
 
 T["opens an existing default branch directory"] = function()
