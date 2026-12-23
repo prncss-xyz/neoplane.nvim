@@ -293,6 +293,7 @@ local function make_item(item, cb, requested_instance, forking)
 	else
 		reserve_instance(item, requested_instance)
 	end
+	local reserved_item = item
 	assert(type(item.key) == "string" and item.key ~= "", "Cannot spawn an ad-hoc terminal without a key")
 	item.cwd = type(item.cwd) == "string" and item.cwd or vim.fn.getcwd()
 	local function spawn()
@@ -304,7 +305,7 @@ local function make_item(item, cb, requested_instance, forking)
 			end
 			local continue = start_guard.wrap(forking, function(next_item, err)
 				if err then
-					release_instance(item)
+					release_instance(reserved_item)
 					abandon(forking, item.on_failure, err, true)
 					return
 				end

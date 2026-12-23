@@ -306,6 +306,51 @@ T["start"]["starts a fork under its reserved number when the count names it or a
 	MiniTest.expect.equality(result.started, result.reserved)
 end
 
+T["start"]["frees the number when a middleware errors after another replaced the item"] = function()
+	local started = child.lua([[
+		local started, middleware_err = {}, "middleware refused"
+		package.loaded["neoplane.terms.create_term"] = {
+			new = function(_, opts)
+				started[opts.cmd] = opts.instance_count
+				return { focus = function() end, is_in_view = function() return false end }
+			end,
+		}
+		package.loaded["neoplane.config"] = { on_status = function() end, middlewares = { "replace", "fail" } }
+		package.loaded["neoplane.middlewares.replace"] = function(item)
+			return vim.tbl_extend("force", {}, item)
+		end
+		package.loaded["neoplane.middlewares.fail"] = function(item, continue)
+			if middleware_err then
+				return continue(nil, middleware_err)
+			end
+			return item
+		end
+		package.loaded["neoplane.terms.get_commands"] = {
+			get_commands = function(_, _, callback) callback({}) end,
+		}
+		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return nil end }
+		package.loaded["neoplane.put.path"] = { display = function(path) return path end }
+		package.loaded["neoplane.git"] = { ensure_worktree = function(_, callback) callback(true) end }
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local terms = require("neoplane.terms")
+		local function start(key)
+			terms.start({
+				key = key,
+				cmd = key,
+				cmd_expanded = true,
+				cwd = "/tmp",
+				hidden = true,
+				on_failure = function() end,
+			})
+		end
+		start("refused")
+		middleware_err = nil
+		start("next")
+		return started
+	]])
+	MiniTest.expect.equality(started, { next = 2 })
+end
+
 T["start"]["reports through on_failure every start that ends before a term exists"] = function()
 	local failures = child.lua([[
 		local worktree_results, middleware_err = {}, nil
