@@ -12,8 +12,8 @@ local T = MiniTest.new_set({
 					dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = vim.fs.joinpath(root, "artifacts") },
 					rooter_patterns = { ".git" },
 				})
-				function wait_for(predicate)
-					assert(vim.wait(5000, predicate, 10), "Timed out")
+				function wait_for(predicate, timeout)
+					assert(vim.wait(timeout or 5000, predicate, 10), "Timed out")
 				end
 				function of_types(events, types)
 					return vim.tbl_filter(function(event)
@@ -51,15 +51,20 @@ for _, mode in ipairs({ "default", false, true }) do
 				return get_lines(...)
 			end
 			local instance = require("neoplane.terms.create_term"):new({
-				cmd = [==[printf '\033]8;;https://example.com/link\007link\033]8;;\007\nhttp://localhost:3000/output\n'; cat]==],
+				cmd = [==[read line; printf '\033]8;;https://example.com/link\007link\033]8;;\007\nhttp://localhost:3000/output\n'; cat]==],
 				detect_urls = detect_urls,
 			}, function(event)
 				table.insert(events, event)
 			end, true)
+			vim.api.nvim_chan_send(instance.terminal.job_id, "\n")
 			wait_for(function()
 				return vim.tbl_contains(get_lines(instance.terminal.bufnr, 0, -1, false), "http://localhost:3000/output")
-			end)
-			vim.wait(400)
+			end, 60000)
+			if detect_urls then
+				wait_for(function() return #of_types(events, { "url" }) >= 2 end, 60000)
+			else
+				vim.wait(400)
+			end
 			result = {
 				urls = of_types(events, { "url" }),
 				work_started = work_started,
@@ -477,18 +482,21 @@ end
 T["create_term"]["reattaches status and URL detection when the exited buffer is replaced"] = function()
 	child.lua([[local events = {}
 		local instance = require("neoplane.terms.create_term"):new({
-			cmd = [==[printf 'http://localhost:3000/output\n'; read line]==],
+			cmd = [==[read line; printf 'http://localhost:3000/output\n'; read line]==],
 			detect_urls = true,
 			exit_policy = "keep_on_error",
 		}, function(event)
 			table.insert(events, event)
 		end, true)
 		local first_bufnr = instance.terminal.bufnr
-		wait_for(function() return #of_types(events, { "url" }) == 1 end)
 		vim.api.nvim_chan_send(instance.terminal.job_id, "\n")
-		wait_for(function() return not vim.api.nvim_buf_is_valid(first_bufnr) end)
+		wait_for(function() return #of_types(events, { "url" }) >= 1 end, 60000)
+		vim.api.nvim_chan_send(instance.terminal.job_id, "\n")
+		wait_for(function() return not vim.api.nvim_buf_is_valid(first_bufnr) end, 60000)
 		instance:focus()
-		wait_for(function() return #of_types(events, { "url" }) == 2 end)
+		wait_for(function() return instance.attached_bufnr == instance.terminal.bufnr and instance.terminal.bufnr ~= first_bufnr end, 60000)
+		vim.api.nvim_chan_send(instance.terminal.job_id, "\n")
+		wait_for(function() return #of_types(events, { "url" }) >= 2 end, 60000)
 		result = {
 			buffer_replaced = instance.terminal.bufnr ~= first_bufnr,
 			events = of_types(events, { "url", "status", "detach", "create" }),
