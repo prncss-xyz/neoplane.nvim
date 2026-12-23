@@ -262,7 +262,7 @@ T["upcoming searches each task once, reads Git once per checkout and sees later 
 				return { step = item.step.name, checkouts = item.checkouts, cwd = item.cwd or false }
 			end, result)
 		end
-		local reads = { ["branch main"] = 2, ["config main"] = 2, ["branch other"] = 1, ["config other"] = 2 }
+		local reads = { ["branch main"] = 1, ["config main"] = 1, ["branch other"] = 1, ["config other"] = 1 }
 		local result = upcoming()
 		assert(vim.deep_equal(result, {}), vim.inspect(result))
 		assert(vim.deep_equal(calls, reads), vim.inspect(calls))

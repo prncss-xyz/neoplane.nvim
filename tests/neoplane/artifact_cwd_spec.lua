@@ -398,7 +398,7 @@ T["checkout scans reuse git queries and refresh between scans"] = function()
 		local resolve = paths.checkout_resolver()
 		assert(vim.deep_equal(resolve(first), { repo }))
 		local initial_calls = calls
-		assert(initial_calls == 3, tostring(initial_calls))
+		assert(initial_calls == 2, tostring(initial_calls))
 		assert(vim.deep_equal(resolve(second), expected_second))
 		assert(vim.deep_equal(resolve(vim.fs.dirname(first)), { repo }))
 		assert(calls == initial_calls)

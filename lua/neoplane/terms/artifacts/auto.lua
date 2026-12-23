@@ -263,12 +263,12 @@ end
 function M.upcoming()
 	local paths = require("neoplane.terms.artifacts.paths")
 	local commands = require("neoplane.terms.artifacts.commands")
-	local resolve = paths.checkout_resolver()
 	local branches = {}
 	local function current_branch(checkout)
 		branches[checkout] = branches[checkout] or { paths.current_branch(checkout) }
 		return branches[checkout][1]
 	end
+	local resolve = paths.checkout_resolver(current_branch)
 	local validated = false
 	local function auto_step(task)
 		if paused(task) or settled(task) then

@@ -57,8 +57,11 @@ local function merge_group(entry)
 	return entry.task.project .. " → " .. (entry.target or "?")
 end
 
-local function create_merge_rows(entries, filter)
-	local precedes = require("neoplane.terms.artifacts.tasks").precedes
+local function merge_entries()
+	local tasks = require("neoplane.terms.artifacts.tasks")
+	local entries = vim.tbl_filter(function(entry)
+		return entry.state ~= "skipped"
+	end, require("neoplane.terms.artifacts.merge_queue").entries(tasks.get()))
 	table.sort(entries, function(left, right)
 		if merge_group(left) ~= merge_group(right) then
 			return merge_group(left) < merge_group(right)
@@ -66,8 +69,12 @@ local function create_merge_rows(entries, filter)
 		if left.state ~= right.state then
 			return left.state == "running"
 		end
-		return precedes(left.task.parts, right.task.parts)
+		return tasks.precedes(left.task.parts, right.task.parts)
 	end)
+	return entries
+end
+
+local function create_merge_rows(entries, filter)
 	local items = panel_utils.filter_rows(
 		vim.tbl_map(function(entry)
 			local details = "  " .. entry.state .. (entry.reason and "  " .. entry.reason or "")
@@ -98,17 +105,14 @@ local function create_merge_rows(entries, filter)
 	return rows, #items
 end
 
-local function render()
+---Draw the steps and merges of the last `render` through the current filter.
+local function draw()
 	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
 		return
 	end
-	local auto = require("neoplane.terms.artifacts.auto")
-	local rows, count = create_rows(auto.upcoming(), state.filter, require("neoplane.terms.artifacts.active"))
-	local merges = vim.tbl_filter(function(entry)
-		return entry.state ~= "skipped"
-	end, require("neoplane.terms.artifacts.merge_queue").entries(require("neoplane.terms.artifacts.tasks").get()))
-	local merge_rows, merge_count = create_merge_rows(merges, state.filter)
-	local header = "auto mode: " .. auto.mode()
+	local rows, count = create_rows(state.upcoming, state.filter, require("neoplane.terms.artifacts.active"))
+	local merge_rows, merge_count = create_merge_rows(state.merges, state.filter)
+	local header = "auto mode: " .. require("neoplane.terms.artifacts.auto").mode()
 	local agent = require("neoplane.agent_selection").default()
 	if agent then
 		header = header .. " (" .. agent .. ")"
@@ -144,6 +148,16 @@ local function render()
 	panel_utils.highlight_filter(state, namespace)
 end
 
+---Compute the upcoming steps and the merges, which reads Git, then draw them.
+local function render()
+	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
+		return
+	end
+	state.upcoming = require("neoplane.terms.artifacts.auto").upcoming()
+	state.merges = merge_entries()
+	draw()
+end
+
 local function open_selected()
 	local selected = state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
 	if selected and selected.file then
@@ -154,7 +168,13 @@ end
 local function filter_panel()
 	local panel = state
 	panel_utils.open_filter(panel, {
-		render = render,
+		render = function()
+			if panel.merges then
+				draw()
+			else
+				render()
+			end
+		end,
 		valid = function()
 			return state == panel
 		end,

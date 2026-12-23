@@ -258,19 +258,38 @@ function M.folder_branches(folder)
 	return unique(branches)
 end
 
-local function config_values(checkout, key)
-	local output = vim.fn.systemlist({ "git", "-C", checkout, "config", "--local", "--get-all", key })
-	return vim.v.shell_error == 0 and output or {}
+---Artifact sources and folders linked to `branch`, as stored, read with one Git call. A value with newlines counts
+---as one link per line, and a lone empty value as none.
+---@param checkout string
+---@param branch string
+---@return string[] sources
+---@return string[] folders
+local function link_values(checkout, branch)
+	local pattern = "\\.neoterm-artifact(s|-source)$"
+	local output = vim.fn.system({ "git", "-C", checkout, "config", "--local", "--null", "--get-regexp", pattern })
+	if vim.v.shell_error ~= 0 then
+		return {}, {}
+	end
+	local function values(name)
+		local result = {}
+		for record in output:gmatch("[^\1]+") do
+			local key, value = record:match("^([^\n]*)\n?(.*)$")
+			if key == "branch." .. branch .. "." .. name then
+				table.insert(result, value)
+			end
+		end
+		local text = table.concat(result, "\n")
+		return text == "" and {} or vim.split(text, "\n", { plain = true })
+	end
+	return values("neoterm-artifact-source"), values("neoterm-artifacts")
 end
 
-local function links(checkout)
-	local branch = M.current_branch(checkout)
+local function links(checkout, current_branch)
+	local branch = (current_branch or M.current_branch)(checkout)
 	if not branch then
 		return {}, {}
 	end
-	local key = "branch." .. branch
-	local sources = config_values(checkout, key .. ".neoterm-artifact-source")
-	local folders = config_values(checkout, key .. ".neoterm-artifacts")
+	local sources, folders = link_values(checkout, branch)
 	return unique_locations(sources), unique_locations(folders)
 end
 
@@ -287,7 +306,8 @@ function M.link(checkout, folder, source)
 	local branch = assert(M.current_branch(checkout), "Artifact checkout must have a branch")
 	local key = "branch." .. branch .. (source and ".neoterm-artifact-source" or ".neoterm-artifacts")
 	local value = vim.fs.abspath(source or folder)
-	for _, existing in ipairs(config_values(checkout, key)) do
+	local sources, folders = link_values(checkout, branch)
+	for _, existing in ipairs(source and sources or folders) do
 		if location_key(existing) == location_key(value) then
 			return
 		end
@@ -511,12 +531,16 @@ function M.checkouts(path)
 	return checkouts(path, links)
 end
 
-function M.checkout_resolver()
+---`checkouts` for several paths, reading the links of each checkout once. `current_branch` replaces
+---`M.current_branch`, so the caller can share its own cached branch reads.
+---@param current_branch? fun(checkout: string): string?
+---@return fun(path: string): string[]
+function M.checkout_resolver(current_branch)
 	local cache = {}
 	return function(path)
 		return checkouts(path, function(checkout)
 			if cache[checkout] == nil then
-				cache[checkout] = { links(checkout) }
+				cache[checkout] = { links(checkout, current_branch) }
 			end
 			return unpack(cache[checkout])
 		end)
