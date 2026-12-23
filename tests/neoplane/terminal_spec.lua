@@ -1035,6 +1035,42 @@ T["without_autohide keeps the float host open and restores autohide after an err
 	assert.same({ kept = true, ok = false, err = "boom", hidden = true }, child.lua_get("result"))
 end
 
+T["a background job start returning zero deletes its fresh buffer"] = function()
+	child.lua([[
+		local terminal = Terminal.new({ cmd = "cat" })
+		local jobstart = vim.fn.jobstart
+		local bufnr
+		vim.fn.jobstart = function()
+			bufnr = vim.api.nvim_get_current_buf()
+			return 0
+		end
+		pcall(function() terminal:spawn() end)
+		vim.fn.jobstart = jobstart
+		result = { deleted = not vim.api.nvim_buf_is_valid(bufnr),
+			cleared = terminal.bufnr == nil, unregistered = Terminal.find(bufnr) == nil }
+	]])
+	local result = child.lua_get("result")
+	assert.same(true, result.deleted)
+	assert.same(true, result.cleared)
+	assert.same(true, result.unregistered)
+end
+
+T["a failed background job start preserves a reused buffer and raises the error"] = function()
+	child.lua([[
+		local terminal = Terminal.new({ cmd = "cat" })
+		terminal:spawn()
+		local bufnr = terminal.bufnr
+		local jobstart = vim.fn.jobstart
+		vim.fn.jobstart = function() error("jobstart failed", 0) end
+		local ok, err = pcall(function() terminal:spawn() end)
+		vim.fn.jobstart = jobstart
+		result = { ok = ok, error_reported = tostring(err):find("jobstart failed", 1, true) ~= nil, retained = terminal.bufnr == bufnr
+			and vim.api.nvim_buf_is_valid(bufnr) and Terminal.find(bufnr) == terminal }
+		terminal:shutdown()
+	]])
+	assert.same({ ok = false, error_reported = true, retained = true }, child.lua_get("result"))
+end
+
 T["moving focus to another float leaves the float host open"] = function()
 	child.lua([[
 		local terminal = Terminal.new({ cmd = "cat" })

@@ -13,7 +13,7 @@ local filetype = "neoplane-terminal"
 ---@field on_open? fun(terminal: neoplane.Terminal)
 ---@field on_create? fun(terminal: neoplane.Terminal)
 ---@field on_exit? fun(terminal: neoplane.Terminal, job_id: integer, exit_code: integer)
----@field on_start_failure? fun(reason: string) reports a job that cannot start; a fresh buffer is deleted so the next open retries, while a reused buffer is retained; without it, starting raises instead
+---@field on_start_failure? fun(reason: string) reports a job that cannot start; a fresh buffer is deleted so the next open retries, while a reused buffer is retained; without it, starting raises instead; a background start deletes a fresh buffer and retains a reused buffer
 
 ---@class neoplane.Terminal: neoplane.TerminalOpts
 ---@field dir string
@@ -98,7 +98,7 @@ end
 
 ---@return boolean started false when the job could not start and `on_start_failure` is set
 ---@return string? reason why the job could not start
-local function start(terminal)
+local function start(terminal, cleanup_on_failure)
 	local bufnr = terminal.bufnr
 	local function jobstart()
 		return vim.api.nvim_buf_call(bufnr, function()
@@ -123,7 +123,16 @@ local function start(terminal)
 		end
 		terminal.job_id = job_id
 	else
-		terminal.job_id = jobstart()
+		local ok, job_id = pcall(jobstart)
+		if not ok or job_id <= 0 then
+			if cleanup_on_failure then
+				cleanup_on_failure()
+			end
+			if not ok then
+				error(job_id, 0)
+			end
+		end
+		terminal.job_id = job_id
 		assert(terminal.job_id > 0, "Failed to start terminal job")
 	end
 	vim.bo[bufnr].filetype = filetype
@@ -147,7 +156,9 @@ function Terminal:spawn()
 	if not reused then
 		create_buffer(self)
 	end
-	local started, reason = start(self)
+	local started, reason = start(self, not reused and function()
+		self:shutdown()
+	end or nil)
 	if not started then
 		report_start_failure(self, reason, reused)
 	end

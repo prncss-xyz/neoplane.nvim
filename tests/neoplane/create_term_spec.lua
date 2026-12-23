@@ -971,6 +971,65 @@ T["create_term"]["a hidden start whose job cannot start reports the reason and l
 	assert.same(true, result.retried)
 end
 
+T["create_term"]["a hidden start without on_failure releases its number and buffer when the job cannot start"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		require("neoplane.git").ensure_worktree = function(_, callback) callback(true) end
+		local terms = require("neoplane.terms")
+		local cwd = vim.fs.joinpath(root, "missing")
+		local windows, buffers = vim.api.nvim_list_wins(), vim.api.nvim_list_bufs()
+		local attempts = {}
+		for _ = 1, 2 do
+			local ok, err = pcall(terms.start, { key = "hidden", cmd = "cat", cmd_expanded = true,
+				cwd = cwd, hidden = true, instance_count = 7 })
+			table.insert(attempts, { ok = ok, err = tostring(err),
+				same_windows = vim.deep_equal(windows, vim.api.nvim_list_wins()),
+				same_buffers = vim.deep_equal(buffers, vim.api.nvim_list_bufs()) })
+		end
+		vim.fn.mkdir(cwd, "p")
+		local ok = pcall(terms.start, { key = "hidden", cmd = "cat", cmd_expanded = true,
+			cwd = cwd, hidden = true, instance_count = 7 })
+		local listed = false
+		terms.read(7, { len = 1 }, function() listed = true end)
+		result = { attempts = attempts, retried = ok and listed }
+	]])
+	local result = child.lua_get("result")
+	for _, attempt in ipairs(result.attempts) do
+		assert.same(false, attempt.ok)
+		assert(attempt.err:find("expected valid directory", 1, true), attempt.err)
+		assert.same(true, attempt.same_windows)
+		assert.same(true, attempt.same_buffers)
+	end
+	assert.same(true, result.retried)
+end
+
+T["create_term"]["a failed hidden start releases its forking item and fresh buffer"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		require("neoplane.git").ensure_worktree = function(_, callback) callback(true) end
+		local terms = require("neoplane.terms")
+		local cwd = vim.fs.joinpath(root, "missing")
+		local windows, buffers = vim.api.nvim_list_wins(), vim.api.nvim_list_bufs()
+		local forking = terms.fork({ name = "hidden" })
+		local number = forking.instance_count
+		local ok, err = pcall(terms.start, { key = "hidden", cmd = "cat", cmd_expanded = true,
+			cwd = cwd, hidden = true }, forking)
+		vim.wait(50)
+		local next_fork = terms.fork({ name = "next" })
+		result = { ok = ok, err = tostring(err), reused = next_fork.instance_count == number,
+			same_windows = vim.deep_equal(windows, vim.api.nvim_list_wins()),
+			same_buffers = vim.deep_equal(buffers, vim.api.nvim_list_bufs()) }
+	]])
+	local result = child.lua_get("result")
+	assert.same(false, result.ok)
+	assert(result.err:find("expected valid directory", 1, true), result.err)
+	assert.same(true, result.reused)
+	assert.same(true, result.same_windows)
+	assert.same(true, result.same_buffers)
+end
+
 T["create_term"]["retains output and reports one failure when a restart cannot start"] = function()
 	child.lua([[
 		local dir = vim.fn.tempname()
