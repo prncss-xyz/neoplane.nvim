@@ -195,13 +195,13 @@ T["accept flushes pending input and handles no matches"] = function()
 	]=])
 end
 
-local function setup_beside_window(split, winbar, height)
+local function setup_beside_window(split, winbar, height, count)
 	child.lua("vim.cmd(...)", { split or "leftabove vsplit" })
 	child.lua("vim.wo.winbar = ...", { winbar or "" })
 	if height then
 		child.lua("vim.api.nvim_win_set_height(0, ...)", { height })
 	end
-	setup()
+	setup(count)
 	child.lua([=[
 		popup = vim.api.nvim_get_current_win()
 		function assert_popup_fits_panel()
@@ -266,6 +266,31 @@ T["the popup follows a resize of its panel window and of the editor"] = function
 	end
 end
 
+T["the popup follows its panel's winbar while open"] = function()
+	setup_beside_window(nil, nil, nil, 60)
+	child.lua([=[
+		for _ = 1, 39 do press("<C-n>") end
+		for _, winbar in ipairs({ "bar", "", "bar", "" }) do
+			vim.wo[panel.win].winbar = winbar
+			assert(vim.wait(500, function()
+				return vim.api.nvim_win_get_config(popup).row == vim.fn.getwininfo(panel.win)[1].height - 3
+			end))
+			assert_popup_fits_panel()
+			assert_selected_above_popup()
+		end
+		vim.api.nvim_set_current_win(panel.win)
+		vim.fn.winrestview({ topline = 1, lnum = 5 })
+		local view = panel_view()
+		vim.wo[panel.win].winbar = "bar"
+		assert(vim.wait(500, function()
+			return vim.api.nvim_win_get_config(popup).row == vim.fn.getwininfo(panel.win)[1].height - 3
+		end))
+		assert(vim.deep_equal(panel_view(), view))
+		assert_popup_fits_panel()
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]=])
+end
+
 T["the popup keeps a column when its panel window is squeezed to no width"] = function()
 	setup_beside_window()
 	child.lua([=[
@@ -288,6 +313,7 @@ T["the popup stops following resizes once it is closed"] = function()
 		child.lua([=[
 			assert(not vim.api.nvim_win_is_valid(popup))
 			assert(resize_handlers() == 0)
+			assert(#vim.api.nvim_get_autocmds({ event = "OptionSet", pattern = "winbar" }) == 0)
 		]=])
 	end
 end

@@ -188,13 +188,21 @@ function M.open_filter(panel, options)
 		end
 	end
 	local lifecycle = vim.api.nvim_create_augroup("neoplane_filter_" .. input, {})
+	local function update_popup()
+		if vim.api.nvim_win_is_valid(popup) and vim.api.nvim_win_is_valid(panel.win) then
+			vim.api.nvim_win_set_config(popup, popup_geometry())
+			reveal_selected(panel)
+		end
+	end
 	vim.api.nvim_create_autocmd("WinResized", {
 		group = lifecycle,
+		callback = update_popup,
+	})
+	vim.api.nvim_create_autocmd("OptionSet", {
+		group = lifecycle,
+		pattern = "winbar",
 		callback = function()
-			if vim.api.nvim_win_is_valid(popup) and vim.api.nvim_win_is_valid(panel.win) then
-				vim.api.nvim_win_set_config(popup, popup_geometry())
-				reveal_selected(panel)
-			end
+			vim.schedule(update_popup)
 		end,
 	})
 	vim.api.nvim_create_autocmd("WinEnter", {
