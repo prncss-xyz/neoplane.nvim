@@ -3,7 +3,7 @@ local M = {}
 local config = require("neoplane.config")
 local templates = require("neoplane.term_templates")
 
-function M.get_commands(filter, cwd, callback, prefer_direct, forking)
+function M.get_commands(filter, cwd, callback, prefer_direct, forking, on_failure)
 	cwd = cwd or vim.fn.getcwd()
 	local commands = vim.deepcopy(config.commands)
 	local function matching(all_commands)
@@ -45,7 +45,7 @@ function M.get_commands(filter, cwd, callback, prefer_direct, forking)
 		steps = require("neoplane.terms.artifacts.steps").all(),
 	}, function(all_commands)
 		callback(matching(all_commands))
-	end, forking)
+	end, forking, on_failure)
 end
 
 return M

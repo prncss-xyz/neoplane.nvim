@@ -60,4 +60,22 @@ T["agent templates can use the default agent"] = function()
 	]])
 end
 
+T["a deferred template continuation error reaches the start failure callback"] = function()
+	child.lua([[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		package.preload["neoplane.templates.deferred_test"] = function()
+			return function(_, done) vim.schedule(function() done({ { name = "test", cmd = "test" } }) end) end
+		end
+		local failures = {}
+		vim.v.errmsg = ""
+		require("neoplane.term_templates").add_commands({}, { "deferred_test" }, {}, function() error("continuation failed") end, nil, function(code, reason)
+			assert(code == nil)
+			table.insert(failures, reason)
+		end)
+		assert(vim.wait(1000, function() return #failures == 1 end))
+		assert(failures[1]:find("continuation failed", 1, true), vim.inspect(failures))
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]])
+end
+
 return T

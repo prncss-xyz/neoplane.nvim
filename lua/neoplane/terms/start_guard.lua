@@ -12,12 +12,13 @@ function M.fail(forking, reason)
 end
 
 ---Wrap `callback`, a continuation of the start of `forking`: an error it raises ends that start. The error is then
----raised again, unless auto mode reported it. Without a forking item, `callback` is returned as is.
+---reported through `on_failure` if given, or raised again unless auto mode reported it.
 ---@param forking? table
 ---@param callback function
+---@param on_failure? fun(exit_code: integer|nil, reason: string|nil)
 ---@return function
-function M.wrap(forking, callback)
-	if forking == nil then
+function M.wrap(forking, callback, on_failure)
+	if forking == nil and on_failure == nil then
 		return callback
 	end
 	return function(...)
@@ -25,7 +26,10 @@ function M.wrap(forking, callback)
 		if ok then
 			return result
 		end
-		if not M.fail(forking, tostring(result)) then
+		local reported = M.fail(forking, tostring(result))
+		if on_failure then
+			on_failure(nil, tostring(result))
+		elseif not reported then
 			error(result, 0)
 		end
 	end

@@ -278,9 +278,6 @@ local function abandon(forking, on_failure, reason, loud)
 	end
 end
 
----@param forking? table
----@param on_failure? fun(exit_code: integer|nil, reason: string|nil)
----@param instance_count integer
 local function abandon_taken_instance(forking, on_failure, instance_count)
 	abandon(forking, on_failure, string.format("Terminal instance %d already exists", instance_count), true)
 end
@@ -289,6 +286,15 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 	local function refusal_handler()
 		return query_on_failure or item.on_failure
 	end
+	local report_failure = refusal_handler()
+	local reserved_item
+	local function failure(code, reason)
+		if not item.term then
+			release_instance(reserved_item or item)
+		end
+		report_failure(code, reason)
+	end
+	local on_failure = report_failure and failure or nil
 	local unattended = item.auto_launch and require("neoplane.terms.artifacts.auto").is_unattended()
 	if item.confirm == true and not unattended then
 		return require("neoplane.helpers.confirm")(
@@ -300,7 +306,7 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 				end
 				local confirmed_item = vim.tbl_extend("force", item, { confirm = false })
 				make_item(confirmed_item, cb, requested_instance, query_on_failure, forking)
-			end)
+			end, on_failure)
 		)
 	end
 	item.status = item.status or "idle"
@@ -312,7 +318,7 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 	else
 		reserve_instance(item, requested_instance)
 	end
-	local reserved_item = item
+	reserved_item = item
 	assert(type(item.key) == "string" and item.key ~= "", "Cannot spawn an ad-hoc terminal without a key")
 	item.cwd = type(item.cwd) == "string" and item.cwd or vim.fn.getcwd()
 	local function spawn()
@@ -334,7 +340,7 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 				end
 				item = next_item
 				apply(index + 1)
-			end)
+			end, on_failure)
 			local next_item = require("neoplane.middlewares." .. name)(item, continue)
 			if next_item then
 				continue(next_item)
@@ -347,7 +353,7 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 			return item.cmd(start_guard.wrap(forking, function(cmd)
 				item.cmd = cmd
 				spawn()
-			end))
+			end, on_failure))
 		end
 		spawn()
 	end
@@ -368,7 +374,7 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 				release_instance(item)
 				abandon(forking, refusal_handler(), "no worktree at " .. item.cwd)
 			end
-		end)
+		end, on_failure)
 	)
 end
 
@@ -422,7 +428,7 @@ local function without_query_options(query)
 	return item
 end
 
-local function get_query_commands(query, filter, callback, prefer_direct, forking)
+local function get_query_commands(query, filter, callback, prefer_direct, forking, on_failure)
 	local cwd = type(query.cwd) == "table" and query.cwd[1] or nil
 	if prefer_direct and query.tag == "agent" and not query.key then
 		local agent = require("neoplane.agent_selection").default()
@@ -439,7 +445,7 @@ local function get_query_commands(query, filter, callback, prefer_direct, forkin
 			return callback({ [agent] = item })
 		end
 	end
-	get_commands(filter, cwd, callback, prefer_direct, forking)
+	get_commands(filter, cwd, callback, prefer_direct, forking, on_failure)
 end
 
 local function with_query(query, cb)
@@ -764,9 +770,10 @@ function M.start(query, forking)
 				make_item(item, query.hidden and prepare or function(instance)
 					instance.term:focus()
 				end, query.instance_count, query.on_failure, forking)
-			end),
+			end, query.on_failure),
 			true,
-			forking
+			forking,
+			query.on_failure
 		)
 	end
 	if query.cwd[1] then
@@ -778,7 +785,7 @@ function M.start(query, forking)
 				else
 					abandon(forking, query.on_failure, "no worktree at " .. query.cwd[1])
 				end
-			end)
+			end, query.on_failure)
 		)
 	else
 		start_command()

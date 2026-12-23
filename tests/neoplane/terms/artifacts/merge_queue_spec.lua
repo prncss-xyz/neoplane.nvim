@@ -784,6 +784,42 @@ T["queue"]["a job that fails to start after start returned is skipped once witho
 	]])
 end
 
+T["queue"]["a deferred start error skips the merge and frees its target"] = function()
+	child.lua([[
+		local one = folder_task("sample", "one")
+		local two = folder_task("sample", "two")
+		index = { one, two }
+		mark(one, nil, 100)
+		mark(two, nil, 200)
+		local stub = package.loaded["neoplane.terms"]
+		package.loaded["neoplane.terms"] = nil
+		local config = package.loaded["neoplane.config"]
+		config.middlewares = {}
+		config.on_status = function() end
+		package.loaded["neoplane.git"].ensure_worktree = function(_, callback) callback(true) end
+		package.loaded["neoplane.terms.artifacts.cwd"] = { link = function() end, context_dir = function() end }
+		package.loaded["neoplane.terms.get_commands"] = {
+			get_commands = function(_, _, callback) vim.schedule(function() callback({}) end) end,
+		}
+		package.loaded["neoplane.terms.window"] = { get_ctx = function() return {} end }
+		package.loaded["neoplane.put.init"] = { expand_values = function(value) return value end }
+		package.loaded["neoplane.terms.create_term"] = { new = function() error("deferred creation failed") end }
+		local terms = require("neoplane.terms")
+		stub.finish_fork = terms.finish_fork
+		package.loaded["neoplane.terms"] = terms
+		vim.v.errmsg = ""
+		check()
+		assert(queue.state(indexed(one)).state == "running")
+		package.loaded["neoplane.terms"] = stub
+		assert(vim.wait(1000, function() return #started == 1 end), vim.inspect(notifications))
+		assert(queue.state(indexed(one)).state == "skipped")
+		assert(queue.state(indexed(two)).state == "running")
+		assert(started[1].artifact_source == two.path)
+		assert(#errors() == 1 and errors()[1].message:find("could not start: .*deferred creation failed"), vim.inspect(notifications))
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]])
+end
+
 T["queue"]["an unsaved worktree buffer skips the merge and leaves the worktree as it was"] = MiniTest.new_set({
 	parametrize = { { true }, { false } },
 })

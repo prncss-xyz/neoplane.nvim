@@ -13,7 +13,7 @@ local function validate_task(task)
 end
 
 ---@param forking? table forking item of the start that needs the commands
-function M.add_commands(commands, module_names, opts, callback, forking)
+function M.add_commands(commands, module_names, opts, callback, forking, on_failure)
 	local pending = #module_names
 	if pending == 0 then
 		return callback(commands)
@@ -38,7 +38,7 @@ function M.add_commands(commands, module_names, opts, callback, forking)
 			assert(not called, "Template generator completed twice")
 			called = true
 			complete(definitions)
-		end)
+		end, on_failure)
 		local definitions = generator(opts, done)
 		if definitions ~= nil then
 			done(definitions)
