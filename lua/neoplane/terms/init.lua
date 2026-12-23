@@ -272,17 +272,28 @@ local function abandon(forking, on_failure, reason, loud)
 	end
 end
 
-local function make_item(item, cb, requested_instance, forking)
+---@param forking? table
+---@param on_failure? fun(exit_code: integer|nil, reason: string|nil)
+---@param instance_count integer
+local function abandon_taken_instance(forking, on_failure, instance_count)
+	abandon(forking, on_failure, string.format("Terminal instance %d already exists", instance_count), true)
+end
+
+local function make_item(item, cb, requested_instance, query_on_failure, forking)
+	local function refusal_handler()
+		return query_on_failure or item.on_failure
+	end
 	local unattended = item.auto_launch and require("neoplane.terms.artifacts.auto").is_unattended()
 	if item.confirm == true and not unattended then
 		return require("neoplane.helpers.confirm")(
 			"Run " .. (item.name or item.key) .. "?",
 			start_guard.wrap(forking, function(confirmed)
 				if not confirmed then
-					abandon(forking, item.on_failure, "the run was not confirmed")
+					abandon(forking, refusal_handler(), "the run was not confirmed")
 					return
 				end
-				make_item(vim.tbl_extend("force", item, { confirm = false }), cb, requested_instance, forking)
+				local confirmed_item = vim.tbl_extend("force", item, { confirm = false })
+				make_item(confirmed_item, cb, requested_instance, query_on_failure, forking)
 			end)
 		)
 	end
@@ -290,6 +301,8 @@ local function make_item(item, cb, requested_instance, forking)
 	item.changed = nil
 	if forking then
 		item.instance_count = forking.instance_count
+	elseif requested_instance and instance_owners[requested_instance] then
+		return abandon_taken_instance(nil, refusal_handler(), requested_instance)
 	else
 		reserve_instance(item, requested_instance)
 	end
@@ -306,7 +319,7 @@ local function make_item(item, cb, requested_instance, forking)
 			local continue = start_guard.wrap(forking, function(next_item, err)
 				if err then
 					release_instance(reserved_item)
-					abandon(forking, item.on_failure, err, true)
+					abandon(forking, refusal_handler(), err, true)
 					return
 				end
 				item = next_item
@@ -343,7 +356,7 @@ local function make_item(item, cb, requested_instance, forking)
 				create()
 			else
 				release_instance(item)
-				abandon(forking, item.on_failure, "no worktree at " .. item.cwd)
+				abandon(forking, refusal_handler(), "no worktree at " .. item.cwd)
 			end
 		end)
 	)
@@ -451,7 +464,7 @@ local function with_query(query, cb)
 				if item then
 					make_item(item, function(instance)
 						cb(instance, true)
-					end, query.instance_count)
+					end, query.instance_count, query.on_failure)
 				end
 			end)
 		end)
@@ -466,12 +479,13 @@ local function with_query(query, cb)
 			cb(instance, true)
 		end
 		if item then
-			make_item(item, created, query.instance_count)
+			make_item(item, created, query.instance_count, query.on_failure)
 		else
 			make_item(
 				vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] }),
 				created,
-				query.instance_count
+				query.instance_count,
+				query.on_failure
 			)
 		end
 	end, true)
@@ -500,7 +514,10 @@ function M.run_or_raise(raise, query)
 		local running = history.filter(filter)
 		local choices = raise and running or {}
 		local requested_instance = query.instance_count
-		if not raise and requested_instance and instance_owners[requested_instance] then
+		if requested_instance and instance_owners[requested_instance] then
+			if raise then
+				return abandon_taken_instance(nil, query.on_failure, requested_instance)
+			end
 			requested_instance = nil
 		end
 		local instance_count = available_instance(requested_instance)
@@ -530,7 +547,7 @@ function M.run_or_raise(raise, query)
 			end
 			make_item(item, function(instance)
 				instance.term:focus()
-			end, requested_instance)
+			end, requested_instance, query.on_failure)
 		end)
 	end)
 end
@@ -669,7 +686,7 @@ function M.put(query, arg, opts)
 				or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
 			make_item(item, function(instance)
 				put(instance, invocation, arg)
-			end, query.instance_count)
+			end, query.instance_count, query.on_failure)
 		end, true)
 	end
 	with_query(query, function(instance)
@@ -725,12 +742,7 @@ function M.start(query, forking)
 	end
 	local holder = query.instance_count and history.find(get_filter({ instance_count = query.instance_count }))
 	if holder and holder ~= forking then
-		return abandon(
-			forking,
-			query.on_failure,
-			string.format("Terminal instance %d already exists", query.instance_count),
-			true
-		)
+		return abandon_taken_instance(forking, query.on_failure, query.instance_count)
 	end
 	local function start_command()
 		get_query_commands(
@@ -741,7 +753,7 @@ function M.start(query, forking)
 					or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
 				make_item(item, query.hidden and prepare or function(instance)
 					instance.term:focus()
-				end, query.instance_count, forking)
+				end, query.instance_count, query.on_failure, forking)
 			end),
 			true,
 			forking

@@ -436,4 +436,255 @@ T["start"]["reports through on_failure every start that ends before a term exist
 	})
 end
 
+local taken = "Terminal instance 7 already exists"
+
+local function stub_pending_starts()
+	child.lua([[
+		Started, Pending, Failures, Notified, Resolved = {}, {}, {}, {}, {}
+		Gap, HeldKey = nil, nil
+		Exits = {}
+		function Step(gap, key, continue)
+			if Gap == gap or (key and HeldKey == key) then
+				table.insert(Pending, continue)
+			else
+				continue()
+			end
+		end
+		function Drain()
+			while #Pending > 0 do
+				table.remove(Pending, 1)()
+			end
+		end
+		function Definition(key, extra)
+			return vim.tbl_extend("force", { key = key, cmd = key, cmd_expanded = true, cwd = "/tmp" }, extra or {})
+		end
+		function OnFailure(key)
+			return function(_, reason)
+				table.insert(Failures, { key = key, reason = reason })
+			end
+		end
+		package.loaded["neoplane.terms.create_term"] = {
+			new = function(_, opts)
+				Started[opts.cmd] = opts.instance_count
+				Exits[opts.cmd] = opts.on_failure
+				return { focus = function() end, toggle = function() end, is_in_view = function() return false end }
+			end,
+		}
+		package.loaded["neoplane.config"] = { on_status = function() end, middlewares = { "wait" } }
+		package.loaded["neoplane.middlewares.wait"] = function(item, continue)
+			if MiddlewareError then
+				return continue(nil, MiddlewareError)
+			end
+			Step("middleware", item.key, function() continue(item) end)
+		end
+		package.loaded["neoplane.helpers.confirm"] = function(_, callback)
+			Step("confirm", nil, function() callback(not Declined) end)
+		end
+		package.loaded["neoplane.terms.get_commands"] = {
+			get_commands = function(_, _, callback)
+				local commands = vim.deepcopy(Resolved)
+				Step("commands", nil, function() callback(commands) end)
+			end,
+		}
+		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return nil end }
+		package.loaded["neoplane.put.path"] = { display = function(path) return path end }
+		package.loaded["neoplane.git"] = {
+			ensure_worktree = function(cwd, callback)
+				Step("worktree", nil, function() callback(cwd ~= "/nowhere") end)
+			end,
+		}
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		vim.notify = function(message) table.insert(Notified, message) end
+		Terms = require("neoplane.terms")
+	]])
+end
+
+T["start"]["refuses a count another pending start reserved first"] = MiniTest.new_set({
+	parametrize = { { "middleware" }, { "confirm" }, { "commands" }, { "worktree" } },
+})
+
+T["start"]["refuses a count another pending start reserved first"]["across an async step"] = function(gap)
+	stub_pending_starts()
+	local result = child.lua(
+		[[
+		Gap = ...
+		local function start(key, extra)
+			Terms.start(Definition(key, vim.tbl_extend("force", { hidden = true, confirm = Gap == "confirm" }, extra or {})))
+		end
+		start("first", { instance_count = 7, on_failure = OnFailure("first") })
+		start("reported", { instance_count = 7, on_failure = OnFailure("reported") })
+		start("notified", { instance_count = 7 })
+		Drain()
+		Gap = nil
+		start("again", { instance_count = 7, on_failure = OnFailure("again") })
+		start("next")
+		return { started = Started, failures = Failures, notified = Notified }
+	]],
+		{ gap }
+	)
+	MiniTest.expect.equality(result.started, { first = 7, next = 2 })
+	MiniTest.expect.equality(
+		result.failures,
+		{ { key = "reported", reason = taken }, { key = "again", reason = taken } }
+	)
+	MiniTest.expect.equality(result.notified, { taken })
+end
+
+T["start"]["reports a reserved count from every caller that creates a term"] = function()
+	stub_pending_starts()
+	local result = child.lua([[
+		HeldKey = "holder"
+		Terms.start(Definition("holder", { instance_count = 7, hidden = true }))
+		local picked = 0
+		vim.ui.select = function(items, _, on_choice)
+			picked = picked + 1
+			on_choice(items[1])
+		end
+		local function query(key, extra)
+			return Definition(key, vim.tbl_extend("force", { instance_count = 7, on_failure = OnFailure(key) }, extra or {}))
+		end
+		local function arg()
+			error("a refused put must not run")
+		end
+		Terms.focus(query("focus"))
+		Terms.toggle(query("toggle"))
+		Terms.prepare(query("prepare"))
+		Terms.restart(query("restart"))
+		Terms.put(query("put"), arg)
+		Terms.put(query("put-new"), arg, { new = true })
+		Terms.focus({ key = "unhandled", cmd = "unhandled", cmd_expanded = true, instance_count = 7 })
+		local function command(label, extra)
+			return vim.tbl_extend("force", { key = "command", instance_count = 7, on_failure = OnFailure(label) }, extra or {})
+		end
+		Resolved = { command = Definition("command", { on_failure = OnFailure("item") }) }
+		Terms.focus({ key = "command", instance_count = 7 })
+		Resolved = { command = Definition("command") }
+		Terms.focus(command("focus-command"))
+		Terms.put(command("put-new-command"), arg, { new = true })
+		Terms.focus(command("prompt-command", { prompt = "Select Command: " }))
+		local before = picked
+		Terms.run_or_raise(command("raise"))
+		Terms.run_or_raise({ key = "command", instance_count = 7 })
+		local after = picked
+		vim.ui.select = function(items, _, on_choice)
+			Resolved = {}
+			Terms.start(Definition("late", { instance_count = 8, hidden = true }))
+			on_choice(items[1])
+		end
+		Terms.run_or_raise(false, command("during-picker", { instance_count = 8 }))
+		HeldKey = nil
+		Drain()
+		Terms.put(query("put-running"), arg, { new = true })
+		return { started = Started, failures = Failures, notified = Notified, opened = after - before }
+	]])
+	MiniTest.expect.equality(result.started, { holder = 7, late = 8 })
+	local failures = {}
+	for _, key in ipairs({
+		"focus",
+		"toggle",
+		"prepare",
+		"restart",
+		"put",
+		"put-new",
+		"item",
+		"focus-command",
+		"put-new-command",
+		"prompt-command",
+		"raise",
+	}) do
+		table.insert(failures, { key = key, reason = taken })
+	end
+	table.insert(failures, { key = "during-picker", reason = "Terminal instance 8 already exists" })
+	table.insert(failures, { key = "put-running", reason = taken })
+	MiniTest.expect.equality(result.failures, failures)
+	MiniTest.expect.equality(result.notified, { taken, taken })
+	MiniTest.expect.equality(result.opened, 0)
+end
+
+T["start"]["falls back to a free number when run_or_raise does not raise"] = function()
+	stub_pending_starts()
+	local started = child.lua([[
+		HeldKey = "holder"
+		Terms.start(Definition("holder", { instance_count = 7, hidden = true }))
+		vim.ui.select = function(items, _, on_choice)
+			on_choice(items[1])
+		end
+		Resolved = { command = Definition("command") }
+		Terms.run_or_raise(false, { key = "command", instance_count = 7 })
+		return Started
+	]])
+	MiniTest.expect.equality(started, { command = 2 })
+end
+
+T["start"]["starts a fork under its own number when the count names a reserved one"] = function()
+	stub_pending_starts()
+	local started = child.lua([[
+		HeldKey = "holder"
+		Terms.start(Definition("holder", { instance_count = 7, hidden = true }))
+		local forking = Terms.fork(Definition("forked", { name = "forked" }))
+		Terms.start(Definition("forked", { instance_count = 7, hidden = true }), forking)
+		HeldKey = nil
+		Drain()
+		return Started
+	]])
+	MiniTest.expect.equality(started, { holder = 7, forked = 2 })
+end
+
+T["start"]["reports a refused command through the query's on_failure"] = MiniTest.new_set({
+	parametrize = {
+		{ "taken", taken },
+		{ "taken after confirm", taken },
+		{ "confirm", "the run was not confirmed" },
+		{ "middleware", "middleware refused" },
+		{ "worktree", "no worktree at /nowhere" },
+	},
+})
+
+T["start"]["reports a refused command through the query's on_failure"]["when the command has its own or none"] = function(
+	refusal,
+	reason
+)
+	stub_pending_starts()
+	local result = child.lua(
+		[[
+		local refusal = ...
+		HeldKey = "holder"
+		Terms.start(Definition("holder", { instance_count = 7, hidden = true }))
+		Declined = refusal == "confirm"
+		MiddlewareError = refusal == "middleware" and "middleware refused" or nil
+		local count = vim.startswith(refusal, "taken") and 7 or nil
+		for _, own in ipairs({ false, true }) do
+			Resolved = {
+				command = Definition("command", {
+					cwd = refusal == "worktree" and "/nowhere" or "/tmp",
+					confirm = refusal == "confirm" or refusal == "taken after confirm",
+					on_failure = own and OnFailure("item") or nil,
+				}),
+			}
+			Terms.start({ key = "command", instance_count = count, hidden = true, on_failure = OnFailure("query") })
+		end
+		return { started = Started, failures = Failures, notified = Notified }
+	]],
+		{ refusal }
+	)
+	MiniTest.expect.equality(result.started, {})
+	MiniTest.expect.equality(
+		result.failures,
+		{ { key = "query", reason = reason }, { key = "query", reason = reason } }
+	)
+	MiniTest.expect.equality(result.notified, {})
+end
+
+T["start"]["does not call the query's on_failure when a command's job exits"] = function()
+	stub_pending_starts()
+	local result = child.lua([[
+		Resolved = { command = Definition("command", { on_failure = OnFailure("item") }) }
+		Terms.start({ key = "command", hidden = true, on_failure = OnFailure("query") })
+		Exits.command(1, "exited")
+		return { started = Started, failures = Failures }
+	]])
+	MiniTest.expect.equality(result.started, { command = 2 })
+	MiniTest.expect.equality(result.failures, { { key = "item", reason = "exited" } })
+end
+
 return T
