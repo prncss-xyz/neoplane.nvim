@@ -198,8 +198,10 @@ T["the picker offers every mode, keeps the mode when cancelled and applies a def
 		local panel = vim.api.nvim_get_current_buf()
 		local function expect_mode(mode, enabled)
 			assert(auto.mode() == mode and auto.is_enabled() == enabled, auto.mode())
-			local header = vim.api.nvim_buf_get_lines(panel, 0, 1, false)[1]
-			assert(header == "auto mode: " .. mode, header)
+			local function header()
+				return vim.api.nvim_buf_get_lines(panel, 0, 1, false)[1]
+			end
+			assert(vim.wait(1000, function() return header() == "auto mode: " .. mode end), header())
 		end
 		expect_mode("off", false)
 		auto.auto_trigger_next()
@@ -298,6 +300,33 @@ T["leaves slots free when every scope is taken, stays on when idle and resumes w
 		assert(auto.mode() == "series" and auto.auto_status() == "waiting for new tasks", auto.auto_status())
 		add("alpha/one/c/task.md")
 		expect_running("alpha/one/c/task.md")
+	]])
+end
+
+T["series releases a completed task's slot when its live terminal is killed with the auto panel open"] = function()
+	child.lua([[
+		add("alpha/one/a/task.md", "alpha/one/b/task.md")
+		require("neoplane.auto_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		local function shows(expected)
+			local lines = vim.api.nvim_buf_get_lines(panel, 0, -1, false)
+			return vim.tbl_contains(lines, expected)
+		end
+		assert(vim.wait(1000, function() return shows("●   a  plan  → main") end))
+		local bufnr = term_buffers()[1].bufnr
+		vim.v.errmsg = ""
+		write("alpha/one/a/plan.md")
+		terms.kill_in_dir(checkout("alpha"))
+		assert(vim.wait(3000, function() return not vim.api.nvim_buf_is_valid(bufnr) end))
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+		expect_running("alpha/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "alpha/one/b/task.md")
+		assert(not is_active("alpha/one/a/task.md") and auto.mode() == "series")
+		assert(vim.wait(1000, function() return shows("●   b  plan  → main") end))
+		assert(not shows("●   a  plan  → main"))
+		assert(vim.v.errmsg == "", vim.v.errmsg)
 	]])
 end
 

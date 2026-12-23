@@ -203,7 +203,7 @@ function M.toggle()
 	end
 	local unsubscribers = {
 		require("neoplane.terms.artifacts.tasks").subscribe(refresh),
-		require("neoplane.terms.artifacts.auto").subscribe_auto(refresh),
+		require("neoplane.terms.artifacts.auto").subscribe_auto(vim.schedule_wrap(refresh)),
 		require("neoplane.terms.artifacts.merge_queue").subscribe(refresh),
 		require("neoplane.agent_selection").subscribe(refresh),
 	}
