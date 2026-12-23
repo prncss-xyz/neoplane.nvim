@@ -227,6 +227,7 @@ local function normalize_cmd(cmd)
 	return cmd
 end
 
+---@return string? reason why no term was created: its job, started at once for `prepare`, could not start
 local function create_and_notify(item, cb, forking)
 	local ctx = require("neoplane.terms.window").get_ctx() or {}
 	ctx =
@@ -234,7 +235,7 @@ local function create_and_notify(item, cb, forking)
 	local expand = require("neoplane.put.init").expand_values
 	item.cmd = normalize_cmd(item.cmd_expanded and item.cmd or expand(item.cmd, ctx))
 	local env = expand(item.env, ctx)
-	item.term = Term:new({
+	local term, start_failure = Term:new({
 		cmd = item.cmd,
 		env = env,
 		cwd = item.cwd,
@@ -252,6 +253,10 @@ local function create_and_notify(item, cb, forking)
 		end
 		notify(event, item)
 	end, cb == prepare, config.min_runtime, config.notify)
+	if start_failure then
+		return start_failure
+	end
+	item.term = term
 	instance_owners[item.instance_count] = item
 	notify({ type = "create" }, item)
 	M.finish_fork(forking)
@@ -314,7 +319,11 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 		local function apply(index)
 			local name = config.middlewares[index]
 			if not name then
-				create_and_notify(item, cb, forking)
+				local start_failure = create_and_notify(item, cb, forking)
+				if start_failure then
+					release_instance(reserved_item)
+					abandon(forking, item.on_failure, start_failure)
+				end
 				return
 			end
 			local continue = start_guard.wrap(forking, function(next_item, err)

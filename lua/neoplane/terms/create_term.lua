@@ -166,6 +166,8 @@ end
 ---@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, `reason` when the job could not start
 
 ---@param opts neoplane.TermOpts|table
+---@return table? term nil when `prepare` is set, `opts.on_failure` is given and the job cannot start
+---@return string? reason why that job could not start; it is not reported
 function Term:new(opts, send, prepare, min_runtime, notify)
 	local instance = setmetatable({
 		send = send,
@@ -187,6 +189,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		url = {},
 	}, self)
 
+	local constructed, start_failure = false, nil
 	instance.terminal = Terminal.new({
 		cmd = opts.cmd,
 		env = opts.env,
@@ -203,6 +206,10 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 			instance:on_exit(terminal, job_id, exit_code)
 		end,
 		on_start_failure = instance.on_failure and function(reason)
+			if not constructed then
+				start_failure = reason
+				return
+			end
 			instance.start_failed = true
 			report_failed_end(instance, nil, reason)
 		end,
@@ -210,7 +217,11 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 
 	if prepare then
 		instance.terminal:spawn()
+		if start_failure then
+			return nil, start_failure
+		end
 	end
+	constructed = true
 	vim.schedule(function()
 		local terminal = instance.terminal
 		if terminal and terminal.bufnr and terminal.bufnr > 0 then

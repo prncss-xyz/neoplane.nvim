@@ -918,6 +918,59 @@ T["create_term"]["failed first start is removed from the public term list when k
 	assert(type(result.failures[1].reason) == "string")
 end
 
+T["create_term"]["a hidden start whose job cannot start reports the reason and leaves no term"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, { "copy" }
+		config.on_status = function() end
+		package.loaded["neoplane.middlewares.copy"] = function(item) return vim.tbl_extend("force", {}, item) end
+		require("neoplane.git").ensure_worktree = function(_, callback) callback(true) end
+		local terms = require("neoplane.terms")
+		local notified, failures = {}, {}
+		vim.notify = function(message) table.insert(notified, message) end
+		local cwd = vim.fs.joinpath(root, "missing")
+		local function start()
+			return pcall(terms.start, { key = "hidden", cmd = "cat", cmd_expanded = true, cwd = cwd,
+				hidden = true, instance_count = 7,
+				on_failure = function(code, reason) table.insert(failures, { code = code, reason = reason }) end })
+		end
+		local function listed()
+			local found = false
+			terms.read(7, { len = 1 }, function() found = true end)
+			return found
+		end
+		local windows, buffers = vim.api.nvim_list_wins(), vim.api.nvim_list_bufs()
+		vim.v.errmsg = ""
+		local attempts = {}
+		for _ = 1, 2 do
+			local ok, err = start()
+			vim.wait(50)
+			table.insert(attempts, {
+				ok = ok,
+				err = err,
+				listed = listed(),
+				same_windows = vim.deep_equal(windows, vim.api.nvim_list_wins()),
+				same_buffers = vim.deep_equal(buffers, vim.api.nvim_list_bufs()),
+			})
+		end
+		vim.fn.mkdir(cwd, "p")
+		start()
+		result = { attempts = attempts, failures = failures, notified = notified, errmsg = vim.v.errmsg, retried = listed() }
+	]])
+	local result = child.lua_get("result")
+	for _, attempt in ipairs(result.attempts) do
+		assert.same({ ok = true, listed = false, same_windows = true, same_buffers = true }, attempt)
+	end
+	assert.same(2, #result.failures)
+	for _, failure in ipairs(result.failures) do
+		assert.same(nil, failure.code)
+		assert(failure.reason:find("expected valid directory", 1, true), failure.reason)
+	end
+	assert.same({}, result.notified)
+	assert.same("", result.errmsg)
+	assert.same(true, result.retried)
+end
+
 T["create_term"]["retains output and reports one failure when a restart cannot start"] = function()
 	child.lua([[
 		local dir = vim.fn.tempname()

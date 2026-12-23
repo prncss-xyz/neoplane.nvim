@@ -720,6 +720,30 @@ T["an automatic restart that cannot start releases its slot"] = function()
 	]])
 end
 
+T["an automatic launch whose job cannot start reports why, calls on_failure and frees its slot"] = function()
+	child.lua([[
+		local failures, broken = {}, true
+		middleware("report", function(item)
+			item.on_failure = function(code, reason) table.insert(failures, { code = code, reason = reason }) end
+			item.cwd = broken and vim.fs.joinpath(root, "missing") or item.cwd
+			return item
+		end)
+		add("alpha/one/a/task.md")
+		select_mode("series")
+		expect_stopped("expected valid directory")
+		assert(#notifications == 1, vim.inspect(notifications))
+		assert(#failures == 1 and failures[1].code == nil, vim.inspect(failures))
+		assert(failures[1].reason:find("expected valid directory", 1, true), failures[1].reason)
+		assert(#term_buffers() == 0 and not is_active("alpha/one/a/task.md") and auto.auto_status() == nil)
+		broken = false
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		local reused = false
+		terms.read(2, { len = 1 }, function() reused = true end)
+		assert(reused, "The instance number leaked")
+	]])
+end
+
 each("a manual term stays active while its job lives", { "error", "restart" }, function(kind)
 	child.lua(
 		[[

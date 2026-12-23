@@ -715,6 +715,43 @@ T["queue"]["a merge that cannot start is skipped and frees its target"] = functi
 	]])
 end
 
+T["queue"]["a hidden merge terminal whose job cannot start is skipped with the reason and frees its number"] = function()
+	child.lua([[
+		local one = folder_task("sample", "one")
+		local two = folder_task("sample", "two")
+		index = { one, two }
+		mark(one, nil, 100)
+		mark(two, nil, 200)
+		package.loaded["neoplane.terms"] = nil
+		local config = package.loaded["neoplane.config"]
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		package.loaded["neoplane.terms.artifacts.cwd"] = {
+			link = function() end,
+			contains = function() return false end,
+		}
+		package.loaded["neoplane.git"].ensure_worktree = function(path, callback)
+			vim.fn.delete(path, "rf")
+			callback(true)
+		end
+		vim.v.errmsg = ""
+		check()
+		assert(vim.wait(500, function() return queue.state(indexed(two)).state == "skipped" end), vim.inspect(notifications))
+		vim.wait(50)
+		assert(queue.state(indexed(one)).state == "skipped")
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+		assert(#errors() == 2, vim.inspect(notifications))
+		for _, error in ipairs(errors()) do
+			assert(error.message:find("the command could not start: .*expected valid directory"), error.message)
+		end
+		package.loaded["neoplane.git"].ensure_worktree = function(_, callback) callback(true) end
+		local terms = require("neoplane.terms")
+		terms.start({ key = "next", cmd = "cat", cmd_expanded = true, cwd = artifacts, hidden = true, instance_count = 2 })
+		local reused = false
+		terms.read(2, { len = 1 }, function() reused = true end)
+		assert(reused and #errors() == 2, vim.inspect(notifications))
+	]])
+end
+
 T["queue"]["a job that fails to start after start returned is skipped once without an uncaught error"] = function()
 	child.lua([[
 		local feature = folder_task("sample", "feature")
