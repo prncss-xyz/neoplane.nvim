@@ -216,6 +216,36 @@ T["upcoming selects the first enabled step and excludes commands"] = function()
 	]])
 end
 
+T["upcoming shares writable checks per project and refreshes them on the next pass"] = function()
+	child.lua([[
+		package.loaded["neoplane.config"].steps = {
+			{ name = "write", fork = "fork", source = "task.md", command = { cmd = "write" } },
+		}
+		local first, second = task(), make_task("scope/other")
+		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
+			return vim.tbl_filter(predicate, { first, second })
+		end
+		local main = vim.fs.joinpath(projects, "sample", "main")
+		vim.fn.system({ "git", "init", "-b", "main", main })
+		local queue = require("neoplane.terms.artifacts.merge_queue")
+		local original = queue.blocks_writable
+		local calls = 0
+		queue.blocks_writable = function(project)
+			calls = calls + 1
+			return original(project)
+		end
+		local auto = require("neoplane.terms.artifacts.auto")
+		assert(#auto.upcoming() == 2)
+		assert(calls == 1, calls)
+		vim.fn.writefile({ "hash" }, vim.fs.joinpath(second.cwd, "mergeable.txt"))
+		assert(#auto.upcoming() == 0)
+		assert(calls == 2, calls)
+		vim.fn.delete(vim.fs.joinpath(second.cwd, "mergeable.txt"))
+		assert(#auto.upcoming() == 2)
+		assert(calls == 3, calls)
+	]])
+end
+
 T["upcoming searches each task once, reads Git once per checkout and sees later changes"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]

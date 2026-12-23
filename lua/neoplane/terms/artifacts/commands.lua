@@ -240,7 +240,7 @@ local function status_reached(step, identity)
 	return not (status and order[status] and order[status] < order[step.status])
 end
 
-local function is_available(step, source, checkout_branch, related)
+local function is_available(step, source, checkout_branch, related, blocks_writable)
 	local identity = paths.source(source, step.source)
 	if not status_reached(step, identity) then
 		return false
@@ -249,7 +249,7 @@ local function is_available(step, source, checkout_branch, related)
 	if writable and (identity.default or paths.is_direct_repo(identity.project)) then
 		return false
 	end
-	if writable and require("neoplane.terms.artifacts.merge_queue").blocks_writable(identity.project) then
+	if writable and blocks_writable(identity.project) then
 		return false
 	end
 	if
@@ -279,6 +279,7 @@ local function context(opts)
 		source = source,
 		checkout_branch = branch,
 		related = not paths.is_default(branch) and vim.tbl_contains(checkouts(source), cwd),
+		blocks_writable = opts.blocks_writable or require("neoplane.terms.artifacts.merge_queue").blocks_writable,
 	}
 end
 
@@ -313,7 +314,7 @@ local function available_step(configured_step, ctx, ignore_targets)
 		end
 	end
 	step.target = targets[1]
-	if selected_source and not blocked and is_available(step, selected_source, ctx.checkout_branch, ctx.related) then
+	if selected_source and not blocked and is_available(step, selected_source, ctx.checkout_branch, ctx.related, ctx.blocks_writable) then
 		return step, selected_source
 	end
 end
@@ -356,8 +357,8 @@ end
 
 ---Whether `step` with `variant` would be offered for `opts.file` from `opts.cwd`, without building it.
 ---`opts.current_branch` and `opts.checkouts` replace `paths.current_branch` and `paths.checkouts`, so a caller
----checking many steps can share cached Git lookups.
----@param opts { cwd?: string, file: string, step: table, variant?: string, current_branch?: fun(checkout: string): string?, checkouts?: fun(path: string): string[] }
+---checking many steps can share cached Git lookups. `opts.blocks_writable` can share merge queue checks.
+---@param opts { cwd?: string, file: string, step: table, variant?: string, current_branch?: fun(checkout: string): string?, checkouts?: fun(path: string): string[], blocks_writable?: fun(project: string): boolean }
 ---@return boolean
 function M.is_enabled(opts)
 	local ctx = context(opts)

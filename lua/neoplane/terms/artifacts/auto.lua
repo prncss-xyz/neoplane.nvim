@@ -264,6 +264,13 @@ function M.upcoming()
 	local paths = require("neoplane.terms.artifacts.paths")
 	local commands = require("neoplane.terms.artifacts.commands")
 	local branches = {}
+	local queued_projects = {}
+	local function blocks_writable(project)
+		if queued_projects[project] == nil then
+			queued_projects[project] = require("neoplane.terms.artifacts.merge_queue").blocks_writable(project)
+		end
+		return queued_projects[project]
+	end
 	local function current_branch(checkout)
 		branches[checkout] = branches[checkout] or { paths.current_branch(checkout) }
 		return branches[checkout][1]
@@ -287,6 +294,7 @@ function M.upcoming()
 				variant = (step.variants or {})[1],
 				current_branch = current_branch,
 				checkouts = resolve,
+				blocks_writable = blocks_writable,
 			})
 		end)
 	end
