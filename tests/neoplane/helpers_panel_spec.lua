@@ -32,7 +32,7 @@ end
 
 ---@param count? integer number of distinct rows, instead of the three default ones
 ---@param view? table the panel's view when the filter opens
-local function setup(count, view)
+local function setup(count, view, immediate)
 	child.lua(
 		[=[
 		local count, view = ...
@@ -86,7 +86,34 @@ local function setup(count, view)
 	]=],
 		{ count or false, view or false }
 	)
-	child.lua([=[assert(vim.wait(1000, function() return renders == 3 end), renders)]=])
+	if not immediate then
+		child.lua([=[vim.wait(150, function() return false end)]=])
+	end
+end
+
+T["an immediate selection survives the initial prompt change"] = function()
+	for _, move in ipairs({ { "<C-n>", 2 }, { "<C-p>", 3 } }) do
+		restart_child()
+		setup(nil, nil, true)
+		child.lua([=[
+			local key, expected = ...
+			press(key)
+			vim.wait(200, function() return false end)
+			assert(panel.filter_index == expected, panel.filter_index)
+			press("<CR>")
+			assert(accepted == expected, accepted)
+		]=], move)
+	end
+end
+
+T["accept preserves an immediate selection with an unchanged update pending"] = function()
+	setup(nil, nil, true)
+	child.lua([=[
+		press("<C-n>")
+		vim.api.nvim_exec_autocmds("TextChangedI", { buffer = input })
+		press("<CR>")
+		assert(accepted == 2, accepted)
+	]=])
 end
 
 T["reopening focuses the existing popup and preserves its query and selection"] = function()

@@ -145,7 +145,11 @@ function M.open_filter(panel, options)
 	local finished = false
 	local function apply_filter()
 		pending = false
-		panel.filter = vim.api.nvim_buf_get_lines(input, -2, -1, false)[1]
+		local query = vim.api.nvim_buf_get_lines(input, -2, -1, false)[1]
+		if query == panel.filter then
+			return
+		end
+		panel.filter = query
 		panel.filter_index = 1
 		render()
 	end
