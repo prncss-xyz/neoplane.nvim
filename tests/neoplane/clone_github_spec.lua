@@ -23,6 +23,7 @@ local T = MiniTest.new_set({
 					["github.com/me/old-name"] = "https://github.com/me/sample",
 					["ssh.github.com/me/sample"] = "https://github.com/me/sample",
 					["https://github.com/me/sample"] = "https://github.com/me/sample",
+					["https://www.github.com/me/sample"] = "https://github.com/me/sample",
 					["git@github.com:me/sample"] = "https://github.com/me/sample",
 					["other/sample"] = "https://github.com/other/sample",
 					["github.com/other/sample"] = "https://github.com/other/sample",
@@ -337,7 +338,7 @@ T["a bare repository"]["is refused without a default branch worktree of its own"
 	)
 end
 
-T["reuses the repository named by a request with trailing slashes or a .git suffix"] = MiniTest.new_set({
+T["reuses the repository named by a browser URL, trailing slashes or a .git suffix"] = MiniTest.new_set({
 	parametrize = {
 		{ "https://github.com/me/sample.git" },
 		{ "git@github.com:me/sample.git" },
@@ -346,10 +347,11 @@ T["reuses the repository named by a request with trailing slashes or a .git suff
 		{ "me/sample/" },
 		{ "me/sample.git" },
 		{ "me/sample.git//" },
+		{ "https://github.com/me/sample/tree/main" },
 	},
 })
 
-T["reuses the repository named by a request with trailing slashes or a .git suffix"]["for request"] = function(request)
+T["reuses the repository named by a browser URL, trailing slashes or a .git suffix"]["for request"] = function(request)
 	child.lua(
 		[[
 		init("git@github.com:me/sample.git")
@@ -369,6 +371,17 @@ T["clones into the default branch directory when there is no repository"] = Mini
 		{ "https://github.com/me/sample.git", "https://github.com/me/sample" },
 		{ "https://github.com/me/sample.git/", "https://github.com/me/sample" },
 		{ "git@github.com:me/sample.git", "git@github.com:me/sample" },
+		{ "https://github.com/me/sample/tree/main", "https://github.com/me/sample" },
+		{ "https://github.com/me/sample/blob/main/lua/init.lua#L3", "https://github.com/me/sample" },
+		{ "https://github.com/me/sample/pulls?q=is%3Aopen+head%3Ame/topic", "https://github.com/me/sample" },
+		{ "https://github.com/me/sample?tab=readme-ov-file", "https://github.com/me/sample" },
+		{ "https://github.com/me/sample#readme", "https://github.com/me/sample" },
+		{ "https://github.com/me/sample/#readme", "https://github.com/me/sample" },
+		{ "  me/sample  ", "me/sample" },
+		{ "me/sample.git \n", "me/sample" },
+		{ "\thttps://github.com/me/sample/ ", "https://github.com/me/sample" },
+		{ " https://github.com/me/sample/tree/main ", "https://github.com/me/sample" },
+		{ "https://www.github.com/me/sample/tree/main", "https://www.github.com/me/sample" },
 	},
 })
 
@@ -386,6 +399,33 @@ T["clones into the default branch directory when there is no repository"]["for r
 		}), vim.inspect(calls))
 	]],
 		{ request, repo }
+	)
+end
+
+T["leaves the URL of a page on another host uncut"] = MiniTest.new_set({
+	parametrize = {
+		{ "https://gist.github.com/me/0123abcd/revisions", "revisions" },
+		{ "https://github.example.com/me/sample/tree/main", "main" },
+		{ "https://githubXcom/me/sample/tree/main", "main" },
+		{ "https://wwwXgithub.com/me/sample/tree/main", "main" },
+		{ "https://github.com.evil.org/me/sample/tree/main", "main" },
+		{ "https://www.github.com.evil.org/me/sample/tree/main", "main" },
+	},
+})
+
+T["leaves the URL of a page on another host uncut"]["for request"] = function(request, name)
+	child.lua(
+		[[
+		local request, name = ...
+		github[request] = request
+		clone(request)
+		local checkout = vim.fs.joinpath(projects, name, "main")
+		assert(vim.deep_equal(calls, {
+			"gh repo view " .. request .. " --json defaultBranchRef -q .defaultBranchRef.name",
+			"gh repo clone " .. request .. " " .. checkout,
+		}), vim.inspect(calls))
+	]],
+		{ request, name }
 	)
 end
 
@@ -407,9 +447,9 @@ T["refuses a request naming no repository"]["for request"] = function(request)
 	)
 end
 
-T["ignores an empty or cancelled request"] = MiniTest.new_set({ parametrize = { { "" }, { vim.NIL } } })
+T["ignores a blank or cancelled request"] = MiniTest.new_set({ parametrize = { { "" }, { "  " }, { vim.NIL } } })
 
-T["ignores an empty or cancelled request"]["for request"] = function(request)
+T["ignores a blank or cancelled request"]["for request"] = function(request)
 	child.lua(
 		[[
 		local request = ...

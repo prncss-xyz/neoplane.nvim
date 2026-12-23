@@ -304,18 +304,22 @@ end
 ---Prompt for a GitHub repository, clone it into <projects>/<name>/<default branch> and open it. When
 ---<projects>/<name> is itself a repository, nothing is cloned: if its `origin` is the requested repository, it is opened
 ---as it is, at its default branch worktree when it is bare (see `existing_checkout`). Otherwise, or when a bare
----repository has no such worktree, an error is notified. Trailing slashes and a `.git` suffix are dropped from the
----request. One that then names no repository, or whose only `/` were trailing ones, is refused with an error
----notification; an empty one is ignored.
+---repository has no such worktree, an error is notified. Surrounding whitespace is trimmed from the request, an HTTP(S)
+---URL of a page inside a repository on `github.com` or `www.github.com` is cut to the repository, and trailing slashes and
+---a `.git` suffix are dropped. One that then names no repository, or whose only `/` were trailing ones, is refused with
+---an error notification; an empty or blank one is ignored.
 function M.clone_github()
 	vim.ui.input({ prompt = "Github repo (user/repo or repo): " }, function(input)
-		if not input or input == "" then
+		local request = vim.trim(input or "")
+		if request == "" then
 			return
 		end
-		local repo = trim_repo_suffix(input)
+		local repo_url = request:match("^https?://github%.com/[^/?#]+/[^/?#]+")
+			or request:match("^https?://www%.github%.com/[^/?#]+/[^/?#]+")
+		local repo = trim_repo_suffix(repo_url or request)
 		local name = vim.fs.basename(repo)
-		if name == "" or (input:find("/") and not repo:find("/")) then
-			vim.notify(string.format("Cannot clone %s: it names no repository", input), vim.log.levels.ERROR)
+		if name == "" or (request:find("/") and not repo:find("/")) then
+			vim.notify(string.format("Cannot clone %s: it names no repository", request), vim.log.levels.ERROR)
 			return
 		end
 

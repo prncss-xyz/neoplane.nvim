@@ -641,18 +641,18 @@ T["start"]["frees the number of a start that raises"] = MiniTest.new_set({
 	},
 })
 
-T["start"]["frees the number of a start that raises"]["and raises the same error"] = function(source)
+local function start_raising(source, reporting)
 	stub_pending_starts()
-	local result = child.lua(
+	return child.lua(
 		[[
-		local source = ...
+		local source, reporting = ...
 		local boom = { "boom" }
 		local function raise()
 			error(boom)
 		end
 		local Term = package.loaded["neoplane.terms.create_term"]
 		local new = Term.new
-		local extra = { hidden = true, on_failure = OnFailure("raising") }
+		local extra = { hidden = true, on_failure = reporting and OnFailure("raising") or nil }
 		local middlewares = package.loaded["neoplane.config"].middlewares
 		if source == "middleware after a replaced item" then
 			vim.list_extend(middlewares, { "replace", "raise" })
@@ -691,17 +691,30 @@ T["start"]["frees the number of a start that raises"]["and raises the same error
 		return {
 			ok = ok,
 			same_error = err == boom,
+			boom = tostring(boom),
 			started = Started,
 			failures = Failures,
 			notified = Notified,
 		}
 	]],
-		{ source }
+		{ source, reporting }
 	)
+end
+
+T["start"]["frees the number of a start that raises"]["and raises the same error"] = function(source)
+	local result = start_raising(source, false)
 	MiniTest.expect.equality(result.ok, false)
 	MiniTest.expect.equality(result.same_error, true)
 	MiniTest.expect.equality(result.started, { next = 2 })
 	MiniTest.expect.equality(result.failures, {})
+	MiniTest.expect.equality(result.notified, {})
+end
+
+T["start"]["frees the number of a start that raises"]["and reports the error through on_failure"] = function(source)
+	local result = start_raising(source, true)
+	MiniTest.expect.equality(result.ok, true)
+	MiniTest.expect.equality(result.started, { next = 2 })
+	MiniTest.expect.equality(result.failures, { { key = "raising", reason = result.boom } })
 	MiniTest.expect.equality(result.notified, {})
 end
 
@@ -726,9 +739,17 @@ T["start"]["keeps the number of a term when an error follows its creation"] = fu
 	MiniTest.expect.equality(result, { ok = false, started = { raising = 2, next = 3 } })
 end
 
-T["start"]["keeps a retaken number when a start that raised is resumed"] = function()
+T["start"]["keeps a retaken number when a start that raised is resumed"] = MiniTest.new_set({
+	parametrize = { { false }, { true } },
+})
+
+T["start"]["keeps a retaken number when a start that raised is resumed"]["with or without on_failure"] = function(
+	reporting
+)
 	stub_pending_starts()
-	local result = child.lua([[
+	local result = child.lua(
+		[[
+		local reporting = ...
 		local again, broken = nil, true
 		local middlewares = package.loaded["neoplane.config"].middlewares
 		table.insert(middlewares, "raise")
@@ -747,18 +768,28 @@ T["start"]["keeps a retaken number when a start that raised is resumed"] = funct
 			end
 			return item
 		end
-		Terms.start(Definition("raising", { hidden = true, on_failure = OnFailure("raising") }))
-		assert(not pcall(again))
+		local on_failure = reporting and OnFailure("raising") or nil
+		Terms.start(Definition("raising", { hidden = true, on_failure = on_failure }))
+		assert(pcall(again) == reporting)
 		Terms.start(Definition("retaking", { hidden = true }))
-		assert(not pcall(again))
+		assert(pcall(again) == reporting)
 		Terms.start(Definition("next", { hidden = true }))
 		broken = false
 		again()
 		return { started = Started, failures = Failures, notified = Notified }
-	]])
+	]],
+		{ reporting }
+	)
 	MiniTest.expect.equality(result.started, { retaking = 2, next = 3 })
-	MiniTest.expect.equality(result.failures, { { key = "raising", reason = "Terminal instance 2 already exists" } })
-	MiniTest.expect.equality(result.notified, {})
+	local taken = "Terminal instance 2 already exists"
+	if reporting then
+		local raised = { key = "raising", reason = "boom" }
+		MiniTest.expect.equality(result.failures, { raised, raised, { key = "raising", reason = taken } })
+		MiniTest.expect.equality(result.notified, {})
+	else
+		MiniTest.expect.equality(result.failures, {})
+		MiniTest.expect.equality(result.notified, { taken })
+	end
 end
 
 T["start"]["takes its freed number again when a raising step is retried"] = function()
