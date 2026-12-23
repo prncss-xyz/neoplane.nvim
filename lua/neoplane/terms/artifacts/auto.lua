@@ -257,10 +257,7 @@ local function paused(task)
 		or (blocking ~= nil and task.logical_status == blocking.status)
 end
 
----Steps auto mode would run, in execution order, before its limits apply. `checkouts` lists every checkout
----matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
----@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
-function M.upcoming()
+local function step_selector()
 	local paths = require("neoplane.terms.artifacts.paths")
 	local commands = require("neoplane.terms.artifacts.commands")
 	local branches = {}
@@ -272,8 +269,12 @@ function M.upcoming()
 		return queued_projects[project]
 	end
 	local function current_branch(checkout)
-		branches[checkout] = branches[checkout] or { paths.current_branch(checkout) }
-		return branches[checkout][1]
+		local cached = branches[checkout]
+		if cached == nil then
+			cached = { paths.current_branch(checkout) }
+			branches[checkout] = cached
+		end
+		return cached[1]
 	end
 	local resolve = paths.checkout_resolver(current_branch)
 	local validated = false
@@ -298,12 +299,20 @@ function M.upcoming()
 			})
 		end)
 	end
+	return { select = auto_step, resolve = resolve }
+end
+
+---Steps auto mode would run, in execution order, before its limits apply. `checkouts` lists every checkout
+---matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
+---@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
+function M.upcoming()
+	local selector = step_selector()
 	local selected = {}
 	return vim.tbl_map(
 		function(task)
 			local step = assert(selected[task])
 			local file = auto_file(task, step)
-			local checkouts = resolve(file)
+			local checkouts = selector.resolve(file)
 			return {
 				task = task,
 				step = step,
@@ -314,7 +323,7 @@ function M.upcoming()
 			}
 		end,
 		require("neoplane.terms.artifacts.tasks").auto_tasks(function(task)
-			selected[task] = auto_step(task)
+			selected[task] = selector.select(task)
 			return selected[task] ~= nil
 		end)
 	)
