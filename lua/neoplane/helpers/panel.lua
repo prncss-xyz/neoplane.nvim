@@ -65,6 +65,29 @@ function M.filter_rows(rows, query)
 	return rows
 end
 
+---Text lines of a panel left above its filter popup, which takes three with its border.
+local function lines_above_popup(win)
+	return vim.fn.getwininfo(win)[1].height - 3
+end
+
+---Scroll the panel, only as far as needed, so that the selected row shows above the filter popup, and move its cursor
+---there so that Neovim keeps it in view. A panel with no line above the popup is left alone, and so is any panel while
+---the popup is not the current window, since the cursor may then be the user's.
+local function reveal_selected(panel)
+	if vim.api.nvim_get_current_win() ~= panel.filter_popup or not vim.api.nvim_win_is_valid(panel.win) then
+		return
+	end
+	local above = lines_above_popup(panel.win)
+	if above < 1 then
+		return
+	end
+	local line = panel.filter_index
+	vim.api.nvim_win_call(panel.win, function()
+		local topline = math.max(math.min(vim.fn.winsaveview().topline, line), line - above + 1)
+		vim.fn.winrestview({ lnum = line, col = 0, topline = topline })
+	end)
+end
+
 function M.highlight_filter(panel, namespace)
 	if panel.filter == nil then
 		return false
@@ -72,6 +95,7 @@ function M.highlight_filter(panel, namespace)
 	if #panel.rows > 0 then
 		panel.filter_index = math.min(panel.filter_index or 1, #panel.rows)
 		vim.api.nvim_buf_set_extmark(panel.buf, namespace, panel.filter_index - 1, 0, { line_hl_group = "Visual" })
+		reveal_selected(panel)
 	end
 	return true
 end
@@ -85,13 +109,21 @@ function M.open_filter(panel, options)
 		return
 	end
 	local render = options.render
-	local original_cursor = vim.api.nvim_win_get_cursor(panel.win)
+	local original_view = vim.api.nvim_win_call(panel.win, vim.fn.winsaveview)
+	local scrolloff = vim.wo[panel.win][0].scrolloff
+	vim.wo[panel.win][0].scrolloff = 0
+	local function restore_panel()
+		vim.wo[panel.win][0].scrolloff = scrolloff
+		vim.api.nvim_win_call(panel.win, function()
+			vim.fn.winrestview(original_view)
+		end)
+	end
 	local input = vim.api.nvim_create_buf(false, true)
 	local function popup_geometry()
 		return {
 			relative = "win",
 			win = panel.win,
-			row = vim.api.nvim_win_get_height(panel.win) - 1,
+			row = lines_above_popup(panel.win),
 			col = 0,
 			width = math.max(vim.api.nvim_win_get_width(panel.win) - 2, 1),
 			height = 1,
@@ -140,6 +172,7 @@ function M.open_filter(panel, options)
 		end
 		vim.api.nvim_set_current_win(panel.win)
 		render()
+		restore_panel()
 		if accept and selected then
 			for line, row in ipairs(panel.rows) do
 				if options.same(row, selected) then
@@ -148,9 +181,6 @@ function M.open_filter(panel, options)
 					break
 				end
 			end
-		else
-			original_cursor[1] = math.min(original_cursor[1], vim.api.nvim_buf_line_count(panel.buf))
-			vim.api.nvim_win_set_cursor(panel.win, original_cursor)
 		end
 	end
 	local lifecycle = vim.api.nvim_create_augroup("neoplane_filter_" .. input, {})
@@ -159,7 +189,15 @@ function M.open_filter(panel, options)
 		callback = function()
 			if vim.api.nvim_win_is_valid(popup) and vim.api.nvim_win_is_valid(panel.win) then
 				vim.api.nvim_win_set_config(popup, popup_geometry())
+				reveal_selected(panel)
 			end
+		end,
+	})
+	vim.api.nvim_create_autocmd("WinEnter", {
+		group = lifecycle,
+		buffer = input,
+		callback = function()
+			reveal_selected(panel)
 		end,
 	})
 	local function close_popup()
@@ -194,8 +232,9 @@ function M.open_filter(panel, options)
 				panel.filter = nil
 				panel.filter_index = nil
 				vim.schedule(function()
-					if options.valid() then
+					if options.valid() and vim.api.nvim_win_is_valid(panel.win) then
 						render()
+						restore_panel()
 					end
 				end)
 			end

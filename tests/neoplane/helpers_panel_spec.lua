@@ -30,13 +30,23 @@ T["matches all literal words case insensitively"] = function()
 	]=])
 end
 
-local function setup()
-	child.lua([=[
+---@param count? integer number of distinct rows, instead of the three default ones
+---@param view? table the panel's view when the filter opens
+local function setup(count, view)
+	child.lua(
+		[=[
+		local count, view = ...
 		panel_utils = require("neoplane.helpers.panel")
 		local rows = { { text = "same", id = 1 }, { text = "same", id = 2 }, { text = "other", id = 3 } }
+		if count then
+			rows = {}
+			for i = 1, count do rows[i] = { text = "row" .. i, id = i } end
+		end
 		panel = { win = vim.api.nvim_get_current_win(), buf = vim.api.nvim_get_current_buf(), rows = rows }
 		local ns = vim.api.nvim_create_namespace("filter-test")
-		local function render()
+		renders = 0
+		function render()
+			renders = renders + 1
 			panel.rows = panel_utils.filter_rows(rows, panel.filter)
 			vim.api.nvim_buf_set_lines(panel.buf, 0, -1, false, vim.tbl_map(function(row) return row.text end, panel.rows))
 			vim.api.nvim_buf_clear_namespace(panel.buf, ns, 0, -1)
@@ -44,6 +54,7 @@ local function setup()
 		end
 		render()
 		vim.api.nvim_win_set_cursor(panel.win, { 3, 0 })
+		if view then vim.fn.winrestview(view) end
 		panel_utils.open_filter(panel, {
 			render = render,
 			valid = function() return vim.api.nvim_buf_is_valid(panel.buf) and vim.api.nvim_win_is_valid(panel.win) end,
@@ -61,7 +72,21 @@ local function setup()
 			vim.api.nvim_buf_set_lines(input, 0, -1, false, { text })
 			vim.api.nvim_exec_autocmds("TextChangedI", { buffer = input })
 		end
-	]=])
+		function panel_view()
+			return vim.api.nvim_win_call(panel.win, vim.fn.winsaveview)
+		end
+		function assert_selected_above_popup()
+			vim.cmd.redraw()
+			local row = vim.fn.screenpos(panel.win, panel.filter_index, 1).row
+			local popup_top = vim.api.nvim_win_get_position(panel.filter_popup)[1]
+			assert(row > 0 and row <= popup_top, vim.inspect({ panel.filter_index, row, popup_top, panel_view() }))
+			assert(vim.api.nvim_win_get_cursor(panel.win)[1] == panel.filter_index)
+			assert(vim.v.errmsg == "", vim.v.errmsg)
+		end
+	]=],
+		{ count or false, view or false }
+	)
+	child.lua([=[assert(vim.wait(1000, function() return renders == 3 end), renders)]=])
 end
 
 T["reopening focuses the existing popup and preserves its query and selection"] = function()
@@ -143,19 +168,26 @@ T["accept flushes pending input and handles no matches"] = function()
 	]=])
 end
 
-local function setup_beside_window(split)
+local function setup_beside_window(split, winbar, height)
 	child.lua("vim.cmd(...)", { split or "leftabove vsplit" })
+	child.lua("vim.wo.winbar = ...", { winbar or "" })
+	if height then
+		child.lua("vim.api.nvim_win_set_height(0, ...)", { height })
+	end
 	setup()
 	child.lua([=[
 		popup = vim.api.nvim_get_current_win()
 		function assert_popup_fits_panel()
 			local config = vim.api.nvim_win_get_config(popup)
-			local width, height = vim.api.nvim_win_get_width(panel.win), vim.api.nvim_win_get_height(panel.win)
-			assert(config.width == width - 2 and config.row == height - 1, vim.inspect({ config.width, config.row, width, height }))
+			local width, height = vim.api.nvim_win_get_width(panel.win), vim.fn.getwininfo(panel.win)[1].height
+			assert(config.width == width - 2 and config.row == height - 3, vim.inspect({ config.width, config.row, width, height }))
 			assert(config.col == 0 and config.win == panel.win and config.height == 1)
 			vim.cmd.redraw()
-			local left, popup_left = vim.api.nvim_win_get_position(panel.win)[2], vim.api.nvim_win_get_position(popup)[2]
+			local top, left = unpack(vim.api.nvim_win_get_position(panel.win))
+			local popup_top, popup_left = unpack(vim.api.nvim_win_get_position(popup))
 			assert(popup_left == left, vim.inspect({ popup_left, left }))
+			local bottom = math.max(top + vim.api.nvim_win_get_height(panel.win), 3)
+			assert(popup_top + 3 == bottom, vim.inspect({ popup_top, bottom }))
 		end
 		function resize_handlers()
 			return #vim.api.nvim_get_autocmds({ event = "WinResized" })
@@ -163,11 +195,27 @@ local function setup_beside_window(split)
 	]=])
 end
 
-T["the popup and its border open inside the columns of a panel on either side"] = function()
-	for _, split in ipairs({ "leftabove vsplit", "rightbelow vsplit" }) do
-		restart_child()
-		setup_beside_window(split)
-		child.lua([=[assert_popup_fits_panel()]=])
+T["the popup and its border open at the bottom of a panel, inside its lines and columns"] = function()
+	for _, split in ipairs({ "leftabove vsplit", "rightbelow vsplit", "leftabove split", "rightbelow split" }) do
+		for _, winbar in ipairs({ "", "bar" }) do
+			restart_child()
+			setup_beside_window(split, winbar)
+			child.lua([=[assert_popup_fits_panel()]=])
+		end
+	end
+end
+
+T["a panel too short for the popup keeps it on its last line, over the lines above"] = function()
+	for _, split in ipairs({ "leftabove split", "rightbelow split" }) do
+		for _, height in ipairs({ 1, 2 }) do
+			restart_child()
+			setup_beside_window(split, nil, height)
+			child.lua([=[
+				assert(vim.api.nvim_win_get_height(panel.win) < 3)
+				assert_popup_fits_panel()
+				assert(vim.v.errmsg == "", vim.v.errmsg)
+			]=])
+		end
 	end
 end
 
@@ -176,6 +224,8 @@ T["the popup follows a resize of its panel window and of the editor"] = function
 	for _, resize in ipairs({
 		"vim.api.nvim_win_set_width(panel.win, 20)",
 		"vim.api.nvim_win_call(panel.win, vim.cmd.split)",
+		"vim.api.nvim_win_set_height(panel.win, 2)",
+		"vim.api.nvim_win_set_height(panel.win, 8)",
 		"vim.o.columns, vim.o.lines = 50, 14",
 		"vim.o.columns, vim.o.lines = 120, 40",
 	}) do
@@ -232,6 +282,143 @@ T["closing or moving the panel closes its popup and cancels pending input"] = fu
 			assert(panel.filter == nil and panel.filter_index == nil and accepted == nil)
 			assert(vim.v.errmsg == "", vim.v.errmsg)
 		]=])
+	end
+end
+
+T["the selected row stays above the popup through every selection move"] = function()
+	for _, winbar in ipairs({ "", "bar" }) do
+		for _, scrolloff in ipairs({ 0, 999 }) do
+			restart_child()
+			child.lua("vim.wo.winbar, vim.o.scrolloff = ...", { winbar, scrolloff })
+			setup(60, { topline = 30, lnum = 35 })
+			child.lua([=[
+				assert_selected_above_popup()
+				press("<C-p>")
+				assert(panel.filter_index == 60)
+				assert_selected_above_popup()
+				press("<C-n>")
+				assert(panel.filter_index == 1)
+				assert_selected_above_popup()
+				for _, key in ipairs({ "<C-n>", "<C-p>" }) do
+					for _ = 1, 59 do
+						press(key)
+						assert_selected_above_popup()
+					end
+				end
+			]=])
+		end
+	end
+end
+
+T["the view stays put while the selected row is visible above the popup"] = function()
+	setup(60)
+	child.lua([=[
+		for _ = 1, 39 do press("<C-n>") end
+		local topline = panel_view().topline
+		assert(topline > 1)
+		for _, key in ipairs({ "<C-p>", "<C-p>", "<C-p>", "<C-n>" }) do
+			press(key)
+			assert(panel_view().topline == topline, vim.inspect({ topline, panel_view() }))
+		end
+		render()
+		assert(panel_view().topline == topline)
+		assert_selected_above_popup()
+	]=])
+end
+
+T["the selected row stays above the popup after typing, an outside render and a resize"] = function()
+	child.lua("vim.cmd.split()")
+	setup(60)
+	child.lua([=[
+		for _ = 1, 39 do press("<C-n>") end
+		query("row")
+		assert(vim.wait(500, function() return panel.filter_index == 1 end))
+		assert_selected_above_popup()
+		press("<C-p>")
+		query("row5")
+		assert(vim.wait(500, function() return #panel.rows == 11 end))
+		assert_selected_above_popup()
+		press("<C-p>")
+		vim.api.nvim_win_call(panel.win, function() vim.fn.winrestview({ topline = 1, lnum = 1 }) end)
+		render()
+		assert_selected_above_popup()
+	]=])
+	for _, resize in ipairs({
+		"vim.api.nvim_win_set_height(panel.win, 16)",
+		"vim.api.nvim_win_set_height(panel.win, 4)",
+		"vim.o.lines = 40",
+		"vim.o.lines = 16",
+	}) do
+		child.lua(resize)
+		child.lua([=[assert_selected_above_popup()]=])
+	end
+end
+
+T["a panel the user moved into keeps its cursor and view until the popup is entered again"] = function()
+	child.lua("vim.cmd.split()")
+	setup(60)
+	child.lua([=[
+		for _ = 1, 39 do press("<C-n>") end
+		vim.api.nvim_set_current_win(panel.win)
+		vim.fn.winrestview({ topline = 1, lnum = 5 })
+		view = panel_view()
+		render()
+		assert(vim.deep_equal(panel_view(), view), vim.inspect({ view, panel_view() }))
+		vim.api.nvim_win_set_height(panel.win, 16)
+	]=])
+	child.lua([=[
+		assert(vim.deep_equal(panel_view(), view), vim.inspect({ view, panel_view() }))
+		vim.api.nvim_set_current_win(panel.filter_popup)
+		assert_selected_above_popup()
+	]=])
+end
+
+T["a panel with no line above the popup keeps its view, then reveals the row once it grows"] = function()
+	for _, height in ipairs({ 1, 2, 3 }) do
+		restart_child()
+		child.lua("vim.cmd.split()")
+		child.lua("vim.api.nvim_win_set_height(0, ...)", { height })
+		setup(60)
+		child.lua([=[
+			local view = panel_view()
+			for _ = 1, 30 do press("<C-n>") end
+			render()
+			assert(vim.deep_equal(panel_view(), view), vim.inspect({ view, panel_view() }))
+			assert(vim.v.errmsg == "", vim.v.errmsg)
+			vim.api.nvim_win_set_height(panel.win, 8)
+		]=])
+		child.lua([=[assert_selected_above_popup()]=])
+	end
+end
+
+T["closing the filter leaves the view it had, or shows the accepted row"] = function()
+	for _, close in ipairs({ 'press("<Esc>")', 'vim.cmd("bwipeout!")', 'press("<CR>")' }) do
+		restart_child()
+		child.lua("vim.o.scrolloff = 2")
+		setup(60, { topline = 20, lnum = 25 })
+		child.lua([=[
+			for _ = 1, 44 do press("<C-n>") end
+			assert_selected_above_popup()
+		]=])
+		child.lua(close)
+		child.lua([=[
+			assert(vim.wait(500, function() return #panel.rows == 60 end))
+			local function scrolloff() return vim.api.nvim_get_option_value("scrolloff", { win = panel.win, scope = "local" }) end
+			assert(vim.wait(500, function() return scrolloff() == -1 end), scrolloff())
+		]=])
+		if close == 'press("<CR>")' then
+			child.lua([=[
+				vim.cmd.redraw()
+				assert(accepted == 45 and vim.api.nvim_win_get_cursor(panel.win)[1] == 45)
+				assert(vim.fn.screenpos(panel.win, 45, 1).row > 0)
+			]=])
+		else
+			child.lua([=[
+				assert(vim.wait(500, function() return panel_view().lnum == 25 end))
+				local view = panel_view()
+				assert(view.topline == 20, vim.inspect(view))
+			]=])
+		end
 	end
 end
 

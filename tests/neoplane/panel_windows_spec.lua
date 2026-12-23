@@ -105,7 +105,7 @@ local T = MiniTest.new_set({
 				end
 				function assert_popup_fits_panel()
 					local row = vim.api.nvim_win_get_config(popup).row
-					assert(row == vim.api.nvim_win_get_height(panel_win) - 1, row)
+					assert(row == vim.api.nvim_win_get_height(panel_win) - 3, row)
 					local width = vim.api.nvim_win_get_width(popup)
 					assert(width == vim.api.nvim_win_get_width(panel_win) - 2, width)
 				end
@@ -447,6 +447,52 @@ T["a repository cloned while a filter is typed with only the panel left opens in
 		assert_filter_kept()
 		assert_popup_fits_panel()
 		assert(#vim.api.nvim_list_wins() == 3)
+	]])
+end
+
+T["the selected row of a panel filter stays above the popup"] = function(panel)
+	child.lua([[
+		require("neoplane.config").filter.keybindings["<C-p>"] = "previous"
+		for _, name in ipairs({ "first", "second" }) do
+			local folder = vim.fs.joinpath(artifacts, "sample", name)
+			vim.fn.mkdir(folder, "p")
+			vim.fn.writefile({ name }, vim.fs.joinpath(folder, "task.md"))
+			require("neoplane.terms").start({
+				key = name,
+				name = name,
+				display_name = name,
+				cmd = "cat",
+				cmd_expanded = true,
+				cwd = main,
+			})
+		end
+	]])
+	child.lua(
+		[[
+		vim.cmd.stopinsert()
+		local panel_utils = require("neoplane.helpers.panel")
+		local highlight_filter = panel_utils.highlight_filter
+		panel_utils.highlight_filter = function(state, namespace)
+			rendered_query = state.filter
+			return highlight_filter(state, namespace)
+		end
+		open_filterable_panel(...)
+		vim.api.nvim_win_set_height(panel_win, 4)
+	]],
+		{ panel }
+	)
+	type_filter()
+	child.lua([[assert(vim.wait(1000, function() return rendered_query == "ma" end), rendered_query)]])
+	child.type_keys("<BS>", "<BS>")
+	child.lua([[assert(vim.wait(1000, function() return rendered_query == "" end), rendered_query)]])
+	child.type_keys("<C-p>")
+	child.lua([[
+		vim.cmd.redraw()
+		local cursor = vim.api.nvim_win_get_cursor(panel_win)[1]
+		local row = vim.fn.screenpos(panel_win, cursor, 1).row
+		assert(cursor > 1, vim.inspect(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false)))
+		assert(row > 0 and row <= vim.api.nvim_win_get_position(popup)[1], row)
+		assert_panel_kept()
 	]])
 end
 
