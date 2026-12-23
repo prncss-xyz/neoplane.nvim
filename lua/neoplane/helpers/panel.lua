@@ -146,18 +146,39 @@ function M.open_filter(panel, options)
 			vim.api.nvim_win_set_cursor(panel.win, original_cursor)
 		end
 	end
-	local resize = vim.api.nvim_create_autocmd("WinResized", {
+	local lifecycle = vim.api.nvim_create_augroup("neoplane_filter_" .. input, {})
+	vim.api.nvim_create_autocmd("WinResized", {
+		group = lifecycle,
 		callback = function()
 			if vim.api.nvim_win_is_valid(popup) and vim.api.nvim_win_is_valid(panel.win) then
 				vim.api.nvim_win_set_config(popup, popup_geometry())
 			end
 		end,
 	})
+	local function close_popup()
+		vim.schedule(function()
+			if vim.api.nvim_win_is_valid(popup) then
+				vim.api.nvim_win_close(popup, true)
+			end
+		end)
+	end
+	vim.api.nvim_create_autocmd("WinClosed", {
+		group = lifecycle,
+		pattern = tostring(panel.win),
+		once = true,
+		callback = close_popup,
+	})
+	vim.api.nvim_create_autocmd("BufWipeout", {
+		group = lifecycle,
+		buffer = panel.buf,
+		once = true,
+		callback = close_popup,
+	})
 	vim.api.nvim_create_autocmd("BufWipeout", {
 		buffer = input,
 		once = true,
 		callback = function()
-			vim.api.nvim_del_autocmd(resize)
+			vim.api.nvim_del_augroup_by_id(lifecycle)
 			if not finished then
 				finished = true
 				timer:stop()

@@ -426,31 +426,13 @@ T["a file opened from a panel filter splits beside its panel"] = function(panel)
 	]])
 end
 
-T["a file opened from a filter that outlived its panel window opens in a new window"] = function(panel)
-	child.lua([[
-		vim.cmd.new()
-		vim.bo.buftype = "nofile"
-		other_win = vim.api.nvim_get_current_win()
-		vim.cmd.wincmd("j")
-	]])
+T["toggling off a panel closes its filter popup"] = function(panel)
 	child.lua("open_filterable_panel(...)", { panel })
 	type_filter()
-	child.lua(
-		[[
-		close_other_windows()
-		toggles[...]()
-		assert(not vim.api.nvim_win_is_valid(panel_win) and vim.api.nvim_get_current_win() == popup)
-		require("neoplane.helpers.file_windows").show(readme)
-	]],
-		{ panel }
-	)
+	child.lua("toggles[...]()", { panel })
 	child.lua([[
-		local current = vim.api.nvim_get_current_win()
-		assert(current ~= popup and current ~= other_win)
-		assert(vim.api.nvim_win_get_config(current).relative == "")
-		assert(vim.api.nvim_buf_get_name(0) == readme, vim.api.nvim_buf_get_name(0))
-		assert(vim.bo[vim.api.nvim_win_get_buf(other_win)].buftype == "nofile")
-		assert_filter_kept()
+		assert(vim.wait(500, function() return not vim.api.nvim_win_is_valid(popup) end))
+		assert(not vim.api.nvim_buf_is_valid(input))
 	]])
 end
 

@@ -46,7 +46,7 @@ local function setup()
 		vim.api.nvim_win_set_cursor(panel.win, { 3, 0 })
 		panel_utils.open_filter(panel, {
 			render = render,
-			valid = function() return true end,
+			valid = function() return vim.api.nvim_buf_is_valid(panel.buf) and vim.api.nvim_win_is_valid(panel.win) end,
 			same = function(a, b) return a.id == b.id end,
 			accept = function() accepted = panel.rows[vim.api.nvim_win_get_cursor(panel.win)[1]].id end,
 		})
@@ -195,16 +195,24 @@ T["the popup stops following resizes once it is closed"] = function()
 	end
 end
 
-T["a popup whose panel window closed first survives a resize"] = function()
-	setup_beside_window()
-	child.lua([=[vim.api.nvim_win_close(panel.win, false)]=])
-	child.lua([=[vim.o.columns, vim.o.lines = 50, 14]=])
-	child.lua([=[
-		assert(vim.v.errmsg == "", vim.v.errmsg)
-		assert(vim.api.nvim_win_is_valid(popup))
-		press("<Esc>")
-		assert(not vim.api.nvim_win_is_valid(popup) and resize_handlers() == 0)
-	]=])
+T["closing or moving the panel closes its popup and cancels pending input"] = function()
+	for _, close in ipairs({
+		"vim.api.nvim_win_close(panel.win, false)",
+		"vim.api.nvim_win_call(panel.win, function() vim.cmd.wincmd('T') end)",
+		"vim.api.nvim_buf_delete(panel.buf, { force = true })",
+	}) do
+		restart_child()
+		setup_beside_window()
+		child.lua('query("same")')
+		child.lua(close)
+		child.lua([=[
+			assert(vim.wait(500, function() return not vim.api.nvim_win_is_valid(popup) end))
+			vim.wait(150, function() return false end)
+			assert(not vim.api.nvim_buf_is_valid(input) and resize_handlers() == 0)
+			assert(panel.filter == nil and panel.filter_index == nil and accepted == nil)
+			assert(vim.v.errmsg == "", vim.v.errmsg)
+		]=])
+	end
 end
 
 T["binds panel actions and provides help from configured bindings"] = function()
