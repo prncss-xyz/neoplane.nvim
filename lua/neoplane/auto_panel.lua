@@ -5,13 +5,17 @@ local state
 local namespace = vim.api.nvim_create_namespace("neoplane-auto-panel")
 
 local function close()
-	if state then
-		state.unsubscribe()
-		if vim.api.nvim_win_is_valid(state.win) then
-			panel_utils.close_window(state.win)
+	local panel = state
+	state = nil
+	if panel then
+		panel.unsubscribe()
+		if vim.api.nvim_win_is_valid(panel.win) then
+			panel_utils.close_window(panel.win)
+		end
+		if vim.api.nvim_buf_is_valid(panel.buf) then
+			vim.api.nvim_buf_delete(panel.buf, { force = true })
 		end
 	end
-	state = nil
 end
 
 local function create_rows(upcoming, filter, active)

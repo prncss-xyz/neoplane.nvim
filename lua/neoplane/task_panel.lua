@@ -42,6 +42,9 @@ local function close()
 	if panel and vim.api.nvim_win_is_valid(panel.win) then
 		panel_utils.close_window(panel.win)
 	end
+	if panel and vim.api.nvim_buf_is_valid(panel.buf) then
+		vim.api.nvim_buf_delete(panel.buf, { force = true })
+	end
 end
 
 local function has_prefix(parts, prefix)

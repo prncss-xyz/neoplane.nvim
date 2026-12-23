@@ -491,6 +491,29 @@ local function set_globals()
 	child.lua("globals = ...; for name, value in pairs(globals) do vim.o[name] = value end", { globals })
 end
 
+T["closing a panel after splitting its buffer removes it from every window"] = function(panel)
+	child.lua(
+		[[
+		local name = ...
+		for _, method in ipairs({ "toggle", "close" }) do
+			require("neoplane.config")[name .. "_panel"].keybindings.q = "close"
+			open_panel(name)
+			vim.cmd.split()
+			local split = vim.api.nvim_get_current_win()
+			assert(split ~= panel_win and vim.api.nvim_win_get_buf(split) == panel_buf)
+			if method == "toggle" then
+				toggles[name]()
+			else
+				vim.api.nvim_feedkeys("q", "x", false)
+			end
+			assert(not vim.api.nvim_buf_is_valid(panel_buf))
+			assert(#vim.fn.win_findbuf(panel_buf) == 0)
+		end
+	]],
+		{ panel }
+	)
+end
+
 T["toggling off a panel that is the last window leaves an ordinary window"] = function(panel)
 	set_globals()
 	child.lua(
