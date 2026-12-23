@@ -154,6 +154,13 @@ vim.api.nvim_create_autocmd("ExitPre", {
 	end,
 })
 
+local function report_failed_end(term, exit_code, reason)
+	term.send({ type = "status", value = "failure", ended = true })
+	if term.on_failure then
+		term.on_failure(exit_code, reason)
+	end
+end
+
 ---@class neoplane.TermOpts
 ---@field on_success? fun(output: table) called with an output reader when the job exits with code 0
 ---@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, `reason` when the job could not start
@@ -197,8 +204,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		end,
 		on_start_failure = instance.on_failure and function(reason)
 			instance.start_failed = true
-			instance.send({ type = "status", value = "failure", ended = true })
-			instance.on_failure(nil, reason)
+			report_failed_end(instance, nil, reason)
 		end,
 	})
 
@@ -352,9 +358,8 @@ function Term:schedule_follow_up(action)
 		if self.follow_up ~= action then
 			return
 		end
-		local bufnr = self.terminal.bufnr
-		if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-			vim.bo[bufnr].modified = false
+		if self.terminal:has_buffer() then
+			vim.bo[self.terminal.bufnr].modified = false
 		end
 		action()
 	end)
@@ -390,9 +395,16 @@ function Term:on_exit(terminal, _, exit_code)
 		return
 	end
 	local runtime = self.started_at and (vim.uv.hrtime() - self.started_at) / 1000000 or 0
-	local should_restart = self.exit_policy == "restart" and exit_code ~= 0 and runtime >= self.min_runtime
+	local should_restart = self.exit_policy == "restart"
+		and terminal:has_buffer()
+		and exit_code ~= 0
+		and runtime >= self.min_runtime
 	if should_restart then
 		self:schedule_follow_up(function()
+			if not terminal:has_buffer() then
+				report_failed_end(self, exit_code)
+				return
+			end
 			local ok, err = pcall(terminal.spawn, terminal)
 			if not ok then
 				self.send({ type = "status", value = "failure", ended = true })
@@ -451,7 +463,7 @@ end
 
 function Term:read(read_opts, cb)
 	local terminal = self.terminal
-	if not terminal.bufnr or not vim.api.nvim_buf_is_valid(terminal.bufnr) then
+	if not terminal:has_buffer() then
 		return cb({})
 	end
 	local line_count = vim.api.nvim_buf_line_count(terminal.bufnr)

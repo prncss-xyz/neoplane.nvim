@@ -748,6 +748,110 @@ each("a manual term stays active while its job lives", { "error", "restart" }, f
 	)
 end)
 
+each("closing the buffer of a working terminal ends it", { "keep_on_error", "restart" }, function(policy)
+	child.lua(
+		[[
+		config.steps[1].command = {
+			cmd = "printf '\\033]7501;state=working\\033\\\\'; read -r code; exit $code # {source}",
+			osc_status = true,
+			exit_policy = ...,
+		}
+		add("alpha/one/a/task.md")
+		start_manually("alpha/one/a/task.md")
+		expect_running("alpha/one/a/task.md")
+		assert(vim.wait(1000, terms.has_working), "The agent did not report working")
+		vim.v.errmsg = ""
+		vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+		expect_running()
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+		assert(not terms.has_working() and not is_active("alpha/one/a/task.md") and #term_buffers() == 0)
+	]],
+		{ policy }
+	)
+end)
+
+T["closing the buffer of an automatic restart terminal releases its slot"] = function()
+	child.lua([[
+		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		set_status("alpha/one/a/task.md", "done")
+		refresh()
+		vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+		expect_running("beta/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+		assert(not is_active("alpha/one/a/task.md"))
+	]])
+end
+
+T["closing from on_status before the automatic restart runs releases the task"] = function()
+	child.lua([[
+		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
+		add("alpha/one/a/task.md")
+		start_manually("alpha/one/a/task.md")
+		expect_running("alpha/one/a/task.md")
+		local closed = false
+		config.on_status = function()
+			if not closed then
+				closed = true
+				vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+			end
+		end
+		answer("alpha/one/a/task.md", 1)
+		assert(vim.wait(2000, function() return closed end), "The job did not fail")
+		expect_running()
+		assert(#term_buffers() == 0 and not is_active("alpha/one/a/task.md"))
+	]])
+end
+
+each("closing from on_working_change keeps the working count", { "working", "idle", "restart" }, function(kind)
+	child.lua(
+		[[
+		local kind = ...
+		local Term = require("neoplane.terms.create_term")
+		local new, instance = Term.new, nil
+		Term.new = function(...)
+			instance = new(...)
+			return instance
+		end
+		config.steps[1].command = {
+			cmd = "printf '\\033]7501;state=working\\033\\\\'; read -r code; printf '\\033]7501;state=idle\\033\\\\'; cat # {source}",
+			osc_status = true,
+		}
+		local observed
+		config.on_working_change = function(working)
+			if working == (kind ~= "idle") and observed == nil then
+				vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+				observed = terms.has_working()
+				if kind == "restart" then
+					instance:restart()
+				end
+			end
+		end
+		add("alpha/one/a/task.md")
+		vim.v.errmsg = ""
+		start_manually("alpha/one/a/task.md")
+		if kind == "idle" then
+			assert(vim.wait(1000, terms.has_working), "The agent did not report working")
+			answer("alpha/one/a/task.md", 1)
+		end
+		local restarted = kind == "restart"
+		assert(
+			vim.wait(2000, function()
+				return observed ~= nil and #term_buffers() == (restarted and 1 or 0) and terms.has_working() == restarted
+			end),
+			vim.inspect({ observed, terms.has_working(), vim.v.errmsg })
+		)
+		vim.wait(100)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+		assert(observed == false and terms.has_working() == restarted)
+		assert(is_active("alpha/one/a/task.md") == restarted)
+	]],
+		{ kind }
+	)
+end)
+
 local broken_starts = {
 	project = [[
 		replace("neoplane.git", "ensure_project", function(project, callback)

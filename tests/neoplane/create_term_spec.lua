@@ -687,6 +687,7 @@ local requests_after_exit = {
 	{ requests = { "restart", "restart" }, spawned = 1, creates = 1 },
 	{ requests = { "kill", "restart" }, spawned = 1, creates = 1, failures = { 0 } },
 	{ requests = { "retire", "restart" }, spawned = 1, creates = 1 },
+	{ requests = { "close", "restart" }, spawned = 1, creates = 1 },
 	{ on_status = "kill", requests = {}, spawned = 0, creates = 0, failures = { 0 } },
 	{ on_status = "retire", requests = {}, spawned = 0, creates = 0 },
 	{ on_status = "restart", requests = {}, spawned = 1, creates = 1 },
@@ -709,6 +710,7 @@ for _, case in ipairs(requests_after_exit) do
 				kill = function(term) term:kill() end,
 				retire = function(term) term:kill(true) end,
 				restart = function(term) term:restart() end,
+				close = function(term) vim.api.nvim_buf_delete(term.terminal.bufnr, { force = true }) end,
 				reopen = function(term)
 					vim.api.nvim_buf_delete(term.terminal.bufnr, { force = true })
 					term:focus()
@@ -793,6 +795,75 @@ T["create_term"]["restarts failed processes in the same buffer"] = function()
 		new_job_running = true,
 		failures = {},
 		statuses = { { type = "status", value = "failure", ended = false } },
+	}, child.lua_get("result"))
+end
+
+for _, command in ipairs({ "bdelete!", "bunload!" }) do
+	T["create_term"]["closing a running restart terminal ends it, " .. command] = function()
+		child.lua(([[
+			local failures, events = {}, {}
+			local instance = require("neoplane.terms.create_term"):new({
+				cmd = "cat",
+				exit_policy = "restart",
+				on_failure = function(code) table.insert(failures, code) end,
+			}, function(event) table.insert(events, event) end, true)
+			vim.wait(50)
+			local bufnr, job_id = instance.terminal.bufnr, instance.terminal.job_id
+			vim.cmd("%s " .. bufnr)
+			wait_for(function() return #of_types(events, { "status" }) > 0 end)
+			vim.wait(100)
+			result = {
+				restarted = instance.terminal.job_id ~= job_id,
+				running = is_running(job_id),
+				buffer = vim.api.nvim_buf_is_valid(bufnr),
+				failures = failures,
+				events = of_types(events, { "create", "status", "detach" }),
+			}
+		]]):format(command))
+
+		assert.same({
+			restarted = false,
+			running = false,
+			buffer = false,
+			failures = { 129 },
+			events = { { type = "detach" }, { type = "status", value = "failure", ended = true } },
+		}, child.lua_get("result"))
+	end
+end
+
+T["create_term"]["closing before the automatic restart runs ends the terminal"] = function()
+	child.lua([[
+		local failures, events = {}, {}
+		local instance
+		instance = require("neoplane.terms.create_term"):new({
+			cmd = "read line; exit 1",
+			exit_policy = "restart",
+			on_failure = function(code) table.insert(failures, code) end,
+		}, function(event)
+			table.insert(events, event)
+			if event.ended == false then
+				vim.cmd("bdelete! " .. instance.terminal.bufnr)
+			end
+		end, true)
+		local job_id = instance.terminal.job_id
+		vim.api.nvim_chan_send(job_id, "\n")
+		wait_for(function() return #of_types(events, { "status" }) > 0 end)
+		vim.wait(200)
+		result = {
+			restarted = instance.terminal.job_id ~= job_id,
+			failures = failures,
+			events = of_types(events, { "create", "status", "detach" }),
+		}
+	]])
+
+	assert.same({
+		restarted = false,
+		failures = { 1 },
+		events = {
+			{ type = "status", value = "failure", ended = false },
+			{ type = "detach" },
+			{ type = "status", value = "failure", ended = true },
+		},
 	}, child.lua_get("result"))
 end
 

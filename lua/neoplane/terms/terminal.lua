@@ -53,6 +53,8 @@ local function has_buffer(terminal)
 	return terminal.bufnr ~= nil and vim.api.nvim_buf_is_valid(terminal.bufnr)
 end
 
+Terminal.has_buffer = has_buffer
+
 local function create_buffer(terminal)
 	local bufnr = vim.api.nvim_create_buf(false, false)
 	terminal.bufnr = bufnr

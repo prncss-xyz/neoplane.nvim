@@ -28,6 +28,13 @@ local function update_working_count(delta)
 	end
 end
 
+local function set_working(item, working)
+	if (item.working_counted == true) ~= working then
+		item.working_counted = working
+		update_working_count(working and 1 or -1)
+	end
+end
+
 local function available_instance(requested_instance)
 	if requested_instance then
 		assert(not instance_owners[requested_instance], "Terminal instance number is already in use")
@@ -77,20 +84,17 @@ local function apply_event(event, item)
 	elseif event.type == "focus" then
 		item.changed = nil
 		history.insert(item)
-	elseif event.type == "status" and event.value ~= item.status then
-		local was_working = item.status == "working"
-		local is_working = event.value == "working"
-		if was_working ~= is_working then
-			update_working_count(is_working and 1 or -1)
-			item.working_counted = is_working
-		end
-		item.status = event.value
-		item.term.status_changed_at = os.time()
-		if event.visible == true or item.term:is_in_view() then
-			item.changed = nil
-		else
-			item.changed = true
-			config.on_status(item)
+	elseif event.type == "status" then
+		set_working(item, event.value == "working")
+		if event.value ~= item.status then
+			item.status = event.value
+			item.term.status_changed_at = os.time()
+			if event.visible == true or item.term:is_in_view() then
+				item.changed = nil
+			else
+				item.changed = true
+				config.on_status(item)
+			end
 		end
 	elseif event.type == "url" then
 		for _, url in ipairs(item.term.url) do
@@ -104,10 +108,7 @@ local function apply_event(event, item)
 	elseif event.type == "cwd" then
 		history.insert(item)
 	elseif event.type == "detach" then
-		if item.working_counted then
-			update_working_count(-1)
-			item.working_counted = false
-		end
+		set_working(item, false)
 		local current = history.find(function(candidate)
 			return candidate.instance_count == item.instance_count
 		end)
