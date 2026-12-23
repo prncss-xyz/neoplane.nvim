@@ -123,23 +123,32 @@ T["accept flushes pending input and handles no matches"] = function()
 	]=])
 end
 
-local function setup_beside_window()
-	child.lua([=[
-		vim.cmd.vsplit()
-	]=])
+local function setup_beside_window(split)
+	child.lua("vim.cmd(...)", { split or "leftabove vsplit" })
 	setup()
 	child.lua([=[
 		popup = vim.api.nvim_get_current_win()
 		function assert_popup_fits_panel()
 			local config = vim.api.nvim_win_get_config(popup)
 			local width, height = vim.api.nvim_win_get_width(panel.win), vim.api.nvim_win_get_height(panel.win)
-			assert(config.width == width and config.row == height - 1, vim.inspect({ config.width, config.row, width, height }))
+			assert(config.width == width - 2 and config.row == height - 1, vim.inspect({ config.width, config.row, width, height }))
 			assert(config.col == 0 and config.win == panel.win and config.height == 1)
+			vim.cmd.redraw()
+			local left, popup_left = vim.api.nvim_win_get_position(panel.win)[2], vim.api.nvim_win_get_position(popup)[2]
+			assert(popup_left == left, vim.inspect({ popup_left, left }))
 		end
 		function resize_handlers()
 			return #vim.api.nvim_get_autocmds({ event = "WinResized" })
 		end
 	]=])
+end
+
+T["the popup and its border open inside the columns of a panel on either side"] = function()
+	for _, split in ipairs({ "leftabove vsplit", "rightbelow vsplit" }) do
+		restart_child()
+		setup_beside_window(split)
+		child.lua([=[assert_popup_fits_panel()]=])
+	end
 end
 
 T["the popup follows a resize of its panel window and of the editor"] = function()

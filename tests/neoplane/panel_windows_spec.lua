@@ -107,7 +107,7 @@ local T = MiniTest.new_set({
 					local row = vim.api.nvim_win_get_config(popup).row
 					assert(row == vim.api.nvim_win_get_height(panel_win) - 1, row)
 					local width = vim.api.nvim_win_get_width(popup)
-					assert(width == vim.api.nvim_win_get_width(panel_win), width)
+					assert(width == vim.api.nvim_win_get_width(panel_win) - 2, width)
 				end
 				function assert_new_window_beside_panel(path)
 					assert_panel_kept()

@@ -88,7 +88,7 @@ function M.open_filter(panel, options)
 			win = panel.win,
 			row = vim.api.nvim_win_get_height(panel.win) - 1,
 			col = 0,
-			width = math.max(vim.api.nvim_win_get_width(panel.win), 1),
+			width = math.max(vim.api.nvim_win_get_width(panel.win) - 2, 1),
 			height = 1,
 		}
 	end
