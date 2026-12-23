@@ -48,12 +48,12 @@ function M.close_window(win)
 	end
 end
 
--- Case-insensitive literal words must all occur in the displayed row.
+-- Case-insensitive literal words must all occur in the row's filter_text, else its displayed text.
 function M.filter_rows(rows, query)
 	if query and query ~= "" then
 		local words = vim.split(vim.fn.tolower(query), "%s+", { trimempty = true })
 		return vim.tbl_filter(function(row)
-			local text = vim.fn.tolower(row.text)
+			local text = vim.fn.tolower(row.filter_text or row.text)
 			for _, word in ipairs(words) do
 				if not text:find(word, 1, true) then
 					return false

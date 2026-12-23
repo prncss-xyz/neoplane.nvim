@@ -101,7 +101,7 @@ T["orders tasks like the auto panel and shows a task with subtasks only as their
 		local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 		assert(vim.deep_equal(lines, {
 			"sample [focus]",
-			"ready:",
+			"ready (6):",
 			"󰉋 a",
 			"  󰉋 x",
 			"  󰉋 2-two",
@@ -159,54 +159,133 @@ T["marks queued tasks with their merge state and refreshes on merge queue change
 	]])
 end
 
+local filter_fixture = [[
+	vim.cmd.cd(checkout("sample", "main"))
+	local config = package.loaded["neoplane.config"]
+	config.task_panel.keybindings["/"] = "filter"
+	config.filter = { keybindings = { ["<CR>"] = "accept" } }
+	tasks = {}
+	function add(name)
+		table.insert(tasks, {
+			parts = { "sample", name },
+			cwd = vim.fs.joinpath(artifacts, "sample", name),
+			status = "ready",
+			logical_status = "ready",
+		})
+	end
+	add("1-first")
+	add("2-second")
+	local index = require("neoplane.terms.artifacts.tasks")
+	index.get = function() return tasks end
+	index.latest = function(candidates, predicate)
+		for _, task in ipairs(candidates) do
+			if predicate(task) then
+				return { path = vim.fs.joinpath(task.cwd, "task.md") }
+			end
+		end
+	end
+	require("neoplane.terms.artifacts.statuses").modes = function()
+		return { focus = { "ready" } }
+	end
+	require("neoplane.terms.artifacts.statuses").order = function()
+		return { ready = 1 }
+	end
+	opened = {}
+	require("neoplane.helpers.file_windows").open = function(path)
+		table.insert(opened, vim.fs.relpath(artifacts, path))
+	end
+	require("neoplane.task_panel").toggle()
+	local panel_buf = vim.api.nvim_get_current_buf()
+	function filter(query, count)
+		press("/")
+		local input = vim.api.nvim_get_current_buf()
+		vim.api.nvim_buf_set_lines(input, 0, -1, false, { query })
+		vim.api.nvim_exec_autocmds("TextChangedI", { buffer = input })
+		assert(vim.wait(500, function()
+			return vim.api.nvim_buf_get_lines(panel_buf, -2, -1, false)[1] == "count: " .. count
+		end))
+	end
+	function accept()
+		assert(vim.fn.maparg("<CR>", "i", false, true).callback)()
+	end
+]]
+
 T["accepting a filtered row finds it after its merge marker changes"] = function()
+	child.lua(filter_fixture .. [[
+		local first = vim.fs.joinpath(artifacts, "sample", "1-first")
+		merge_states = { [first] = { state = "waiting" } }
+		filter("1-first", 1)
+		merge_states[first] = { state = "running" }
+		accept()
+		assert(vim.deep_equal(opened, { "sample/1-first/task.md" }), vim.inspect(opened))
+	]])
+end
+
+T["counts the tasks of each status under the panel root, filtered or not"] = function()
 	child.lua([[
 		vim.cmd.cd(checkout("sample", "main"))
 		local config = package.loaded["neoplane.config"]
 		config.task_panel.keybindings["/"] = "filter"
-		config.filter = { keybindings = { ["<CR>"] = "accept" } }
+		config.filter = { keybindings = {} }
 		local tasks = {}
-		for _, name in ipairs({ "alpha", "beta" }) do
+		local function add(path, status)
 			table.insert(tasks, {
-				parts = { "sample", name },
-				cwd = vim.fs.joinpath(artifacts, "sample", name),
-				status = "ready",
-				logical_status = "ready",
+				parts = vim.split(path, "/"),
+				cwd = vim.fs.joinpath(artifacts, path),
+				status = status,
+				logical_status = status,
 			})
 		end
+		add("sample/a", "ready")
+		add("sample/a/x", "ready")
+		add("sample/b", "ready")
+		add("sample/c", "draft")
+		add("sample/d", "bogus")
+		add("other/e", "ready")
 		local index = require("neoplane.terms.artifacts.tasks")
 		index.get = function() return tasks end
-		index.latest = function(candidates, predicate)
-			for _, task in ipairs(candidates) do
-				if predicate(task) then
-					return { path = vim.fs.joinpath(task.cwd, "task.md") }
-				end
-			end
-		end
 		require("neoplane.terms.artifacts.statuses").modes = function()
-			return { focus = { "ready" } }
+			return { focus = { "draft", "ready" } }
 		end
 		require("neoplane.terms.artifacts.statuses").order = function()
-			return { ready = 1 }
+			return { draft = 1, ready = 2 }
 		end
-		local opened = {}
-		require("neoplane.helpers.file_windows").open = function(path)
-			table.insert(opened, path)
-		end
-		local alpha = vim.fs.joinpath(artifacts, "sample", "alpha")
-		merge_states = { [alpha] = { state = "waiting" } }
 		require("neoplane.task_panel").toggle()
 		local panel_buf = vim.api.nvim_get_current_buf()
+		local function headings()
+			return vim.tbl_filter(function(line)
+				return line:match("%):$") ~= nil
+			end, vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false))
+		end
+		assert(vim.deep_equal(headings(), { "ERROR:UNKNOWN TAG (1):", "draft (1):", "ready (2):" }), vim.inspect(headings()))
 		press("/")
 		local input = vim.api.nvim_get_current_buf()
-		vim.api.nvim_buf_set_lines(input, 0, -1, false, { "alpha" })
+		vim.api.nvim_buf_set_lines(input, 0, -1, false, { "ready" })
 		vim.api.nvim_exec_autocmds("TextChangedI", { buffer = input })
 		assert(vim.wait(500, function()
-			return vim.api.nvim_buf_get_lines(panel_buf, -2, -1, false)[1] == "count: 1"
+			return vim.api.nvim_buf_get_lines(panel_buf, -2, -1, false)[1] == "count: 0"
 		end))
-		merge_states[alpha] = { state = "running" }
-		assert(vim.fn.maparg("<CR>", "i", false, true).callback)()
-		assert(vim.deep_equal(opened, { vim.fs.joinpath(alpha, "task.md") }), vim.inspect(opened))
+		assert(vim.deep_equal(headings(), { "ready (2):" }), vim.inspect(headings()))
+		assert(vim.fn.maparg("<Esc>", "i", false, true).callback)()
+		press("u")
+		assert(vim.deep_equal(headings(), { "ERROR:UNKNOWN TAG (1):", "draft (1):", "ready (3):" }), vim.inspect(headings()))
+	]])
+end
+
+T["accepting a filtered row ignores the count of its status heading"] = function()
+	child.lua(filter_fixture .. [[
+		filter("2", 1)
+		accept()
+		assert(vim.deep_equal(opened, { "sample/2-second/task.md" }), vim.inspect(opened))
+	]])
+end
+
+T["accepting a filtered heading finds it after its count changes"] = function()
+	child.lua(filter_fixture .. [[
+		filter("ready:", 0)
+		add("3-third")
+		accept()
+		assert(vim.deep_equal(opened, { "sample/1-first/task.md" }), vim.inspect(opened))
 	]])
 end
 
@@ -305,7 +384,7 @@ T["task actions do nothing and warn on a row without a task"] = function()
 	child.lua(task_actions_fixture .. [[
 		local messages = {}
 		vim.notify = function(message, level) table.insert(messages, { message, level }) end
-		for _, pattern in ipairs({ "^ready:", "%[focus%]" }) do
+		for _, pattern in ipairs({ "^ready %(", "%[focus%]" }) do
 			goto_row(pattern)
 			for _, key in ipairs({ "c", "m", "a", "t" }) do
 				press(key)
@@ -324,7 +403,7 @@ T["creating a task takes its directory and status from the cursor row"] = functi
 		press("U")
 		goto_row(" alpha$")
 		press("N")
-		goto_row("^draft:")
+		goto_row("^draft %(")
 		press("N")
 		goto_row(" beta$")
 		press("N")
@@ -345,7 +424,7 @@ T["refuses to create a task in the artifacts root"] = function()
 		package.loaded["neoplane.terms.artifacts.paths"] = nil
 		local messages = {}
 		vim.notify = function(message, level) table.insert(messages, { message, level }) end
-		for _, pattern in ipairs({ "^%. %[focus%]", "^ready:" }) do
+		for _, pattern in ipairs({ "^%. %[focus%]", "^ready %(" }) do
 			goto_row(pattern)
 			press("N")
 		end

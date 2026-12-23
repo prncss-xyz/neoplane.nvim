@@ -109,13 +109,7 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 		end
 
 		if not vim.tbl_isempty(root.children) then
-			table.insert(result, {
-				text = group.name .. ":",
-				status = group.name,
-				broken = group.broken,
-				parts = {},
-				status_heading = true,
-			})
+			local heading_index = #result + 1
 			local function append(node, depth, parts)
 				local names = vim.tbl_keys(node.children)
 				table.sort(names, function(left, right)
@@ -147,6 +141,19 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 				end
 			end
 			append(root, 0, vim.deepcopy(root_parts))
+			local count = #vim.tbl_filter(function(row)
+				return row.task ~= nil
+			end, vim.list_slice(result, heading_index))
+			local label = group.name .. ":"
+			table.insert(result, heading_index, {
+				text = string.format("%s (%d):", group.name, count),
+				label = label,
+				filter_text = label,
+				status = group.name,
+				broken = group.broken,
+				parts = {},
+				status_heading = true,
+			})
 		end
 	end
 	return result
