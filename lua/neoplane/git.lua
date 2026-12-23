@@ -521,9 +521,8 @@ function M.remove_worktree(worktree_path, on_success, force)
 	end)
 end
 
---- Remove the worktree containing the current buffer, after confirmation.
---- A worktree with tracked changes or untracked files is only removed after a
---- dedicated confirmation, which forces the removal.
+--- Remove the worktree containing the current buffer, confirming only when it has unique commits.
+--- Cancellation files and worktrees without unique commits skip confirmation, including for dirty worktrees.
 function M.remove_current_worktree(on_success, skip_confirmation)
 	local current_file = vim.fn.expand("%:p")
 	if current_file == "" then
@@ -540,9 +539,19 @@ function M.remove_current_worktree(on_success, skip_confirmation)
 		run({ "git", "-C", worktree_path, "status", "--porcelain" }, function(status_ok, status)
 			assert(status_ok, status)
 			local dirty = vim.trim(status) ~= ""
-			if skip_confirmation and not dirty then
-				M.remove_worktree(worktree_path, on_success)
+			if vim.fs.basename(current_file) == "cancellation.md" or (skip_confirmation and not dirty) then
+				M.remove_worktree(worktree_path, on_success, dirty)
 				return
+			end
+			do
+				local default = M.default_branch_ref(worktree_path)
+				if default then
+					local commits = vim.fn.system({ "git", "-C", worktree_path, "rev-list", "--count", "refs/heads/" .. default .. "..HEAD" })
+					if vim.v.shell_error == 0 and vim.trim(commits) == "0" then
+						M.remove_worktree(worktree_path, on_success, dirty)
+						return
+					end
+				end
 			end
 			local prompt = dirty
 					and ("Worktree " .. worktree_path .. " has uncommitted or untracked files. Force remove?")

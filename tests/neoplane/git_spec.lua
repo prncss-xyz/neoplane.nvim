@@ -110,6 +110,39 @@ T["a command that cannot start is reported as a failure"] = function()
 	]])
 end
 
+T["removal confirmation follows cancellation, unique commits and dirty state"] = function()
+	child.lua([[
+		local removed, prompts
+		local file, dirty, count, default
+		vim.fn.expand = function() return file end
+		vim.system = function(command, _, callback)
+			local output = command[4] == "rev-parse" and "/tmp/worktree" or dirty
+			callback({ code = 0, stdout = output, stderr = "" })
+		end
+		vim.fn.system = function() return count end
+		git.default_branch_ref = function() return default end
+		git.remove_worktree = function(_, _, force) removed = { force = force } end
+		package.loaded["neoplane.helpers.confirm"] = function() prompts = prompts + 1 end
+		local cases = {
+			{ "cancellation.md", "", "1", "main", true },
+			{ "cancellation.md", " M task.md", "1", "main", true },
+			{ "task.md", "", "0", "main", true },
+			{ "task.md", "", "1", "main", false },
+			{ "task.md", " M task.md", "0", "main", true },
+			{ "task.md", "", "0", false, false },
+		}
+		for _, case in ipairs(cases) do
+			file, dirty, count, default = "/tmp/worktree/" .. case[1], case[2], case[3], case[4]
+			removed, prompts = nil, 0
+			git.remove_current_worktree()
+			assert(vim.wait(1000, function() return removed ~= nil or prompts > 0 end))
+			assert((removed ~= nil) == case[5], vim.inspect(case))
+			assert(prompts == (case[5] and 0 or 1))
+			if removed then assert(removed.force == (dirty ~= "") or removed.force == nil and dirty == "") end
+		end
+	]])
+end
+
 T["remove_worktree forcibly removes the given worktree"] = function()
 	child.lua([[
 		package.loaded["neoplane.terms"] = { kill_in_dir = function() end }
