@@ -64,6 +64,26 @@ local function setup()
 	]=])
 end
 
+T["reopening focuses the existing popup and preserves its query and selection"] = function()
+	setup()
+	child.lua([=[
+		local popup = vim.api.nvim_get_current_win()
+		query("same")
+		assert(vim.wait(500, function() return #panel.rows == 2 end))
+		press("<C-n>")
+		local windows = #vim.api.nvim_list_wins()
+		vim.api.nvim_set_current_win(panel.win)
+		panel_utils.open_filter(panel, {})
+		assert(vim.api.nvim_get_current_win() == popup)
+		assert(#vim.api.nvim_list_wins() == windows)
+		assert(vim.api.nvim_get_current_buf() == input)
+		assert(panel.filter == "same" and panel.filter_index == 2)
+		press("<Esc>")
+		assert(not vim.api.nvim_win_is_valid(popup))
+		assert(panel.filter_popup == nil and panel.filter == nil and #panel.rows == 3)
+	]=])
+end
+
 T["debounces, wraps selection, and accepts by identity"] = function()
 	setup()
 	child.lua([=[

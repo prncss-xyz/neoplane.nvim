@@ -79,6 +79,11 @@ end
 -- panel owns win, buf, rows and transient filter/filter_index fields.
 -- options supplies render(), valid(), same(row, selected), and accept().
 function M.open_filter(panel, options)
+	if panel.filter_popup and vim.api.nvim_win_is_valid(panel.filter_popup) then
+		vim.api.nvim_set_current_win(panel.filter_popup)
+		vim.cmd.startinsert()
+		return
+	end
 	local render = options.render
 	local original_cursor = vim.api.nvim_win_get_cursor(panel.win)
 	local input = vim.api.nvim_create_buf(false, true)
@@ -97,6 +102,7 @@ function M.open_filter(panel, options)
 		true,
 		vim.tbl_extend("error", popup_geometry(), { style = "minimal", border = "single" })
 	)
+	panel.filter_popup = popup
 	vim.bo[input].bufhidden = "wipe"
 	vim.wo[popup].winblend = 0
 	vim.wo[popup][0].winfixbuf = true
@@ -116,6 +122,7 @@ function M.open_filter(panel, options)
 			return
 		end
 		finished = true
+		panel.filter_popup = nil
 		timer:stop()
 		timer:close()
 		if accept and pending and options.valid() then
@@ -178,6 +185,7 @@ function M.open_filter(panel, options)
 		buffer = input,
 		once = true,
 		callback = function()
+			panel.filter_popup = nil
 			vim.api.nvim_del_augroup_by_id(lifecycle)
 			if not finished then
 				finished = true
