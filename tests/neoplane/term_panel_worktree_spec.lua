@@ -28,6 +28,37 @@ local T = MiniTest.new_set({
 				function panel_lines()
 					return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(panel_win), 0, -1, false)
 				end
+				function assert_status_cleared(invalidate)
+					local dir = vim.fs.joinpath(root, "repo")
+					git_run("init", "-q", dir)
+					vim.fn.writefile({}, vim.fs.joinpath(dir, "untracked.txt"))
+					local time, elapsed = os.time, 0
+					os.time = function(...)
+						return time(...) + elapsed
+					end
+					package.loaded["neoplane.terms.format_item"] = {
+						format_item = function() return function(item) return item.label end end,
+					}
+					local items = { { key = "a", instance_count = 1, label = "in repo", cwd = dir, term = {} } }
+					local renders, emit = 0, nil
+					require("neoplane.terms.term_panel").open({
+						filter = function()
+							renders = renders + 1
+							return items
+						end,
+					}, function(callback)
+						emit = callback
+						return function() end
+					end)
+					panel_win = vim.api.nvim_get_current_win()
+					assert(vim.wait(5000, function() return vim.endswith(panel_lines()[1], "?") end), vim.inspect(panel_lines()))
+					invalidate(dir)
+					elapsed, renders = 31, 0
+					emit({ type = "status" })
+					assert(vim.wait(1000, function() return panel_lines()[1] == "󰉋 " .. dir end), vim.inspect(panel_lines()))
+					vim.wait(100)
+					assert(renders == 2, renders)
+				end
 			]])
 		end,
 		post_case = function()
@@ -92,6 +123,22 @@ T["the term panel tolerates a directory removed before its git status runs"] = f
 		vim.wait(100)
 		assert(vim.v.errmsg == "", vim.v.errmsg)
 		assert(vim.deep_equal(panel_lines(), { "󰉋 " .. dir, "in repo" }), vim.inspect(panel_lines()))
+	]])
+end
+
+T["the term panel clears the git status of a directory that stops being a repository"] = function()
+	child.lua([[
+		assert_status_cleared(function(dir)
+			vim.fn.delete(vim.fs.joinpath(dir, ".git"), "rf")
+		end)
+	]])
+end
+
+T["the term panel clears the git status of a removed directory"] = function()
+	child.lua([[
+		assert_status_cleared(function(dir)
+			vim.fn.delete(dir, "rf")
+		end)
 	]])
 end
 

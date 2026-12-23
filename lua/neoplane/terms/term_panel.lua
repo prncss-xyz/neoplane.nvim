@@ -364,6 +364,7 @@ end
 
 local function record_no_git_status(state, dir)
 	state.git_statuses[dir] = { checked_at = os.time(), value = false }
+	refresh(state)
 end
 
 local function update_git_status(state, dir)
@@ -402,7 +403,6 @@ local function update_git_status(state, dir)
 			end
 			vim.schedule(function()
 				record_no_git_status(state, dir)
-				refresh(state)
 			end)
 		end
 	end)
