@@ -153,10 +153,12 @@ local function validate_step(step)
 		assert(type(name) == "string", string.format("Step %s auto values must be strings", step.name))
 	end
 	if step.status ~= nil then
-		assert(
-			require("neoplane.terms.artifacts.statuses").order()[step.status],
-			string.format("Step %s status must be an enabled task status", step.name)
-		)
+		assert(type(step.status) == "string" or vim.islist(step.status), "Step status must be a string or array")
+		local statuses = type(step.status) == "table" and step.status or { step.status }
+		local enabled = require("neoplane.terms.artifacts.statuses").order()
+		for _, status in ipairs(statuses) do
+			assert(enabled[status], string.format("Step %s status must be an enabled task status", step.name))
+		end
 	end
 	for _, key in ipairs({ "source", "target" }) do
 		local value = step[key]
@@ -231,18 +233,18 @@ local function step_matches_source(step, source)
 	return filename == step.source or (step.target == nil and vim.endswith(filename, "." .. step.source))
 end
 
-local function status_reached(step, identity)
+local function status_matches(step, identity)
 	if step.status == nil then
 		return true
 	end
-	local order = require("neoplane.terms.artifacts.statuses").order()
+	local statuses = type(step.status) == "table" and step.status or { step.status }
 	local status = require("neoplane.terms.artifacts.tasks").status(task_file(identity))
-	return not (status and order[status] and order[status] < order[step.status])
+	return vim.tbl_contains(statuses, status)
 end
 
 local function is_available(step, source, checkout_branch, related, blocks_writable)
 	local identity = paths.source(source, step.source)
-	if not status_reached(step, identity) then
+	if not status_matches(step, identity) then
 		return false
 	end
 	local writable = step.fork == "fork" or step.fork == "required"

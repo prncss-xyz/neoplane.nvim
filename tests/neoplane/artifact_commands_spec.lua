@@ -627,7 +627,7 @@ T["steps without a source accept any artifact and respect targets"] = function()
 	]])
 end
 
-T["steps with a status are disabled while the task status precedes it"] = function()
+T["steps match only the configured task statuses"] = function()
 	child.lua([[
 		local root = vim.fn.tempname()
 		local projects = vim.fs.joinpath(root, "projects")
@@ -645,7 +645,7 @@ T["steps with a status are disabled while the task status precedes it"] = functi
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
-			tasks = { status = { { name = "inbox" }, { name = "ready" }, { name = "done" } } },
+			tasks = { status = { { name = "inbox" }, { name = "ready" }, { name = "active" }, { name = "hold:quota" }, { name = "done" } } },
 		}
 		local statuses = {}
 		package.loaded["neoplane.terms.artifacts.tasks"] = {
@@ -658,15 +658,24 @@ T["steps with a status are disabled while the task status precedes it"] = functi
 		local function count(file)
 			return #commands.for_file({ cwd = cwd, file = file, steps = { step } })
 		end
-		assert(count(task) == 1)
+		assert(count(task) == 0)
 		statuses[task] = "inbox"
 		assert(count(task) == 0)
 		assert(count(plan) == 0)
 		statuses[task] = "ready"
 		assert(count(plan) == 1)
 		statuses[task] = "done"
-		assert(count(plan) == 1)
+		assert(count(plan) == 0)
 		statuses[task] = "ERROR:INDIRECT"
+		assert(count(plan) == 0)
+		step.status = { "ready", "active" }
+		for _, status in ipairs({ "ready", "active", "hold:quota", "done" }) do
+			statuses[task] = status
+			assert(count(plan) == ((status == "ready" or status == "active") and 1 or 0))
+		end
+		step.status = {}
+		assert(count(plan) == 0)
+		step.status = nil
 		assert(count(plan) == 1)
 		local flat_step = { name = "flat", source = "task.md", status = "ready", command = { cmd = "echo" } }
 		statuses[flat] = "inbox"
