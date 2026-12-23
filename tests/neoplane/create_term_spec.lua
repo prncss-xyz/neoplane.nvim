@@ -796,6 +796,57 @@ T["create_term"]["restarts failed processes in the same buffer"] = function()
 	}, child.lua_get("result"))
 end
 
+T["create_term"]["kill removes a term whose first start failed without reporting another failure"] = function()
+	child.lua([[
+		local events, failures = {}, {}
+		local instance = require("neoplane.terms.create_term"):new({
+			cwd = vim.fn.tempname(),
+			on_failure = function(code, reason)
+				table.insert(failures, { code = code, reason = reason })
+			end,
+		}, function(event) table.insert(events, event) end)
+		local shown = instance:focus()
+		instance:kill()
+		vim.wait(100)
+		result = { shown = shown, failures = failures, events = of_types(events, { "status", "detach" }),
+			bufnr = instance.terminal.bufnr, visible = instance.terminal:is_open() }
+	]])
+	local result = child.lua_get("result")
+	assert.same(false, result.shown)
+	assert.same(1, #result.failures)
+	assert.same(nil, result.failures[1].code)
+	assert(type(result.failures[1].reason) == "string")
+	assert.same({ { type = "status", value = "failure", ended = true }, { type = "detach" } }, result.events)
+	assert.same(nil, result.bufnr)
+	assert.same(false, result.visible)
+end
+
+T["create_term"]["failed first start is removed from the public term list when killed"] = function()
+	child.lua([[
+		local failures, history = {}, nil
+		require("neoplane.config").middlewares = {}
+		require("neoplane.config").on_status = function() end
+		require("neoplane.git").ensure_worktree = function(_, callback) callback(true) end
+		package.loaded["neoplane.terms.get_commands"] = { get_commands = function(_, _, callback) callback({}) end }
+		package.loaded["neoplane.terms.term_panel"] = { open = function(items) history = items end }
+		local terms = require("neoplane.terms")
+		local dir = vim.fn.tempname()
+		terms.start({ key = "failed", cmd = "cat", cmd_expanded = true, cwd = dir,
+			on_failure = function(code, reason) table.insert(failures, { code = code, reason = reason }) end })
+		terms.raise_panel()
+		local before = #history.filter(function() return true end)
+		terms.kill_in_dir(dir)
+		vim.wait(100)
+		result = { before = before, after = #history.filter(function() return true end), failures = failures }
+	]])
+	local result = child.lua_get("result")
+	assert.same(1, result.before)
+	assert.same(0, result.after)
+	assert.same(1, #result.failures)
+	assert.same(nil, result.failures[1].code)
+	assert(type(result.failures[1].reason) == "string")
+end
+
 T["create_term"]["retains output and reports one failure when a restart cannot start"] = function()
 	child.lua([[
 		local dir = vim.fn.tempname()

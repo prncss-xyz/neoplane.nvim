@@ -366,14 +366,18 @@ function Term:on_exit(terminal, _, exit_code)
 	end
 	if self.restart_requested or self.kill_requested then
 		local should_restart = self.restart_requested
+		local failed_first_start = self.start_failed and not self.attached_bufnr and not terminal.bufnr
 		self.restart_requested = false
 		self.kill_requested = false
-		if not should_restart and not self.retired and self.on_failure then
+		if not should_restart and not failed_first_start and not self.retired and self.on_failure then
 			self.on_failure(exit_code)
 		end
 		local reopen = self.reopen_after_restart and terminal:is_open()
 		self:schedule_follow_up(function()
 			terminal:shutdown()
+			if not should_restart and failed_first_start then
+				self.send({ type = "detach" })
+			end
 			if should_restart then
 				if reopen then
 					ensure_dir(self.cwd)
