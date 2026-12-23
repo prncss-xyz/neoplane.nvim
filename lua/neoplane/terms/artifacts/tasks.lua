@@ -126,29 +126,18 @@ end
 
 local request_rebuild
 
-local function install_watchers(directories, project_directories)
-	stop_watchers()
-	local recursive = vim.fn.has("macunix") == 1 or vim.fn.has("win32") == 1
-	local watched = {}
-	for _, dir in ipairs(recursive and { root } or directories) do
-		table.insert(watched, { path = dir, recursive = recursive })
-	end
-	for _, dir in ipairs(project_directories) do
-		table.insert(watched, type(dir) == "table" and dir or { path = dir, recursive = false })
-	end
-	for _, dir in ipairs(watched) do
-		local watcher = assert(vim.uv.new_fs_event())
-		local ok = watcher:start(dir.path, { recursive = dir.recursive or false }, function(_, name)
-			if refresh_timer and (not dir.file or not name or name == dir.file) then
-				refresh_timer:stop()
-				refresh_timer:start(100, 0, vim.schedule_wrap(request_rebuild))
-			end
-		end)
-		if ok then
-			table.insert(watchers, watcher)
-		else
-			watcher:close()
+local function watch(target, dir)
+	local watcher = assert(vim.uv.new_fs_event())
+	local ok = watcher:start(dir.path, { recursive = dir.recursive or false }, function(_, name)
+		if refresh_timer and (not dir.file or not name or name == dir.file) then
+			refresh_timer:stop()
+			refresh_timer:start(100, 0, vim.schedule_wrap(request_rebuild))
 		end
+	end)
+	if ok then
+		table.insert(target, watcher)
+	else
+		watcher:close()
 	end
 end
 
@@ -186,7 +175,7 @@ local function git_directory(path)
 	return vim.uv.fs_realpath(directory) or vim.fs.normalize(directory)
 end
 
-local function finish_rebuild(id, directories, next_files, candidates)
+local function finish_rebuild(id, next_watchers, next_files, candidates)
 	if id ~= generation then
 		return
 	end
@@ -339,7 +328,11 @@ local function finish_rebuild(id, directories, next_files, candidates)
 		tasks = next_tasks
 		files = next_files
 		projects = { branches = branches, checkouts = checkouts }
-		install_watchers(directories, project_directories)
+		for _, dir in ipairs(project_directories) do
+			watch(next_watchers, type(dir) == "table" and dir or { path = dir })
+		end
+		stop_watchers()
+		watchers = next_watchers
 		rebuilding = false
 		local callbacks = refresh_callbacks
 		refresh_callbacks, queued_refresh_callbacks = queued_refresh_callbacks, {}
@@ -391,7 +384,11 @@ local function rebuild()
 	rebuilding = true
 	generation = generation + 1
 	local id = generation
-	local directories = {}
+	local next_watchers = {}
+	local recursive = vim.fn.has("macunix") == 1 or vim.fn.has("win32") == 1
+	if recursive then
+		watch(next_watchers, { path = root, recursive = true })
+	end
 	local next_files = {}
 	local candidates = {}
 	local pending = 1
@@ -399,11 +396,14 @@ local function rebuild()
 	local function done()
 		pending = pending - 1
 		if pending == 0 then
-			finish_rebuild(id, directories, next_files, candidates)
+			finish_rebuild(id, next_watchers, next_files, candidates)
 		end
 	end
 
 	local function visit(dir, parts)
+		if not recursive then
+			watch(next_watchers, { path = dir })
+		end
 		pending = pending + 1
 		vim.uv.fs_scandir(
 			dir,
@@ -415,7 +415,6 @@ local function rebuild()
 					done()
 					return
 				end
-				table.insert(directories, dir)
 				local directory_files = {}
 				local child_dirs = {}
 				while true do

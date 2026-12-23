@@ -240,6 +240,50 @@ each("fills one slot per scope, unoccupied projects first, within the cap", { "s
 	)
 end)
 
+each("starts a new task even when its new scope was already scanned", { "series", "night", "max" }, function(mode)
+	child.lua(
+		[[
+		config.max_parallel_flows = 3
+		add("alpha/one/a/task.md")
+		select_mode(...)
+		expect_running("alpha/one/a/task.md")
+		local scope = artifacts .. "/alpha/two"
+		local complete_scan
+		local scandir = vim.uv.fs_scandir
+		vim.uv.fs_scandir = function(path, callback)
+			if path ~= scope or callback == nil then
+				return scandir(path, callback)
+			end
+			vim.uv.fs_scandir = scandir
+			return scandir(path, function(err, handle)
+				complete_scan = function() callback(err, handle) end
+			end)
+		end
+		config.llm_query = "name-task"
+		config.tasks.create_task_name = "{input}"
+		local name_task
+		local system = vim.system
+		vim.system = function(cmd, opts, callback)
+			if cmd[1] == "name-task" then
+				name_task = callback
+			else
+				return system(cmd, opts, callback)
+			end
+		end
+		require("neoplane.harness").create_artifact("New task", "task.md", checkout("alpha"), scope, "ready")
+		assert(name_task)
+		assert(vim.wait(3000, function() return complete_scan ~= nil end, 10), "The new scope was not scanned")
+		name_task({ code = 0, stdout = "b", stderr = "" })
+		vim.system = system
+		assert(vim.wait(3000, function() return vim.fn.filereadable(scope .. "/b/task.md") == 1 end, 10))
+		complete_scan()
+		expect_running("alpha/one/a/task.md", "alpha/two/b/task.md")
+		expect_launched("alpha/one/a/task.md", "alpha/two/b/task.md")
+	]],
+		{ mode }
+	)
+end)
+
 T["leaves slots free when every scope is taken, stays on when idle and resumes with new work"] = function()
 	child.lua([[
 		config.max_parallel_flows = 3
