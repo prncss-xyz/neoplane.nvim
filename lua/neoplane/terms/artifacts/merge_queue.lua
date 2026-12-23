@@ -331,7 +331,7 @@ local function launch(entry, settings)
 	if #unsaved > 0 then
 		return fail(entry, "unsaved changes in " .. table.concat(unsaved, ", "))
 	end
-	local vacated, problem = pcall(require("neoplane.git").vacate_worktree, entry.cwd)
+	local vacated, problem = pcall(require("neoplane.git").vacate_worktree, entry.cwd, true)
 	if not vacated then
 		return fail(entry, "could not vacate " .. entry.cwd .. ": " .. tostring(problem))
 	end

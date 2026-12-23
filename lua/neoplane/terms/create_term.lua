@@ -5,6 +5,7 @@ local Terminal = require("neoplane.terms.terminal")
 local attach_term = require("neoplane.terms.attach_term").attach_term
 local host = require("neoplane.terms.host")
 local window = require("neoplane.terms.window")
+local process_alive = require("neoplane.helpers.process_alive")
 
 local ensure_dir = require("neoplane.helpers.ensure_dir").ensure_dir
 local project_dir = require("neoplane.rooter").project_dir
@@ -186,6 +187,8 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		restart_requested = false,
 		kill_requested = false,
 		reopen_after_restart = false,
+		closed_running = false,
+		dismissed = false,
 		osc = { title = "", progress = "", shell_phase = "", shell_exit_code = "" },
 		attachment_generation = 0,
 		url = {},
@@ -246,7 +249,9 @@ end
 
 function Term:on_create(terminal)
 	self.started_at = vim.uv.hrtime()
+	self.pid = vim.b[terminal.bufnr].terminal_job_pid
 	self.follow_up = nil
+	self.closed_running = false
 	self:attach_status(terminal)
 end
 
@@ -352,8 +357,17 @@ function Term:attach_status(terminal)
 			self:handle_osc(generation, event.data.sequence)
 		end,
 	})
+	vim.api.nvim_create_autocmd("TermClose", {
+		buffer = terminal.bufnr,
+		callback = function()
+			self.closed_running = vim.v.event.status == -1
+		end,
+	})
 	self.reset_status_detection, self.schedule_status_detection = attach_term(terminal, function(event)
 		if generation == self.attachment_generation then
+			if event.type == "detach" and (self.dismissed or not self.restart_requested and self:is_unfinished()) then
+				event.dismissed = true
+			end
 			self.send(event)
 		end
 	end, self.screen_manifest, self.osc, self.detect_urls)
@@ -362,25 +376,40 @@ function Term:attach_status(terminal)
 	end
 end
 
+---Whether the term has not ended: its job runs or was running when its buffer was deleted, or is about to start again
+---by itself. A deletion that fires no `TermClose` leaves only the process to check, which Neovim may already have reaped.
+---@return boolean
+function Term:is_unfinished()
+	return (self.follow_up and self.follow_up.automatic_restart)
+		or self.closed_running
+		or (self.pid ~= nil and process_alive(self.pid))
+end
+
 ---Run `action` on the next tick, after an exit. It replaces the action an earlier exit, kill or restart scheduled, and
 ---is dropped when a job starts first.
 ---@param action fun()
-function Term:schedule_follow_up(action)
-	self.follow_up = action
+---@param automatic_restart? boolean whether `action` starts again a job that failed by itself
+function Term:schedule_follow_up(action, automatic_restart)
+	local follow_up = { run = action, automatic_restart = automatic_restart == true }
+	self.follow_up = follow_up
 	vim.schedule(function()
-		if self.follow_up ~= action then
+		if self.follow_up ~= follow_up then
 			return
 		end
+		self.follow_up = nil
 		if self.terminal:has_buffer() then
 			vim.bo[self.terminal.bufnr].modified = false
 		end
-		action()
+		follow_up.run()
 	end)
 end
 
-function Term:on_exit(terminal, _, exit_code)
+function Term:on_exit(terminal, job_id, exit_code)
 	if shutting_down then
 		return
+	end
+	if terminal.job_id == job_id then
+		self.pid = nil
 	end
 	if self.restart_requested or self.kill_requested then
 		local should_restart = self.restart_requested
@@ -394,6 +423,9 @@ function Term:on_exit(terminal, _, exit_code)
 		end
 		local reopen = self.reopen_after_restart and terminal:is_open()
 		self:schedule_follow_up(function()
+			if should_restart then
+				self.dismissed = false
+			end
 			terminal:shutdown()
 			if not should_restart and failed_first_start then
 				self.send({ type = "detach" })
@@ -425,7 +457,7 @@ function Term:on_exit(terminal, _, exit_code)
 				self.send({ type = "status", value = "failure", ended = true })
 				error(err, 0)
 			end
-		end)
+		end, true)
 	end
 	local final_failure = exit_code ~= 0 and not should_restart
 	if final_failure then
@@ -528,14 +560,16 @@ function Term:restart()
 	self:end_job()
 end
 
----Stop the job and delete the buffer.
+---Stop the job and delete the buffer. Unless `retired` or `merging`, this dismisses a term that had not ended.
 ---@param retired? boolean end the term on purpose, without calling `on_failure`
-function Term:kill(retired)
+---@param merging? boolean the merge queue ends the term, which changes nothing else
+function Term:kill(retired, merging)
 	if self.kill_requested or self.restart_requested then
 		return
 	end
 	self.kill_requested = true
 	self.retired = retired
+	self.dismissed = self.dismissed or (not retired and not merging and self:is_unfinished())
 	self:end_job()
 end
 

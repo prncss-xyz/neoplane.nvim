@@ -510,8 +510,9 @@ M.vacating = false
 --- ones, when a buffer keeps unsaved changes.
 --- Leaves every other directory, window and buffer as it was.
 --- @param worktree_path string
-function M.vacate_worktree(worktree_path)
-	require("neoplane.terms").kill_in_dir(worktree_path)
+--- @param merging boolean|nil  Vacated by the merge queue, whose kills dismiss no auto mode task
+function M.vacate_worktree(worktree_path, merging)
+	require("neoplane.terms").kill_in_dir(worktree_path, merging)
 	M.vacating = true
 	local ok, err = pcall(move_out_and_close, worktree_path)
 	M.vacating = false

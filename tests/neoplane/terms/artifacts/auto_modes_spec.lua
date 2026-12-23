@@ -524,8 +524,8 @@ T["switching modes drains excess terms, and off keeps them counted"] = function(
 end
 
 each(
-	"series keeps the slot and scope of an exited paused term until it is closed or its task resumes",
-	{ "closed", "resumed" },
+	"series keeps the slot and scope of an exited paused term until it is closed, killed or its task resumes",
+	{ "closed", "killed", "resumed" },
 	function(release)
 		child.lua(
 			[[
@@ -540,21 +540,376 @@ each(
 		expect_running("beta/one/c/task.md")
 		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md")
 		assert(auto.auto_status():find("alpha/one/a", 1, true), auto.auto_status())
-		local next_task
-		if ... == "closed" then
-			terms.kill_in_dir(checkout("alpha"))
-			next_task = "alpha/one/b/task.md"
-		else
+		local release = ...
+		if release == "resumed" then
 			set_status("alpha/one/a/task.md", "ready")
-			next_task = "alpha/one/a/task.md"
+			expect_running("alpha/one/a/task.md", "beta/one/c/task.md")
+			expect_launched("alpha/one/a/task.md", "beta/one/c/task.md", "alpha/one/a/task.md")
+			return
 		end
-		expect_running("beta/one/c/task.md", next_task)
-		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md", next_task)
+		if release == "killed" then
+			terms.kill_in_dir(checkout("alpha"))
+		else
+			vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+		end
+		expect_running("alpha/one/b/task.md", "beta/one/c/task.md")
+		set_status("alpha/one/a/task.md", "ready")
+		finish("alpha/one/b/task.md")
+		expect_running("beta/one/c/task.md")
+		terms.kill_in_dir(checkout("alpha"))
+		expect_running("alpha/one/a/task.md", "beta/one/c/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md", "alpha/one/b/task.md", "alpha/one/a/task.md")
 	]],
 			{ release }
 		)
 	end
 )
+
+local dismissals = {}
+for _, mode in ipairs({ "series", "night", "max" }) do
+	for _, policy in ipairs({ "close", "keep", "keep_on_error", "restart" }) do
+		table.insert(dismissals, { mode, policy })
+	end
+end
+
+T["closing the buffer of a running automatic term dismisses its task for the session"] =
+	MiniTest.new_set({ parametrize = dismissals })
+
+T["closing the buffer of a running automatic term dismisses its task for the session"]["test"] = function(mode, policy)
+	child.lua(
+		[[
+		local mode, policy = ...
+		config.steps[1].command.exit_policy = policy
+		add("alpha/one/a/task.md", "alpha/one/b/task.md")
+		select_mode(mode)
+		expect_running("alpha/one/a/task.md")
+		vim.v.errmsg = ""
+		vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+		expect_running("alpha/one/b/task.md")
+		assert(not is_active("alpha/one/a/task.md"))
+		set_status("alpha/one/a/task.md", "review")
+		refresh()
+		set_status("alpha/one/a/task.md", "ready")
+		select_mode("off")
+		select_mode(mode)
+		finish("alpha/one/b/task.md")
+		expect_running()
+		expect_launched("alpha/one/a/task.md", "alpha/one/b/task.md")
+		assert(auto.mode() == mode and #auto.upcoming() == 0, vim.inspect(auto.upcoming()))
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]],
+		{ mode, policy }
+	)
+end
+
+each(
+	"ending a running automatic term dismisses its task",
+	{ "bwipeout", "bunload", "kill_in_dir", "off" },
+	function(action)
+		child.lua(
+			[[
+		local action = ...
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		vim.v.errmsg = ""
+		if action == "kill_in_dir" then
+			terms.kill_in_dir(checkout("alpha"))
+		elseif action == "off" then
+			select_mode("off")
+			vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+			expect_running()
+			select_mode("series")
+		else
+			vim.cmd(action .. "! " .. term_buffers()[1].bufnr)
+		end
+		expect_running("beta/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+		assert(auto.is_enabled() and vim.v.errmsg == "", vim.v.errmsg)
+		assert(#notifications == 0, vim.inspect(notifications))
+	]],
+			{ action }
+		)
+	end
+)
+
+each("closing a running term dismisses its task", { "reaped", "without TermClose" }, function(kind)
+	child.lua(
+		[[
+		local kind = ...
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		local kill = vim.uv.kill
+		vim.uv.kill = function(pid, signal)
+			if signal ~= 0 then
+				return kill(pid, signal)
+			end
+			if kind == "reaped" then
+				return nil, "ESRCH: no such process"
+			end
+			return 0
+		end
+		vim.cmd((kind == "reaped" and "bdelete! " or "noautocmd bwipeout! ") .. term_buffers()[1].bufnr)
+		vim.uv.kill = kill
+		expect_running("beta/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+	]],
+		{ kind }
+	)
+end)
+
+each("a kill keeps its dismissal whatever kill follows it", { "user", "merge" }, function(second)
+	child.lua(
+		[[
+		local merging = ... == "merge"
+		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("night")
+		expect_running("alpha/one/a/task.md")
+		local killed = false
+		config.on_status = function()
+			if not killed then
+				killed = true
+				terms.kill_in_dir(checkout("alpha"))
+				terms.kill_in_dir(checkout("alpha"), merging)
+			end
+		end
+		answer("alpha/one/a/task.md", 1)
+		expect_running("beta/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+	]],
+		{ second }
+	)
+end)
+
+T["a restart that loses to a kill keeps its dismissal"] = function()
+	child.lua([[
+		middleware("report", function(item)
+			if item.auto_launch then
+				item.on_failure = function() terms.restart({ cwd = checkout("alpha") }) end
+			end
+			return item
+		end)
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		terms.kill_in_dir(checkout("alpha"))
+		expect_running("beta/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+	]])
+end
+
+T["a restart after a kill starts the term again and dismisses nothing"] = function()
+	child.lua([[
+		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
+		add("alpha/one/a/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		local channel = vim.bo[term_buffers()[1].bufnr].channel
+		local killed = false
+		config.on_status = function()
+			if not killed then
+				killed = true
+				terms.kill_in_dir(checkout("alpha"))
+				terms.restart({ cwd = checkout("alpha") })
+			end
+		end
+		answer("alpha/one/a/task.md", 1)
+		assert(vim.wait(2000, function()
+			local term = term_buffers()[1]
+			return term and vim.bo[term.bufnr].channel ~= channel
+		end), "The term did not start again")
+		expect_running("alpha/one/a/task.md")
+		assert(#auto.upcoming() == 1, "The task was dismissed")
+		expect_launched("alpha/one/a/task.md")
+	]])
+end
+
+each(
+	"closing while a requested restart replaces the job dismisses nothing, nor does the end of the new job",
+	{ "stopping", "stopped" },
+	function(stage)
+		child.lua(
+			[[
+			local stage = ...
+			add("alpha/one/a/task.md")
+			select_mode("series")
+			expect_running("alpha/one/a/task.md")
+			select_mode("off")
+			local bufnr = term_buffers()[1].bufnr
+			local function close_replacement_on_exit(event)
+				if vim.v.event.status >= 0 and event.buf ~= bufnr then
+					vim.api.nvim_buf_delete(event.buf, { force = true })
+				end
+			end
+			vim.api.nvim_create_autocmd("TermClose", { callback = close_replacement_on_exit })
+			terms.restart({ cwd = checkout("alpha") })
+			if stage == "stopped" then
+				assert(vim.fn.jobwait({ vim.bo[bufnr].channel }, 3000)[1] ~= -1)
+			end
+			vim.cmd("bdelete! " .. bufnr)
+			expect_running("alpha/one/a/task.md")
+			assert(#auto.upcoming() == 1, "The task was dismissed by the close")
+			answer("alpha/one/a/task.md", 0)
+			assert(vim.wait(3000, function() return #term_buffers() == 0 and not is_active("alpha/one/a/task.md") end, 10))
+			assert(#auto.upcoming() == 1, "The task was dismissed by the end of the restarted job")
+	]],
+			{ stage }
+		)
+	end
+)
+
+each("only a user removing a worktree dismisses the task of a term in it", { "merge", "removal" }, function(action)
+	child.lua(
+		[[
+		local action = ...
+		local function git(cwd, ...)
+			local output = vim.fn.system({ "git", "-C", cwd, ... })
+			assert(vim.v.shell_error == 0, output)
+			return vim.trim(output)
+		end
+		vim.fn.mkdir(checkout("alpha"), "p")
+		git(checkout("alpha"), "init", "-q", "-b", "main")
+		git(checkout("alpha"), "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "x")
+		config.steps[1].fork = "fork"
+		config.merge = { cmd = "exit 1" }
+		local failures = 0
+		middleware("report", function(item)
+			if item.auto_launch then
+				item.on_failure = function() failures = failures + 1 end
+			end
+			return item
+		end)
+		add("alpha/one/a/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		local paths = require("neoplane.terms.artifacts.paths")
+		local worktree = paths.checkout("alpha", paths.source(artifacts .. "/alpha/one/a/task.md").branch)
+		if action == "merge" then
+			write("alpha/one/a/mergeable.txt", { git(worktree, "rev-parse", "HEAD") })
+			refresh()
+			auto.check(tasks.get())
+			assert(vim.wait(3000, function()
+				return #notifications == 1 and notifications[1].message:find("the command exited with code 1", 1, true) ~= nil
+			end, 10), vim.inspect(notifications))
+			expect_running()
+			delete("alpha/one/a/mergeable.txt")
+			refresh()
+			expect_running("alpha/one/a/task.md")
+			expect_launched("alpha/one/a/task.md", "alpha/one/a/task.md")
+		else
+			local removed = false
+			vim.v.errmsg = ""
+			require("neoplane.git").remove_worktree(worktree, function() removed = true end)
+			assert(vim.wait(3000, function() return removed end, 10), vim.inspect(notifications))
+			expect_running()
+			expect_launched("alpha/one/a/task.md")
+			assert(vim.v.errmsg == "", vim.v.errmsg)
+			assert(#notifications == 0, vim.inspect(notifications))
+		end
+		assert(auto.is_enabled() and failures == 1, failures)
+	]],
+		{ action }
+	)
+end)
+
+each("ending a term that waits for its automatic restart dismisses its task", { "closed", "killed" }, function(action)
+	child.lua(
+		[[
+		local action = ...
+		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		local ended = false
+		config.on_status = function()
+			if ended then
+				return
+			end
+			ended = true
+			if action == "killed" then
+				terms.kill_in_dir(checkout("alpha"))
+			else
+				vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+			end
+		end
+		answer("alpha/one/a/task.md", 1)
+		expect_running("beta/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+	]],
+		{ action }
+	)
+end)
+
+each("a buffer closed once its job ended by itself dismisses nothing", { "TermClose", "on_status" }, function(event)
+	child.lua(
+		[[
+		local event = ...
+		add("alpha/one/a/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		local bufnr = term_buffers()[1].bufnr
+		local closed = false
+		local function close()
+			if not closed then
+				closed = true
+				vim.api.nvim_buf_delete(bufnr, { force = true })
+			end
+		end
+		if event == "TermClose" then
+			vim.api.nvim_create_autocmd("TermClose", { callback = close })
+		else
+			config.on_status = close
+		end
+		answer("alpha/one/a/task.md", 0)
+		assert(vim.wait(3000, function() return #launched == 2 end, 10), vim.inspect(launched))
+		expect_running("alpha/one/a/task.md")
+		expect_launched("alpha/one/a/task.md", "alpha/one/a/task.md")
+	]],
+		{ event }
+	)
+end)
+
+T["a requested restart of an automatic term dismisses nothing"] = function()
+	child.lua([[
+		config.steps[1].command.exit_policy = "restart"
+		add("alpha/one/a/task.md")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		local channel = vim.bo[term_buffers()[1].bufnr].channel
+		terms.restart({ cwd = checkout("alpha") })
+		assert(vim.wait(2000, function()
+			local term = term_buffers()[1]
+			return term and vim.bo[term.bufnr].channel ~= channel
+		end), "The job did not restart")
+		expect_running("alpha/one/a/task.md")
+		answer("alpha/one/a/task.md", 0)
+		assert(vim.wait(3000, function() return #launched == 2 end, 10), vim.inspect(launched))
+		expect_launched("alpha/one/a/task.md", "alpha/one/a/task.md")
+	]])
+end
+
+T["a dismissed task can be started manually, but neither auto mode nor trigger_next picks it"] = function()
+	child.lua([[
+		add("alpha/one/a/task.md")
+		require("neoplane.auto_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		vim.cmd.wincmd("p")
+		select_mode("series")
+		expect_running("alpha/one/a/task.md")
+		vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
+		expect_running()
+		assert(vim.wait(1000, function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(panel, 0, -1, false), "No upcoming auto steps")
+		end), vim.inspect(vim.api.nvim_buf_get_lines(panel, 0, -1, false)))
+		assert(auto.auto_status() == "waiting for new tasks", auto.auto_status())
+		assert(auto.trigger_next() == nil and notifications[1].message == "No auto task", vim.inspect(notifications))
+		start_manually("alpha/one/a/task.md")
+		expect_running("alpha/one/a/task.md")
+		expect_launched("alpha/one/a/task.md")
+	]])
+end
 
 T["selecting a mode uses what the artifacts hold now"] = function()
 	child.lua([[
@@ -703,7 +1058,7 @@ each("a failed launch turns auto mode off and releases its slot", { "raised", "d
 	)
 end)
 
-T["an automatic restart that cannot start releases its slot"] = function()
+T["an automatic restart that cannot start releases its slot, and closing its term dismisses nothing"] = function()
 	child.lua([[
 		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
@@ -717,6 +1072,18 @@ T["an automatic restart that cannot start releases its slot"] = function()
 		assert(vim.wait(3000, function() return vim.v.errmsg:find("expected valid directory", 1, true) ~= nil end), vim.v.errmsg)
 		expect_running("beta/one/b/task.md")
 		assert(auto.is_enabled() and not is_active("alpha/one/a/task.md"))
+		local closed = 0
+		for _, term in ipairs(term_buffers()) do
+			if term.path == "alpha/one/a/task.md" then
+				vim.api.nvim_buf_delete(term.bufnr, { force = true })
+				closed = closed + 1
+			end
+		end
+		assert(closed == 1, "The buffer of the ended term is gone")
+		assert(vim.fn.mkdir(checkout("alpha"), "p") == 1)
+		set_status("alpha/one/a/task.md", "ready")
+		refresh()
+		assert(#auto.upcoming() == 2, "The task was dismissed by closing its ended term")
 	]])
 end
 
@@ -793,21 +1160,6 @@ each("closing the buffer of a working terminal ends it", { "keep_on_error", "res
 		{ policy }
 	)
 end)
-
-T["closing the buffer of an automatic restart terminal releases its slot"] = function()
-	child.lua([[
-		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
-		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode("series")
-		expect_running("alpha/one/a/task.md")
-		set_status("alpha/one/a/task.md", "done")
-		refresh()
-		vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
-		expect_running("beta/one/b/task.md")
-		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
-		assert(not is_active("alpha/one/a/task.md"))
-	]])
-end
 
 T["closing from on_status before the automatic restart runs releases the task"] = function()
 	child.lua([[

@@ -23,6 +23,17 @@ local T = MiniTest.new_set({
 				function is_running(job_id)
 					return vim.fn.jobwait({ job_id }, 0)[1] == -1
 				end
+				function with_pid_in_use(action)
+					local kill = vim.uv.kill
+					vim.uv.kill = function(pid, signal)
+						if signal ~= 0 then
+							return kill(pid, signal)
+						end
+						return 0
+					end
+					action()
+					vim.uv.kill = kill
+				end
 			]])
 		end,
 		post_case = function()
@@ -887,7 +898,7 @@ for _, command in ipairs({ "bdelete!", "bunload!" }) do
 			running = false,
 			buffer = false,
 			failures = { 129 },
-			events = { { type = "detach" }, { type = "status", value = "failure", ended = true } },
+			events = { { type = "detach", dismissed = true }, { type = "status", value = "failure", ended = true } },
 		}, child.lua_get("result"))
 	end
 end
@@ -922,7 +933,7 @@ T["create_term"]["closing before the automatic restart runs ends the terminal"] 
 		failures = { 1 },
 		events = {
 			{ type = "status", value = "failure", ended = false },
-			{ type = "detach" },
+			{ type = "detach", dismissed = true },
 			{ type = "status", value = "failure", ended = true },
 		},
 	}, child.lua_get("result"))
@@ -977,6 +988,49 @@ T["create_term"]["kill removes a term whose first start failed without reporting
 	assert.same({ { type = "status", value = "failure", ended = true }, { type = "detach" } }, result.events)
 	assert.same(nil, result.bufnr)
 	assert.same(false, result.visible)
+end
+
+T["create_term"]["deleting the buffer of an ended job dismisses nothing although its pid is in use again"] = function()
+	child.lua([[
+		local events = {}
+		local instance = require("neoplane.terms.create_term"):new(
+			{ cwd = vim.fn.getcwd(), cmd = "true", exit_policy = "keep" },
+			function(event) table.insert(events, event) end
+		)
+		instance.terminal:spawn()
+		wait_for(function()
+			return vim.iter(events):any(function(event) return event.ended end)
+		end)
+		with_pid_in_use(function()
+			vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true })
+		end)
+		result = of_types(events, { "detach" })
+	]])
+	assert.same({ { type = "detach" } }, child.lua_get("result"))
+end
+
+T["create_term"]["a late exit of a replaced job leaves the new job unfinished"] = function()
+	child.lua([[
+		local events = {}
+		local instance = require("neoplane.terms.create_term"):new(
+			{ cwd = vim.fn.getcwd(), cmd = "cat" },
+			function(event) table.insert(events, event) end
+		)
+		instance.terminal:spawn()
+		vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true })
+		instance.terminal:spawn()
+		wait_for(function()
+			return vim.iter(events):any(function(event) return event.ended end)
+		end)
+		with_pid_in_use(function()
+			vim.cmd("noautocmd bwipeout! " .. instance.terminal.bufnr)
+		end)
+		result = of_types(events, { "detach" })
+	]])
+	assert.same(
+		{ { type = "detach", dismissed = true }, { type = "detach", dismissed = true } },
+		child.lua_get("result")
+	)
 end
 
 T["create_term"]["failed first start is removed from the public term list when killed"] = function()

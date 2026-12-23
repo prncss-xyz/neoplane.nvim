@@ -3,6 +3,10 @@ local M = {}
 local started = false
 local fired = {}
 
+---Task files auto mode no longer selects in this session.
+---@type table<string, true>
+local dismissed = {}
+
 ---@alias neoplane.AutoMode "off"|"series"|"night"|"max"
 
 ---@type neoplane.AutoMode
@@ -41,11 +45,6 @@ local function holder(path)
 	return tonumber(data) or 0
 end
 
-local function alive(pid)
-	local ok, err = vim.uv.kill(pid, 0)
-	return ok ~= nil or not tostring(err):find("ESRCH", 1, true)
-end
-
 local function acquire()
 	local path = lock_path()
 	local pid = vim.uv.os_getpid()
@@ -53,7 +52,7 @@ local function acquire()
 	if current == pid then
 		return true
 	end
-	if current and current > 0 and alive(current) then
+	if current and current > 0 and require("neoplane.helpers.process_alive")(current) then
 		return false
 	end
 	if current then
@@ -279,7 +278,7 @@ local function step_selector()
 	local resolve = paths.checkout_resolver(current_branch)
 	local validated = false
 	local function auto_step(task)
-		if paused(task) or settled(task) then
+		if dismissed[task.path] or paused(task) or settled(task) then
 			return nil
 		end
 		if not validated then
@@ -302,8 +301,8 @@ local function step_selector()
 	return { select = auto_step, resolve = resolve }
 end
 
----Steps auto mode would run, in execution order, before its limits apply. `checkouts` lists every checkout
----matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
+---Steps auto mode would run, in execution order, before its limits apply; dismissed tasks have none. `checkouts`
+---lists every checkout matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
 ---@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
 function M.upcoming()
 	local selector = step_selector()
@@ -532,7 +531,8 @@ local function reconsider()
 	end)
 end
 
----Follow a term of an automatic launch, identified by `item.auto_launch`, in every mode including off.
+---Follow a term of an automatic launch, identified by `item.auto_launch`, in every mode including off. A `detach`
+---with `dismissed` set, because the user ended a term that had not ended, dismisses the task.
 ---@param event table term event
 ---@param item table
 function M.track(event, item)
@@ -544,6 +544,9 @@ function M.track(event, item)
 	elseif launches[launch] == nil then
 		return
 	elseif event.type == "detach" then
+		if event.dismissed then
+			dismissed[launch.path] = true
+		end
 		launches[launch][item] = nil
 		if event.failure then
 			fail(launch, event.failure)
