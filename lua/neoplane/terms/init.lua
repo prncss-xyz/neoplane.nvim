@@ -58,6 +58,22 @@ local function release_instance(item)
 	end
 end
 
+---Wrap `callback`, a step of the start holding `reservation`: an error it raises frees the reserved instance number,
+---then is raised again. A number that the start's term or another item owns by then stays taken.
+---@param reservation table
+---@param callback function
+---@return function
+local function release_on_error(reservation, callback)
+	return function(...)
+		local ok, result = pcall(callback, ...)
+		if ok then
+			return result
+		end
+		release_instance(reservation)
+		error(result, 0)
+	end
+end
+
 local function subscribe(listener)
 	next_listener_id = next_listener_id + 1
 	local id = next_listener_id
@@ -287,10 +303,10 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 		return query_on_failure or item.on_failure
 	end
 	local report_failure = refusal_handler()
-	local reserved_item
+	local reservation = {}
 	local function failure(code, reason)
 		if not item.term then
-			release_instance(reserved_item or item)
+			release_instance(reservation)
 		end
 		report_failure(code, reason)
 	end
@@ -312,73 +328,87 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 	item.status = item.status or "idle"
 	item.changed = nil
 	if forking then
-		item.instance_count = forking.instance_count
+		reservation.instance_count = forking.instance_count
 	elseif requested_instance and instance_owners[requested_instance] then
 		return abandon_taken_instance(nil, refusal_handler(), requested_instance)
 	else
-		reserve_instance(item, requested_instance)
+		reserve_instance(reservation, requested_instance)
 	end
-	reserved_item = item
-	assert(type(item.key) == "string" and item.key ~= "", "Cannot spawn an ad-hoc terminal without a key")
-	item.cwd = type(item.cwd) == "string" and item.cwd or vim.fn.getcwd()
-	local function spawn()
-		local function apply(index)
-			local name = config.middlewares[index]
-			if not name then
-				local start_failure = create_and_notify(item, cb, forking)
-				if start_failure then
-					release_instance(reserved_item)
-					abandon(forking, item.on_failure, start_failure)
-				end
-				return
-			end
-			local continue = start_guard.wrap(forking, function(next_item, err)
-				if err then
-					release_instance(reserved_item)
-					abandon(forking, refusal_handler(), err, true)
+	item.instance_count = reservation.instance_count
+	local function continuation(callback)
+		return start_guard.wrap(forking, release_on_error(reservation, callback), on_failure)
+	end
+	local function start_reserved()
+		assert(type(item.key) == "string" and item.key ~= "", "Cannot spawn an ad-hoc terminal without a key")
+		item.cwd = type(item.cwd) == "string" and item.cwd or vim.fn.getcwd()
+		local function spawn()
+			local function apply(index)
+				local name = config.middlewares[index]
+				if not name then
+					if not forking then
+						local owner = instance_owners[reservation.instance_count]
+						if not owner then
+							reserve_instance(reservation, reservation.instance_count)
+						elseif owner ~= reservation then
+							return abandon_taken_instance(nil, refusal_handler(), reservation.instance_count)
+						end
+					end
+					local start_failure = create_and_notify(item, cb, forking)
+					if start_failure then
+						release_instance(reservation)
+						abandon(forking, item.on_failure, start_failure)
+					end
 					return
 				end
-				item = next_item
-				apply(index + 1)
-			end, on_failure)
-			local next_item = require("neoplane.middlewares." .. name)(item, continue)
-			if next_item then
-				continue(next_item)
-			end
-		end
-		apply(1)
-	end
-	local function create()
-		if type(item.cmd) == "function" then
-			return item.cmd(start_guard.wrap(forking, function(cmd)
-				item.cmd = cmd
-				spawn()
-			end, on_failure))
-		end
-		spawn()
-	end
-	require("neoplane.git").ensure_worktree(
-		item.cwd,
-		start_guard.wrap(forking, function(ok)
-			if ok then
-				if item.artifact_dir then
-					require("neoplane.terms.artifacts.cwd").link(item.cwd, item.artifact_dir, item.artifact_source)
-				elseif config.dirs
-					and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil
-					and require("neoplane.terms.artifacts.paths").project(item.cwd)
-				then
-					return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, function(folder)
-						item.artifact_dir = folder
-						create()
-					end)
+				local continue = continuation(function(next_item, err)
+					if err then
+						release_instance(reservation)
+						abandon(forking, refusal_handler(), err, true)
+						return
+					end
+					item = next_item
+					apply(index + 1)
+				end)
+				local next_item = require("neoplane.middlewares." .. name)(item, continue)
+				if next_item then
+					continue(next_item)
 				end
-				create()
-			else
-				release_instance(item)
-				abandon(forking, refusal_handler(), "no worktree at " .. item.cwd)
 			end
-		end, on_failure)
-	)
+			apply(1)
+		end
+		local function create()
+			if type(item.cmd) == "function" then
+				return item.cmd(continuation(function(cmd)
+					item.cmd = cmd
+					spawn()
+				end))
+			end
+			spawn()
+		end
+		require("neoplane.git").ensure_worktree(
+			item.cwd,
+			continuation(function(ok)
+				if ok then
+					if item.artifact_dir then
+						require("neoplane.terms.artifacts.cwd").link(item.cwd, item.artifact_dir, item.artifact_source)
+					elseif config.dirs
+						and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil
+						and require("neoplane.terms.artifacts.paths").project(item.cwd)
+						then
+						return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, function(folder)
+							item.artifact_dir = folder
+							create()
+						end)
+					end
+					create()
+				else
+					release_instance(reservation)
+					abandon(forking, refusal_handler(), "no worktree at " .. item.cwd)
+				end
+			end)
+		)
+	end
+	release_on_error(reservation, start_reserved)()
 end
 
 local lt_item =

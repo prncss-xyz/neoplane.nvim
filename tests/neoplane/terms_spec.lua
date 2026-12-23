@@ -630,6 +630,161 @@ T["start"]["starts a fork under its own number when the count names a reserved o
 	MiniTest.expect.equality(started, { holder = 7, forked = 2 })
 end
 
+T["start"]["frees the number of a start that raises"] = MiniTest.new_set({
+	parametrize = {
+		{ "middleware after a replaced item" },
+		{ "asynchronous middleware continuation" },
+		{ "Term:new" },
+		{ "cmd function" },
+		{ "asynchronous cmd continuation" },
+		{ "worktree continuation" },
+	},
+})
+
+T["start"]["frees the number of a start that raises"]["and raises the same error"] = function(source)
+	stub_pending_starts()
+	local result = child.lua(
+		[[
+		local source = ...
+		local boom = { "boom" }
+		local function raise()
+			error(boom)
+		end
+		local Term = package.loaded["neoplane.terms.create_term"]
+		local new = Term.new
+		local extra = { hidden = true, on_failure = OnFailure("raising") }
+		local middlewares = package.loaded["neoplane.config"].middlewares
+		if source == "middleware after a replaced item" then
+			vim.list_extend(middlewares, { "replace", "raise" })
+			package.loaded["neoplane.middlewares.replace"] = function(item)
+				return vim.tbl_extend("force", {}, item)
+			end
+			package.loaded["neoplane.middlewares.raise"] = raise
+		elseif source == "asynchronous middleware continuation" then
+			Gap = "middleware"
+			table.insert(middlewares, "raise")
+			package.loaded["neoplane.middlewares.raise"] = raise
+		elseif source == "Term:new" then
+			Term.new = raise
+		elseif source == "cmd function" then
+			extra.cmd = raise
+		elseif source == "asynchronous cmd continuation" then
+			Term.new = raise
+			extra.cmd = function(callback)
+				table.insert(Pending, function()
+					callback("raising")
+				end)
+			end
+		elseif source == "worktree continuation" then
+			Gap = "worktree"
+			extra.artifact_dir = "/artifacts"
+			package.loaded["neoplane.terms.artifacts.cwd"].link = raise
+		end
+		local ok, err = pcall(function()
+			Terms.start(Definition("raising", extra))
+			Drain()
+		end)
+		Gap, Pending = nil, {}
+		Term.new = new
+		package.loaded["neoplane.config"].middlewares = {}
+		Terms.start(Definition("next", { hidden = true }))
+		return {
+			ok = ok,
+			same_error = err == boom,
+			started = Started,
+			failures = Failures,
+			notified = Notified,
+		}
+	]],
+		{ source }
+	)
+	MiniTest.expect.equality(result.ok, false)
+	MiniTest.expect.equality(result.same_error, true)
+	MiniTest.expect.equality(result.started, { next = 2 })
+	MiniTest.expect.equality(result.failures, {})
+	MiniTest.expect.equality(result.notified, {})
+end
+
+T["start"]["keeps the number of a term when an error follows its creation"] = function()
+	stub_pending_starts()
+	local result = child.lua([[
+		package.loaded["neoplane.terms.create_term"].new = function(_, opts)
+			Started[opts.cmd] = opts.instance_count
+			return {
+				focus = function()
+					if opts.cmd == "raising" then
+						error("boom", 0)
+					end
+				end,
+				is_in_view = function() return false end,
+			}
+		end
+		local ok = pcall(Terms.start, Definition("raising"))
+		Terms.start(Definition("next", { hidden = true }))
+		return { ok = ok, started = Started }
+	]])
+	MiniTest.expect.equality(result, { ok = false, started = { raising = 2, next = 3 } })
+end
+
+T["start"]["keeps a retaken number when a start that raised is resumed"] = function()
+	stub_pending_starts()
+	local result = child.lua([[
+		local again, broken = nil, true
+		local middlewares = package.loaded["neoplane.config"].middlewares
+		table.insert(middlewares, "raise")
+		package.loaded["neoplane.middlewares.wait"] = function(item, continue)
+			if item.key == "raising" then
+				again = function()
+					continue(item)
+				end
+				return
+			end
+			return item
+		end
+		package.loaded["neoplane.middlewares.raise"] = function(item)
+			if broken and item.key == "raising" then
+				error("boom", 0)
+			end
+			return item
+		end
+		Terms.start(Definition("raising", { hidden = true, on_failure = OnFailure("raising") }))
+		assert(not pcall(again))
+		Terms.start(Definition("retaking", { hidden = true }))
+		assert(not pcall(again))
+		Terms.start(Definition("next", { hidden = true }))
+		broken = false
+		again()
+		return { started = Started, failures = Failures, notified = Notified }
+	]])
+	MiniTest.expect.equality(result.started, { retaking = 2, next = 3 })
+	MiniTest.expect.equality(result.failures, { { key = "raising", reason = "Terminal instance 2 already exists" } })
+	MiniTest.expect.equality(result.notified, {})
+end
+
+T["start"]["takes its freed number again when a raising step is retried"] = function()
+	stub_pending_starts()
+	local started = child.lua([[
+		package.loaded["neoplane.middlewares.wait"] = function(item, continue)
+			if not pcall(continue, item) then
+				continue(item)
+			end
+		end
+		local Term = package.loaded["neoplane.terms.create_term"]
+		local new, broken = Term.new, true
+		Term.new = function(term, opts)
+			if broken then
+				broken = false
+				error("boom", 0)
+			end
+			return new(term, opts)
+		end
+		Terms.start(Definition("raising", { hidden = true }))
+		Terms.start(Definition("next", { hidden = true }))
+		return Started
+	]])
+	MiniTest.expect.equality(started, { raising = 2, next = 3 })
+end
+
 T["start"]["reports a refused command through the query's on_failure"] = MiniTest.new_set({
 	parametrize = {
 		{ "taken", taken },
