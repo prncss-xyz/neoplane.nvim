@@ -216,6 +216,35 @@ T["upcoming selects the first enabled step and excludes commands"] = function()
 	]])
 end
 
+T["auto mode picks the variant named after the default agent, else the first"] = function()
+	child.lua([[
+		local config = package.loaded["neoplane.config"]
+		config.agents = { { name = "other" }, { name = "second" } }
+		config.steps = {
+			{ name = "a", source = "task.md", variants = { "first", "second" }, command = { cmd = "a {variant}" } },
+		}
+		config.task_commands = {}
+		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
+			return vim.tbl_filter(predicate, { task() })
+		end
+		write("task.md")
+		local auto = require("neoplane.terms.artifacts.auto")
+		local function choose(agent)
+			vim.ui.select = function(_, _, callback)
+				callback(agent)
+			end
+			require("neoplane.agent_selection").select()
+		end
+		for _, case in ipairs({ { agent = "second", variant = "second" }, { agent = "other", variant = "first" } }) do
+			choose(case.agent)
+			assert(auto.upcoming()[1].variant == case.variant, case.agent)
+			auto.trigger_next()
+			assert(last_definition.cmd == "a " .. case.variant, last_definition.cmd)
+			require("neoplane.terms.artifacts.active").remove(last_definition.task_path, terminals[last_definition.name])
+		end
+	]])
+end
+
 T["upcoming shares writable checks per project and refreshes them on the next pass"] = function()
 	child.lua([[
 		package.loaded["neoplane.config"].steps = {

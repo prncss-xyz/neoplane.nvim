@@ -308,15 +308,17 @@ end
 function M.upcoming()
 	local selector = step_selector()
 	local selected = {}
+	local agent = require("neoplane.agent_selection").default()
 	return vim.tbl_map(
 		function(task)
 			local step = assert(selected[task])
 			local file = auto_file(task, step)
 			local checkouts = selector.resolve(file)
+			local variants = step.variants or {}
 			return {
 				task = task,
 				step = step,
-				variant = (step.variants or {})[1],
+				variant = vim.tbl_contains(variants, agent) and agent or variants[1],
 				file = file,
 				checkouts = checkouts,
 				cwd = #checkouts <= 1 and (checkouts[1] or default_checkout(task)) or nil,
