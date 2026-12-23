@@ -331,26 +331,70 @@ T["the callback of a worktree created while a panel is focused can edit in a fil
 	)
 end
 
-T["the callback of a worktree created with only a panel left runs in a new window"] = function(panel)
+local function open_empty_split(panel)
 	child.lua(
 		[[
 		open_file(readme)
 		vim.cmd.cd(vim.fn.fnameescape(main))
-		vim.ui.input = function(_, callback) callback("feature") end
+		vim.ui.input = function(_, callback) callback("topic") end
 		local called
 		require("neoplane.git").create_worktree_from_input(function() called = true end)
 		open_panel(...)
 		vim.cmd.only()
 		assert(vim.wait(5000, function() return called end))
+		empty = vim.api.nvim_get_current_buf()
+	]],
+		{ panel }
+	)
+end
+
+T["the callback of a worktree created with only a panel left runs in a new window"] = function(panel)
+	open_empty_split(panel)
+	child.lua([[
 		assert_panel_kept()
-		local empty = vim.api.nvim_get_current_buf()
 		assert(vim.api.nvim_get_current_win() ~= panel_win)
 		assert(empty ~= panel_buf and vim.api.nvim_buf_get_name(empty) == "" and vim.bo[empty].buftype == "")
 		vim.cmd.buffer(vim.fn.bufadd(readme))
 		assert(vim.api.nvim_buf_get_name(0) == readme and not vim.api.nvim_buf_is_valid(empty))
+	]])
+end
+
+local naming = "a file named from the empty buffer beside a panel is kept when hidden"
+
+T[naming] = MiniTest.new_set({ parametrize = { { "write" }, { "saveas" }, { "file" } } })
+
+T[naming]["by"] = function(panel, command)
+	open_empty_split(panel)
+	child.lua(
+		[[
+		local path = vim.fs.joinpath(vim.uv.fs_realpath(root), "named")
+		vim.cmd[...](path)
+		vim.cmd.buffer(vim.fn.bufadd(readme))
+		assert(vim.api.nvim_buf_is_valid(empty), "wiped")
+		assert(vim.api.nvim_buf_get_name(empty) == path, vim.api.nvim_buf_get_name(empty))
 	]],
-		{ panel }
+		{ command }
 	)
+end
+
+T["the empty buffer beside a panel is wiped when writing it does not name it"] = function(panel)
+	open_empty_split(panel)
+	child.lua([[
+		vim.opt.cpoptions:remove("F")
+		vim.cmd.write(vim.fs.joinpath(root, "copy"))
+		assert(vim.api.nvim_buf_get_name(empty) == "")
+		vim.cmd.buffer(vim.fn.bufadd(readme))
+		assert(not vim.api.nvim_buf_is_valid(empty))
+	]])
+end
+
+T["naming the empty buffer beside a panel keeps a bufhidden set on it"] = function(panel)
+	open_empty_split(panel)
+	child.lua([[
+		vim.bo[empty].bufhidden = "hide"
+		vim.cmd.write(vim.fs.joinpath(root, "named"))
+		assert(vim.bo[empty].bufhidden == "hide", vim.bo[empty].bufhidden)
+	]])
 end
 
 local function type_filter()
