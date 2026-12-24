@@ -468,14 +468,37 @@ T["ignores a blank or cancelled request"]["for request"] = function(request)
 	)
 end
 
-T["creates and opens nothing when creating the repository is declined"] = function()
-	child.lua([[
-		clone("me/unknown", "n")
-		assert_nothing_cloned()
-		assert(#prompts == 1, vim.inspect(prompts))
+T["a failed lookup opens nothing and never prompts even with a default checkout"] = MiniTest.new_set({
+	parametrize = { { false }, { true } },
+})
+
+T["a failed lookup opens nothing and never prompts even with a default checkout"]["for checkout presence"] = function(
+	existing
+)
+	child.lua(
+		[[
+		local existing = ...
+		if existing then
+			local checkout = vim.fs.joinpath(root, "main")
+			vim.fn.mkdir(checkout, "p")
+			vim.fn.writefile({ "existing" }, vim.fs.joinpath(checkout, "README.md"))
+		end
+		github["me/sample"] = nil
+		clone("me/sample", "y")
+		assert(vim.deep_equal(calls, {
+			"gh repo view me/sample --json defaultBranchRef -q .defaultBranchRef.name",
+		}), vim.inspect(calls))
+		assert(#prompts == 0, vim.inspect(prompts))
 		assert(#notifications == 1 and notifications[1].level == vim.log.levels.ERROR, vim.inspect(notifications))
+		assert(notifications[1].message == "Failed to look up repo me/sample: Could not resolve to a Repository", notifications[1].message)
 		assert(vim.api.nvim_buf_get_name(0) == "", vim.api.nvim_buf_get_name(0))
-	]])
+		assert((vim.uv.fs_stat(root) ~= nil) == existing)
+		if existing then
+			assert(vim.deep_equal(vim.fn.readfile(vim.fs.joinpath(root, "main", "README.md")), { "existing" }))
+		end
+	]],
+		{ existing }
+	)
 end
 
 T["opens an existing default branch directory"] = function()

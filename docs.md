@@ -29,7 +29,7 @@ terms.start
 ```
 
 - **Async points:** every step after `terms.start` can run in a later event-loop tick. A `pcall` around `terms.start` catches only errors raised before the first async point. A job-start failure can surface after `terms.start` has returned, so report it through the term's `on_failure` (see below), never through the caller's stack.
-- **Repository creation prompt:** when a project has no checkout and `gh repo view` fails, `git` notifies why the lookup failed as an error and asks before creating a public repository, in every mode, including `night` and `max`. Only `y` confirms. Declining or dismissing creates nothing and counts as a project or worktree that cannot be prepared.
+- **Repository lookup failure:** when a project has no checkout and `gh repo view` fails, `git` notifies why the lookup failed as an error and fails project or worktree preparation without offering to create a repository, in every mode, including `night` and `max`.
 - **Entry paths into a start:**
   - `Terminal:open`: a shown term with no buffer (first focus, `Term:focus`, `Term:put`, `toggle`).
   - `Terminal:spawn`: a background start (preparing, a `hidden` query, `exit_policy = "restart"`, restart without reopen).

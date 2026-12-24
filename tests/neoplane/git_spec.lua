@@ -74,29 +74,25 @@ T["an existing upstream is cloned into its default branch directory"] = function
 	]])
 end
 
-T["a failed lookup, once confirmed, creates, clones and gives an initial commit"] = function()
+T["an existing empty upstream is cloned and given an initial commit"] = function()
 	child.lua([[
-		answer = "y"
+		upstream = ""
 		local checkout = vim.fs.joinpath(projects, "sample", "main")
 		assert(ensure("sample") == checkout)
 		assert(vim.deep_equal(calls, {
 			"gh repo view sample --json defaultBranchRef -q .defaultBranchRef.name",
-			"gh repo create sample --public",
 			"gh repo clone sample " .. checkout,
 			"git -C " .. checkout .. " symbolic-ref HEAD refs/heads/main",
 			"git -C " .. checkout .. " commit --allow-empty -m chore: initial commit",
 			"git -C " .. checkout .. " push -u origin main",
 		}), vim.inspect(calls))
-		assert(vim.deep_equal(prompts, { "Create sample as a public GitHub repository? [y/N]: " }), vim.inspect(prompts))
-		assert(vim.deep_equal(notifications, {
-			"Failed to look up repo sample: error connecting to api.github.com",
-		}), vim.inspect(notifications))
+		assert(#prompts == 0, vim.inspect(prompts))
+		assert(#notifications == 0, vim.inspect(notifications))
 	]])
 end
 
-T["a failed lookup, once declined, creates nothing"] = function()
+T["a failed lookup fails project and worktree preparation without prompting"] = function()
 	child.lua([[
-		answer = "n"
 		assert(ensure("sample") == nil)
 		local done, ok = false, nil
 		git.ensure_worktree(vim.fs.joinpath(projects, "sample", "feature"), function(result) done, ok = true, result end)
@@ -104,7 +100,11 @@ T["a failed lookup, once declined, creates nothing"] = function()
 		assert(ok == false)
 		local view = "gh repo view sample --json defaultBranchRef -q .defaultBranchRef.name"
 		assert(vim.deep_equal(calls, { view, view }), vim.inspect(calls))
-		assert(#prompts == 2, vim.inspect(prompts))
+		assert(#prompts == 0, vim.inspect(prompts))
+		assert(vim.deep_equal(notifications, {
+			"Failed to look up repo sample: error connecting to api.github.com",
+			"Failed to look up repo sample: error connecting to api.github.com",
+		}), vim.inspect(notifications))
 		assert(not vim.uv.fs_stat(vim.fs.joinpath(projects, "sample")))
 	]])
 end
@@ -131,11 +131,10 @@ T["a command that cannot start is reported as a failure"] = function()
 			return system(command, ...)
 		end
 		vim.fn.writefile({ "---", "remote: someone/sample", "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
-		answer = "y"
 		assert(ensure("sample") == nil)
-		assert(#notifications == 2, vim.inspect(notifications))
+		assert(#prompts == 0, vim.inspect(prompts))
+		assert(#notifications == 1, vim.inspect(notifications))
 		assert(notifications[1]:find("look up.*ENOENT.*'gh'"), notifications[1])
-		assert(notifications[2]:find("create.*ENOENT.*'gh'"), notifications[2])
 	]])
 end
 
