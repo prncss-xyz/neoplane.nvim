@@ -605,7 +605,7 @@ end
 
 each(
 	"ending a running automatic term dismisses its task",
-	{ "bwipeout", "bunload", "kill_in_dir", "off" },
+	{ "bwipeout", "bunload", "noautocmd bwipeout", "kill_in_dir", "off" },
 	function(action)
 		child.lua(
 			[[
@@ -634,31 +634,47 @@ each(
 	end
 )
 
-each("closing a running term dismisses its task", { "reaped", "without TermClose" }, function(kind)
+local reconsidered = {}
+for _, mode in ipairs({ "series", "night", "max" }) do
+	for _, action in ipairs({ "kill", "bdelete" }) do
+		table.insert(reconsidered, { mode, action })
+	end
+end
+
+T["a task whose term reports killed before it detaches is not selected in between"] =
+	MiniTest.new_set({ parametrize = reconsidered })
+
+T["a task whose term reports killed before it detaches is not selected in between"]["test"] = function(mode, action)
 	child.lua(
 		[[
-		local kind = ...
+		local mode, action = ...
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode("series")
+		select_mode(mode)
 		expect_running("alpha/one/a/task.md")
-		local kill = vim.uv.kill
-		vim.uv.kill = function(pid, signal)
-			if signal ~= 0 then
-				return kill(pid, signal)
+		local reported = {}
+		local track = auto.track
+		replace("neoplane.terms.artifacts.auto", "track", function(event, item)
+			track(event, item)
+			if vim.fs.relpath(artifacts, item.task_path) == "alpha/one/a/task.md" and (event.ended or event.type == "detach") then
+				table.insert(reported, { event.type, item.status, event.dismissed == true })
+				tasks.refresh(function() end)
+				select_mode(mode)
 			end
-			if kind == "reaped" then
-				return nil, "ESRCH: no such process"
-			end
-			return 0
+		end)
+		tasks.refresh(function() end)
+		if action == "kill" then
+			terms.kill_in_dir(checkout("alpha"))
+		else
+			vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
 		end
-		vim.cmd((kind == "reaped" and "bdelete! " or "noautocmd bwipeout! ") .. term_buffers()[1].bufnr)
-		vim.uv.kill = kill
 		expect_running("beta/one/b/task.md")
 		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+		local expected = { { "status", "killed", false }, { "detach", "killed", true } }
+		assert(vim.deep_equal(reported, expected), vim.inspect(reported))
 	]],
-		{ kind }
+		{ mode, action }
 	)
-end)
+end
 
 each("a kill keeps its dismissal whatever kill follows it", { "user", "merge" }, function(second)
 	child.lua(
@@ -1159,28 +1175,6 @@ each("a manual term stays active while its job lives", { "error", "restart" }, f
 	)
 end)
 
-each("closing the buffer of a working terminal ends it", { "keep_on_error", "restart" }, function(policy)
-	child.lua(
-		[[
-		config.steps[1].command = {
-			cmd = "printf '\\033]7501;state=working\\033\\\\'; read -r code; exit $code # {source}",
-			osc_status = true,
-			exit_policy = ...,
-		}
-		add("alpha/one/a/task.md")
-		start_manually("alpha/one/a/task.md")
-		expect_running("alpha/one/a/task.md")
-		assert(vim.wait(1000, terms.has_working), "The agent did not report working")
-		vim.v.errmsg = ""
-		vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
-		expect_running()
-		assert(vim.v.errmsg == "", vim.v.errmsg)
-		assert(not terms.has_working() and not is_active("alpha/one/a/task.md") and #term_buffers() == 0)
-	]],
-		{ policy }
-	)
-end)
-
 T["closing from on_status before the automatic restart runs releases the task"] = function()
 	child.lua([[
 		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
@@ -1523,7 +1517,8 @@ end
 
 T["only retirement skips on_failure"] = function()
 	child.lua([[
-		local failures = {}
+		local failures, statuses = {}, {}
+		config.on_status = function(item) table.insert(statuses, item.status) end
 		middleware("report", function(item)
 			item.on_failure = function(code) table.insert(failures, code) end
 			return item
@@ -1533,11 +1528,14 @@ T["only retirement skips on_failure"] = function()
 		expect_running("alpha/one/a/task.md")
 		set_status("alpha/one/a/task.md", "review")
 		expect_running("alpha/one/b/task.md")
-		assert(#failures == 0, vim.inspect(failures))
-		select_mode("off")
+		assert(#failures == 0 and vim.deep_equal(statuses, { "killed" }), vim.inspect({ failures, statuses }))
+		assert(auto.mode() == "night" and #notifications == 0, vim.inspect(notifications))
+		write("alpha/one/b/plan.md")
 		terms.kill_in_dir(checkout("alpha"))
 		expect_running()
-		assert(#failures == 1, vim.inspect(failures))
+		assert(#failures == 1 and vim.deep_equal(statuses, { "killed", "killed" }), vim.inspect({ failures, statuses }))
+		expect_launched("alpha/one/a/task.md", "alpha/one/b/task.md")
+		assert(auto.mode() == "night" and #notifications == 0, vim.inspect(notifications))
 	]])
 end
 

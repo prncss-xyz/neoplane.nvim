@@ -47,10 +47,12 @@ T["terminal directory change only visits a directory with an open file buffer"] 
 		term.terminal.is_open = function()
 			return true
 		end
-		term:on_exit({}, 0, 1)
+		term:on_create({ job_id = 1 })
+		term:on_exit({}, 1, 1)
 		assert.same(0, successes)
 		assert.same({ 1 }, failures)
-		term:on_exit({}, 0, 0)
+		term:on_create({ job_id = 2 })
+		term:on_exit({}, 2, 0)
 		assert.same(1, successes)
 		assert.same({ 1 }, failures)
 		local osc = "\27]7;file://localhost" .. dir .. "\7"
@@ -69,11 +71,13 @@ T["terminal directory change only visits a directory with an open file buffer"] 
 		assert.same(1, ensured)
 		vim.api.nvim_buf_delete(buf, { force = true })
 		local stopped = { shutdown = function() end, spawn = function() end }
-		term.restart_requested = true
-		term:on_exit(stopped, 0, 143)
+		term:on_create({ job_id = 3 })
+		term.job.request = "restart"
+		term:on_exit(stopped, 3, 143)
 		assert.same({ 1 }, failures)
-		term.kill_requested = true
-		term:on_exit(stopped, 0, 143)
+		term:on_create({ job_id = 4 })
+		term.job.request = "kill"
+		term:on_exit(stopped, 4, 143)
 		assert.same({ 1, 143 }, failures)
 		vim.wait(20)
 	end)

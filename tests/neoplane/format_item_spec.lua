@@ -11,8 +11,26 @@ T["terminal item formatting"]["does not mark commands without a terminal as work
 	}
 
 	assert(vim.startswith(format_item(item), "  "))
-	item.status = "working"
-	assert(vim.startswith(format_item(item), "● "))
+end
+
+T["terminal item formatting"]["shows an icon of the same width for every status"] = function()
+	local format_item = require("neoplane.terms.format_item").format_item
+	local icons = {
+		preparing = "◌ ",
+		idle = "○ ",
+		working = "● ",
+		blocked = "! ",
+		success = "✔ ",
+		failure = "✗ ",
+		killed = "■ ",
+	}
+	for status, icon in pairs(icons) do
+		local item = { key = "test", instance_count = 1, display_name = "test", cwd = "/tmp", status = status }
+		local identifier = "test:1" .. string.rep(" ", 14)
+		assert.same(icon .. identifier, format_item(false, false)(item))
+		assert.same(icon .. identifier .. " (/tmp)", format_item(true)(item))
+		assert.same(2, vim.fn.strdisplaywidth(icon))
+	end
 end
 
 T["terminal item formatting"]["does not repeat the task name as its title"] = function()

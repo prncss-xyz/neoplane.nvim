@@ -5,7 +5,6 @@ local Terminal = require("neoplane.terms.terminal")
 local attach_term = require("neoplane.terms.attach_term").attach_term
 local host = require("neoplane.terms.host")
 local window = require("neoplane.terms.window")
-local process_alive = require("neoplane.helpers.process_alive")
 
 local ensure_dir = require("neoplane.helpers.ensure_dir").ensure_dir
 local project_dir = require("neoplane.rooter").project_dir
@@ -155,18 +154,56 @@ vim.api.nvim_create_autocmd("ExitPre", {
 	end,
 })
 
-local function report_failed_end(term, exit_code, reason)
-	term.reporting_failure = true
-	term.send({ type = "status", value = "failure", ended = true })
-	if term.on_failure then
-		term.on_failure(exit_code, reason)
+---The state of one job of a term. A record without `id` stands for a job that failed to start or has not started yet, so a
+---start that fails leaves nothing of the job before it.
+---@class neoplane.Job
+---@field id? integer
+---@field bufnr? integer
+---@field started_at? integer
+---@field exit_status? integer known from `TermClose` or the exit, whichever comes first
+---@field result? "success"|"failure"|"killed" how it ended, once reported; nil again when a restart resets the status
+---@field request? "restart"|"kill" what `Term:restart` or `Term:kill` asked for, until its exit is handled
+---@field stopped? boolean whether `Term:kill`, `Term:restart` or the deletion of its buffer stopped it
+---@field closing? boolean whether its buffer closes, or closed, while it ran or was about to be restarted on request; `on_status` is not called then
+---@field retired? boolean whether the kill skips `on_failure`
+---@field dismissed? boolean whether a kill dismisses the term, until a requested restart goes ahead
+
+---@return neoplane.Job
+local function unstarted_job()
+	return { result = "failure" }
+end
+
+---Run `action`, then `continue` even when `action` raises; its error is raised again afterwards.
+---@param action fun()
+---@param continue fun()
+local function run_then(action, continue)
+	local ok, err = pcall(action)
+	continue()
+	if not ok then
+		error(err, 0)
 	end
-	term.reporting_failure = false
+end
+
+---Call `report`, which reports a final failure, without letting a kill made meanwhile call `on_failure` too.
+local function while_reporting_failure(term, report)
+	term.reporting_failure = true
+	run_then(report, function()
+		term.reporting_failure = false
+	end)
+end
+
+local function report_failed_end(term, exit_code, reason)
+	while_reporting_failure(term, function()
+		term.send({ type = "status", value = "failure", ended = true })
+		if term.on_failure then
+			term.on_failure(exit_code, reason)
+		end
+	end)
 end
 
 ---@class neoplane.TermOpts
 ---@field on_success? fun(output: table) called with an output reader when the job exits with code 0
----@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, `reason` when the job could not start
+---@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, whose status is `killed` rather than `failure` when the job was still running; `reason` is set when the job could not start
 
 ---@param opts neoplane.TermOpts|table
 ---@return table? term nil when `prepare` is set, `opts.on_failure` is given and the job cannot start
@@ -184,23 +221,25 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		detect_urls = opts.detect_urls,
 		min_runtime = min_runtime or 0,
 		start_failed = false,
-		restart_requested = false,
-		kill_requested = false,
-		reopen_after_restart = false,
-		closed_running = false,
-		dismissed = false,
+		job = unstarted_job(),
+		---@type table<integer, neoplane.Job|false> false once the exit was handled
+		jobs = {},
+		reporting_failure = false,
 		osc = { title = "", progress = "", shell_phase = "", shell_exit_code = "" },
 		attachment_generation = 0,
 		url = {},
 	}, self)
 
+	local closes = assert(closes_on_exit[instance.exit_policy], "Unknown exit policy: " .. instance.exit_policy)
 	local constructed, start_failure = false, nil
 	instance.terminal = Terminal.new({
 		cmd = opts.cmd,
 		env = opts.env,
 		dir = instance.cwd,
 		auto_scroll = opts.auto_scroll,
-		close_on_exit = assert(closes_on_exit[instance.exit_policy], "Unknown exit policy: " .. instance.exit_policy),
+		close_on_exit = function(exit_code)
+			return not instance:is_restarting() and closes(exit_code)
+		end,
 		on_open = function()
 			instance:on_open()
 		end,
@@ -208,9 +247,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 			instance:on_create(terminal)
 		end,
 		on_exit = function(terminal, job_id, exit_code)
-			if terminal.job_id == job_id then
-				instance:on_exit(terminal, job_id, exit_code)
-			end
+			instance:on_exit(terminal, job_id, exit_code)
 		end,
 		on_start_failure = instance.on_failure and function(reason)
 			if not constructed then
@@ -218,6 +255,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 				return
 			end
 			instance.start_failed = true
+			instance.job = unstarted_job()
 			report_failed_end(instance, nil, reason)
 		end,
 	})
@@ -258,17 +296,109 @@ function Term:on_open()
 end
 
 function Term:on_create(terminal)
-	self.started_at = vim.uv.hrtime()
-	self.pid = vim.b[terminal.bufnr].terminal_job_pid
-	self.follow_up = nil
-	self.closed_running = false
+	if self.jobs[terminal.job_id] == nil then
+		self:register_job(terminal, terminal.job_id)
+	end
 	self:attach_status(terminal)
 end
 
+---Make `job_id` the job of the term when its creation or its exit is reported, whichever comes first: an autocmd that runs
+---the event loop while the job starts lets its exit come first.
+---@param terminal neoplane.Terminal
+---@param job_id integer
+---@return neoplane.Job
+function Term:register_job(terminal, job_id)
+	local job = { id = job_id, bufnr = terminal.bufnr, started_at = vim.uv.hrtime() }
+	self.job = job
+	self.jobs[job_id] = job
+	self.follow_up = nil
+	return job
+end
+
+---The indicator of `:ls` for the terminal of a buffer: "R" until its `TermClose`, even once its process was stopped or has
+---exited, then "F" when the program ended by itself; nil when the buffer closed. The listing starts without a line break when
+---a UI handles the messages (`ext_messages`).
+---@param bufnr integer
+---@return "R"|"F"|nil
+local function terminal_indicator(bufnr)
+	return ("\n" .. vim.fn.execute("ls!")):match("\n *" .. bufnr .. "...([RF])")
+end
+
+---Whether no `TermRequest` is nested in the innermost `TermClose` being handled. Neovim translates the text around the names
+---of the events in the call stack.
+---@return boolean
+local function is_handling_term_close()
+	local innermost
+	for word in vim.fn.expand("<stack>"):gmatch("%w+") do
+		if word == "TermClose" or word == "TermRequest" then
+			innermost = word
+		end
+	end
+	return innermost == "TermClose"
+end
+
+---Record in the last job what its `TermClose` event says while that is being handled, then return the job. Whatever reads
+---the state of the job calls this first, since an autocmd that runs before the one of the term can close, kill or restart
+---it, or let its exit come first. When such an autocmd of another terminal runs the event loop, a `TermRequest` of this one
+---still has the `v:event` of the other, so the event only counts when it matches the state of this terminal. A buffer closed
+---meanwhile has no state left; the event is then its own unless a `TermRequest` is being handled.
+---@return neoplane.Job
+function Term:sync_job()
+	local job = self.job
+	local status = vim.v.event.status
+	if status and tonumber(vim.fn.expand("<abuf>")) == job.bufnr then
+		local indicator = terminal_indicator(job.bufnr)
+		if status == -1 and not indicator then
+			job.closing = true
+			job.stopped = true
+		elseif status ~= -1 and (indicator == "F" or not indicator and is_handling_term_close()) then
+			job.exit_status = job.exit_status or status
+		end
+	end
+	return job
+end
+
+---@param value string
+---@param ended? boolean
+---@param notify_later? boolean whether `on_status` waits for the next tick
+function Term:send_status(value, ended, notify_later)
+	local closing = self:sync_job().closing
+	self.send({ type = "status", value = value, ended = ended, closing = closing, notify_later = notify_later })
+end
+
+---Report how `job` ended, unless that was already done.
+---@param job neoplane.Job
+---@param ended boolean
+---@param notify_later? boolean
+function Term:report_result(job, ended, notify_later)
+	if not job.result then
+		job.result = job.stopped and "killed" or job.exit_status == 0 and "success" or "failure"
+		self:send_status(job.result, ended, notify_later)
+	end
+end
+
+---@return boolean
+function Term:is_job_running()
+	local job = self:sync_job()
+	return job.id ~= nil and not job.exit_status and not job.result
+end
+
+---Whether a status the program reported still applies: not once its job has ended, its buffer closes or `Term:restart`
+---stops it.
+---@return boolean
+function Term:accepts_program_status()
+	return self:is_job_running() and not self.job.closing and self.job.request ~= "restart"
+end
+
+---Handle an OSC sequence, which can be late and nested in the `TermClose` of its own job: what that says is recorded before
+---a callback can close the buffer.
+---@param generation integer
+---@param sequence string
 function Term:handle_osc(generation, sequence)
 	if generation ~= self.attachment_generation then
 		return
 	end
+	self:sync_job()
 	local command, payload = parse_osc(sequence)
 	if not command then
 		return
@@ -281,7 +411,7 @@ function Term:handle_osc(generation, sequence)
 			vim.api.nvim_chan_send(self.terminal.job_id, "\27]7501;?\27\\")
 		elseif #sequence <= 4096 then
 			local status = osc_status(payload)
-			if status then
+			if status and self:accepts_program_status() then
 				self.send({ type = "status", value = status, visible = self:is_in_view() == true })
 			end
 		end
@@ -349,16 +479,20 @@ function Term:handle_osc(generation, sequence)
 	end)
 end
 
+---Forget what the last job reported through OSC sequences, in the table that the status detection shares.
+function Term:clear_osc()
+	for field in pairs(self.osc) do
+		self.osc[field] = ""
+	end
+end
+
 function Term:attach_status(terminal)
 	if not terminal.bufnr or terminal.bufnr <= 0 or terminal.bufnr == self.attached_bufnr then
 		return
 	end
 	local reported_gone = self.attached_bufnr ~= nil or self.start_failed
 	self.attached_bufnr = terminal.bufnr
-	self.osc.title = ""
-	self.osc.progress = ""
-	self.osc.shell_phase = ""
-	self.osc.shell_exit_code = ""
+	self:clear_osc()
 	self.attachment_generation = self.attachment_generation + 1
 	local generation = self.attachment_generation
 	vim.api.nvim_create_autocmd("TermRequest", {
@@ -370,14 +504,16 @@ function Term:attach_status(terminal)
 	vim.api.nvim_create_autocmd("TermClose", {
 		buffer = terminal.bufnr,
 		callback = function()
-			self.closed_running = vim.v.event.status == -1
+			self:sync_job()
 		end,
 	})
 	self.reset_status_detection, self.schedule_status_detection = attach_term(terminal, function(event)
-		if generation == self.attachment_generation then
-			if event.type == "detach" and (self.dismissed or not self.restart_requested and self:is_unfinished()) then
-				event.dismissed = true
-			end
+		if generation ~= self.attachment_generation then
+			return
+		end
+		if event.type == "detach" then
+			self:on_detach()
+		elseif event.type ~= "status" or self:accepts_program_status() then
 			self.send(event)
 		end
 	end, self.screen_manifest, self.osc, self.detect_urls)
@@ -386,13 +522,38 @@ function Term:attach_status(terminal)
 	end
 end
 
----Whether the term has not ended: its job runs or was running when its buffer was deleted, or is about to start again
----by itself. A deletion that fires no `TermClose` leaves only the process to check, which Neovim may already have reaped.
+---Whether the term has not ended: its job runs, or is about to start again by itself.
 ---@return boolean
 function Term:is_unfinished()
-	return (self.follow_up and self.follow_up.automatic_restart)
-		or self.closed_running
-		or (self.pid ~= nil and process_alive(self.pid))
+	return self:is_job_running() or self.follow_up ~= nil and self.follow_up.automatic_restart
+end
+
+---Whether `Term:restart` is stopping the job or about to start the next one.
+---@return boolean
+function Term:is_restarting()
+	return self.job.request == "restart" or self.follow_up ~= nil and not self.job.result
+end
+
+---Report how a job ended whose buffer closed before its exit was handled, then the detachment. Neovim allows no window
+---change here, so `on_status` waits when the job ended by itself; it is not called when the closing stopped the job.
+function Term:on_detach()
+	local job = self:sync_job()
+	local restarting = self:is_restarting()
+	local dismissed = job.dismissed or not restarting and (job.closing or self:is_unfinished())
+	self.attachment_generation = self.attachment_generation + 1
+	if restarting then
+		job.closing = true
+	elseif not job.result then
+		job.stopped = job.stopped or not job.exit_status
+		job.closing = job.stopped
+	end
+	run_then(function()
+		if not restarting then
+			self:report_result(job, true, not job.stopped or nil)
+		end
+	end, function()
+		self.send({ type = "detach", dismissed = dismissed or nil })
+	end)
 end
 
 ---Run `action` on the next tick, after an exit. It replaces the action an earlier exit, kill or restart scheduled, and
@@ -414,53 +575,74 @@ function Term:schedule_follow_up(action, automatic_restart)
 	end)
 end
 
-function Term:on_exit(terminal, job_id, exit_code)
-	if shutting_down then
-		return
-	end
-	if terminal.job_id == job_id then
-		self.pid = nil
-	end
-	if self.restart_requested or self.kill_requested then
-		local should_restart = self.restart_requested
-		local failed_first_start = self.start_failed and not self.attached_bufnr and not terminal.bufnr
-		self.restart_requested = false
-		self.kill_requested = false
-		if not should_restart and not failed_first_start and not self.retired and not self.reporting_failure and self.on_failure then
-			self.reporting_failure = true
-			self.on_failure(exit_code)
-			self.reporting_failure = false
-		end
-		local reopen = self.reopen_after_restart and terminal:is_open()
+---Restart or end the term as requested, now that `job` has exited.
+---@param terminal neoplane.Terminal
+---@param job neoplane.Job
+---@param exit_code integer
+function Term:follow_request(terminal, job, exit_code)
+	if job.request == "restart" then
+		job.request = nil
 		self:schedule_follow_up(function()
-			if should_restart then
-				self.dismissed = false
-			end
+			local reopen = terminal:is_open()
+			self.job = unstarted_job()
 			terminal:shutdown()
-			if not should_restart and failed_first_start then
-				self.send({ type = "detach" })
-			end
-			if should_restart then
-				if reopen then
-					ensure_dir(self.cwd)
-					terminal:open()
-				else
-					terminal:spawn()
-				end
+			if reopen then
+				ensure_dir(self.cwd)
+				terminal:open()
+			else
+				terminal:spawn()
 			end
 		end)
 		return
 	end
-	local runtime = self.started_at and (vim.uv.hrtime() - self.started_at) / 1000000 or 0
-	local should_restart = self.exit_policy == "restart"
-		and terminal:has_buffer()
+	local failed_first_start = self.start_failed and not self.attached_bufnr and not terminal.bufnr
+	self:schedule_follow_up(function()
+		job.request = nil
+		terminal:shutdown()
+		if failed_first_start then
+			self.send({ type = "detach" })
+		end
+	end)
+	run_then(function()
+		self:report_result(job, true)
+	end, function()
+		if not failed_first_start and not job.retired and not self.reporting_failure and self.on_failure then
+			self.on_failure(exit_code)
+		end
+		job.request = nil
+	end)
+end
+
+function Term:on_exit(terminal, job_id, exit_code)
+	if shutting_down then
+		return
+	end
+	local job = self.jobs[job_id] or self:register_job(terminal, job_id)
+	self.jobs[job_id] = false
+	job.exit_status = exit_code
+	if job ~= self.job then
+		return
+	end
+	self:sync_job()
+	if job.request then
+		self:follow_request(terminal, job, exit_code)
+		return
+	end
+	local should_restart = not job.result
+		and not job.closing
+		and self.exit_policy == "restart"
 		and exit_code ~= 0
-		and runtime >= self.min_runtime
+		and (vim.uv.hrtime() - job.started_at) / 1000000 >= self.min_runtime
+	local final_failure = exit_code ~= 0 and not should_restart
 	if should_restart then
 		self:schedule_follow_up(function()
 			if not terminal:has_buffer() then
 				report_failed_end(self, exit_code)
 				return
+			end
+			self:clear_osc()
+			if self.reset_status_detection then
+				self.reset_status_detection()
 			end
 			local ok, err = pcall(terminal.spawn, terminal)
 			if not ok then
@@ -469,22 +651,20 @@ function Term:on_exit(terminal, job_id, exit_code)
 			end
 		end, true)
 	end
-	local final_failure = exit_code ~= 0 and not should_restart
-	if final_failure then
-		self.reporting_failure = true
-	end
-	self.send({
-		type = "status",
-		value = exit_code == 0 and "success" or "failure",
-		ended = not should_restart,
-	})
-	if exit_code == 0 and self.on_success then
-		self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
-	elseif final_failure and self.on_failure then
-		self.on_failure(exit_code)
+	local function report()
+		self:report_result(job, not should_restart)
+		if exit_code == 0 then
+			if self.on_success then
+				self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
+			end
+		elseif final_failure and self.on_failure then
+			self.on_failure(exit_code)
+		end
 	end
 	if final_failure then
-		self.reporting_failure = false
+		while_reporting_failure(self, report)
+	else
+		report()
 	end
 end
 
@@ -545,41 +725,53 @@ function Term:read(read_opts, cb)
 	cb(vim.list_slice(matches, start))
 end
 
----Stop the job for the kill or restart just requested, or handle that request here when the job has already ended.
----`jobwait` delivers an exit that is still queued: `on_exit` then handles the request and clears its flag, so the flags
----are read again before calling `on_exit` a second time.
+---Stop the job for the kill or restart just requested, or handle that request here when its exit was already handled.
+---An exit that is still queued handles the request itself, within `jobwait` or later.
 function Term:end_job()
-	local job_id = self.terminal.job_id
-	if job_id and vim.fn.jobwait({ job_id }, 0)[1] == -1 then
-		vim.fn.jobstop(job_id)
-	elseif self.restart_requested or self.kill_requested then
-		self:on_exit(self.terminal, job_id, 0)
+	local job = self.job
+	if not self.jobs[job.id] then
+		self:follow_request(self.terminal, job, 0)
+	elseif vim.fn.jobwait({ job.id }, 0)[1] == -1 then
+		job.stopped = true
+		vim.fn.jobstop(job.id)
 	end
 end
 
+---Stop the job and start it again. The restart goes ahead even when a user callback raises on the `idle` status. That
+---callback can also let the job exit, or start the next one: neither is stopped then. The term is shown again when it is
+---shown right before the next job starts.
 function Term:restart()
-	if self.restart_requested or self.kill_requested then
+	local job = self:sync_job()
+	if job.request then
 		return
 	end
+	job.request = "restart"
+	job.result = nil
+	self.follow_up = nil
 	if self.reset_status_detection then
 		self.reset_status_detection()
 	end
-	self.send({ type = "status", value = "idle" })
-	self.reopen_after_restart = self.terminal:is_open()
-	self.restart_requested = true
-	self:end_job()
+	run_then(function()
+		self:send_status("idle")
+	end, function()
+		if self.job == job and job.request == "restart" then
+			self:end_job()
+		end
+	end)
 end
 
----Stop the job and delete the buffer. Unless `retired` or `merging`, this dismisses a term that had not ended.
+---Stop the job and delete the buffer. A running job ends with the status `killed`; an ended one keeps its status.
+---Unless `retired` or `merging`, this dismisses a term that had not ended.
 ---@param retired? boolean end the term on purpose, without calling `on_failure`
 ---@param merging? boolean the merge queue ends the term, which changes nothing else
 function Term:kill(retired, merging)
-	if self.kill_requested or self.restart_requested then
+	local job = self:sync_job()
+	if job.request then
 		return
 	end
-	self.kill_requested = true
-	self.retired = retired
-	self.dismissed = self.dismissed or (not retired and not merging and self:is_unfinished())
+	job.request = "kill"
+	job.retired = retired
+	job.dismissed = job.dismissed or not retired and not merging and self:is_unfinished()
 	self:end_job()
 end
 

@@ -9,6 +9,7 @@ local status_icons = {
 	blocked = "! ",
 	success = "✔ ",
 	failure = "✗ ",
+	killed = "■ ",
 }
 
 local function pad(s, len)

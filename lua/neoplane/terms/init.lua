@@ -17,21 +17,13 @@ local instance_owners = {}
 local listeners = {}
 local next_listener_id = 0
 local working_count = 0
-
-local function update_working_count(delta)
-	local was_working = working_count > 0
-	working_count = working_count + delta
-	assert(working_count >= 0, "Working terminal count cannot be negative")
-	local is_working = working_count > 0
-	if is_working ~= was_working and config.on_working_change then
-		config.on_working_change(is_working)
-	end
-end
+local reported_working = false
 
 local function set_working(item, working)
 	if (item.working_counted == true) ~= working then
 		item.working_counted = working
-		update_working_count(working and 1 or -1)
+		working_count = working_count + (working and 1 or -1)
+		assert(working_count >= 0, "Working terminal count cannot be negative")
 	end
 end
 
@@ -55,6 +47,14 @@ end
 local function release_instance(item)
 	if instance_owners[item.instance_count] == item then
 		instance_owners[item.instance_count] = nil
+	end
+end
+
+---Give a term that starts again after its number was freed the same number, or another one when that is taken.
+local function reclaim_instance(item)
+	local owner = instance_owners[item.instance_count]
+	if owner ~= item then
+		reserve_instance(item, not owner and item.instance_count or nil)
 	end
 end
 
@@ -94,8 +94,23 @@ artifact.status = "idle"
 instance_owners[1] = artifact
 history.insert(artifact)
 
+---@class neoplane.StatusToken
+---@field detached? boolean whether the term detached since
+
+---Set the status of `item` with a new `neoplane.StatusToken`, which cancels an `on_status` still to come for the last one.
+local function set_status(item, status)
+	item.status = status
+	item.term.status_changed_at = os.time()
+	item.status_token = {}
+end
+
+---@return boolean? unseen whether `config.on_status` must be called for a new status
 local function apply_event(event, item)
 	if event.type == "create" then
+		if item.status == "killed" then
+			set_status(item, "idle")
+		end
+		reclaim_instance(item)
 		history.insert(item)
 	elseif event.type == "focus" then
 		item.changed = nil
@@ -103,13 +118,12 @@ local function apply_event(event, item)
 	elseif event.type == "status" then
 		set_working(item, event.value == "working")
 		if event.value ~= item.status then
-			item.status = event.value
-			item.term.status_changed_at = os.time()
+			set_status(item, event.value)
 			if event.visible == true or item.term:is_in_view() then
 				item.changed = nil
-			else
+			elseif not event.closing then
 				item.changed = true
-				config.on_status(item)
+				return true
 			end
 		end
 	elseif event.type == "url" then
@@ -125,6 +139,9 @@ local function apply_event(event, item)
 		history.insert(item)
 	elseif event.type == "detach" then
 		set_working(item, false)
+		if item.status_token then
+			item.status_token.detached = true
+		end
 		local current = history.find(function(candidate)
 			return candidate.instance_count == item.instance_count
 		end)
@@ -159,11 +176,33 @@ local function track_task(event, item)
 	end
 end
 
+---Apply `event` everywhere before calling the user's callbacks, which can close or restart the term: what they cause is
+---then reported after `event`, and a status they replaced is not notified.
 local function notify(event, item)
-	apply_event(event, item)
+	local unseen = apply_event(event, item)
+	local token = item.status_token
 	track_task(event, item)
 	for _, listener in pairs(listeners) do
 		pcall(listener, event, item)
+	end
+	local working = M.has_working()
+	if working ~= reported_working then
+		reported_working = working
+		if config.on_working_change then
+			config.on_working_change(working)
+		end
+	end
+	if not unseen then
+		return
+	end
+	if event.notify_later then
+		vim.schedule(function()
+			if item.status_token == token then
+				config.on_status(item)
+			end
+		end)
+	elseif item.status_token == token and not token.detached then
+		config.on_status(item)
 	end
 end
 

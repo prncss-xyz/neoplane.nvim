@@ -287,9 +287,10 @@ end
 T["terminal panel"]["highlights directories and terminal states"] = function()
 	child.lua([[
 		local items = {
-			{ hash = "default", cwd = "/tmp", status = "idle", term = { focus = function() end } },
-			{ hash = "unseen", cwd = "/tmp", status = "working", changed = 1, term = { focus = function() end } },
-			{ hash = "failure", cwd = "/tmp", status = "failure", changed = 2, term = { focus = function() end } },
+			{ hash = "default", instance_count = 1, cwd = "/tmp", status = "idle", term = { focus = function() end } },
+			{ hash = "unseen", instance_count = 2, cwd = "/tmp", status = "working", changed = 1, term = { focus = function() end } },
+			{ hash = "failure", instance_count = 3, cwd = "/tmp", status = "failure", changed = 2, term = { focus = function() end } },
+			{ hash = "killed", instance_count = 4, cwd = "/tmp", status = "killed", term = { focus = function() end } },
 		}
 		local history = { filter = function() return items end }
 		local function subscribe() return function() end end
@@ -311,6 +312,39 @@ T["terminal panel"]["highlights directories and terminal states"] = function()
 		{ row = 2, group = "NeoTreeFileName" },
 		{ row = 3, group = "DiagnosticWarn" },
 		{ row = 4, group = "DiagnosticError" },
+		{ row = 5, group = "DiagnosticWarn" },
+	}, child.lua_get("result"))
+end
+
+T["terminal panel"]["shows the icon, status and age of each terminal in aligned columns"] = function()
+	child.lua([[
+		local now = os.time()
+		os.time = function() return now end
+		local function item(key, instance_count, status, age)
+			return {
+				key = key,
+				display_name = key,
+				instance_count = instance_count,
+				cwd = "/tmp",
+				status = status,
+				term = { status_changed_at = now - age },
+			}
+		end
+		local items = {
+			item("agent", 2, "killed", 30),
+			item("agent", 3, "killed", 300),
+			item("agent", 4, "failure", 7200),
+		}
+		local history = { filter = function() return items end }
+		package.loaded["neoplane.config"] = { term_panel = { width = 40, keybindings = {} } }
+		require("neoplane.terms.term_panel").toggle({}, history, function() return function() end end)
+		result = vim.api.nvim_buf_get_lines(0, 1, -1, false)
+	]])
+
+	assert.same({
+		"■ agent:2              (killed)",
+		"■ agent:3              (killed 5m)",
+		"✗ agent:4              (failure 2h)",
 	}, child.lua_get("result"))
 end
 

@@ -23,17 +23,6 @@ local T = MiniTest.new_set({
 				function is_running(job_id)
 					return vim.fn.jobwait({ job_id }, 0)[1] == -1
 				end
-				function with_pid_in_use(action)
-					local kill = vim.uv.kill
-					vim.uv.kill = function(pid, signal)
-						if signal ~= 0 then
-							return kill(pid, signal)
-						end
-						return 0
-					end
-					action()
-					vim.uv.kill = kill
-				end
 			]])
 		end,
 		post_case = function()
@@ -654,69 +643,8 @@ T["create_term"]["kill stops the job and deletes the buffer without restarting"]
 		buffer_cleared = true,
 		visible = false,
 		windows = 1,
-		statuses = {},
+		statuses = { { type = "status", value = "killed", ended = true } },
 	}, child.lua_get("result"))
-end
-
-for _, source in ipairs({ "status", "failure", "kill" }) do
-	T["create_term"]["a kill from " .. source .. " while reporting failure calls on_failure once"] = function()
-		child.lua([[
-			local source = ...
-			local failures, events = {}, {}
-			local instance
-			instance = require("neoplane.terms.create_term"):new({
-				cmd = "read -r line; exit 7",
-				on_failure = function(code)
-					table.insert(failures, code)
-					if source ~= "status" and #failures < 3 then instance:kill() end
-				end,
-			}, function(event)
-				table.insert(events, event)
-				if source == "status" and event.type == "status" and event.ended then instance:kill() end
-			end, true)
-			local bufnr, job_id = instance.terminal.bufnr, instance.terminal.job_id
-			if source == "kill" then
-				instance:kill()
-			else
-				vim.api.nvim_chan_send(job_id, "\n")
-			end
-			wait_for(function() return #failures > 0 and not vim.api.nvim_buf_is_valid(bufnr) end)
-			vim.wait(50)
-			result = { failures = failures, running = is_running(job_id), buffer = instance.terminal.bufnr,
-				statuses = of_types(events, { "status" }) }
-		]], { source })
-		local result = child.lua_get("result")
-		assert.same(1, #result.failures)
-		if source ~= "kill" then
-			assert.same({ 7 }, result.failures)
-			assert.same({ { type = "status", value = "failure", ended = true } }, result.statuses)
-		end
-		assert.same(false, result.running)
-		assert.same(nil, result.buffer)
-	end
-end
-
-T["create_term"]["a public status callback can kill a failed term without another failure"] = function()
-	child.lua([[
-		local failures, seen = {}, 0
-		local config = require("neoplane.config")
-		config.middlewares = {}
-		config.on_status = function(item)
-			if item.status == "failure" then
-				seen = seen + 1
-				item.term:kill()
-			end
-		end
-		require("neoplane.git").ensure_worktree = function(_, callback) callback(true) end
-		package.loaded["neoplane.terms.get_commands"] = { get_commands = function(_, _, callback) callback({}) end }
-		local terms = require("neoplane.terms")
-		terms.start({ key = "failed", cmd = "exit 7", cmd_expanded = true, cwd = vim.fn.getcwd(), hidden = true,
-			on_failure = function(code) table.insert(failures, code) end })
-		wait_for(function() return #failures > 0 end)
-		vim.wait(100)
-		result = { failures = failures, seen = seen }
-	]])
-	assert.same({ failures = { 7 }, seen = 1 }, child.lua_get("result"))
 end
 
 T["create_term"]["kill and restart handle an exit that is still queued once"] = function()
@@ -870,37 +798,40 @@ T["create_term"]["restarts failed processes in the same buffer"] = function()
 	}, child.lua_get("result"))
 end
 
-for _, command in ipairs({ "bdelete!", "bunload!" }) do
-	T["create_term"]["closing a running restart terminal ends it, " .. command] = function()
-		child.lua(([[
-			local failures, events = {}, {}
-			local instance = require("neoplane.terms.create_term"):new({
-				cmd = "cat",
-				exit_policy = "restart",
-				on_failure = function(code) table.insert(failures, code) end,
-			}, function(event) table.insert(events, event) end, true)
-			vim.wait(50)
-			local bufnr, job_id = instance.terminal.bufnr, instance.terminal.job_id
-			vim.cmd("%s " .. bufnr)
-			wait_for(function() return #of_types(events, { "status" }) > 0 end)
-			vim.wait(100)
-			result = {
-				restarted = instance.terminal.job_id ~= job_id,
-				running = is_running(job_id),
-				buffer = vim.api.nvim_buf_is_valid(bufnr),
-				failures = failures,
-				events = of_types(events, { "create", "status", "detach" }),
-			}
-		]]):format(command))
+T["create_term"]["drops what an old attachment reports after its buffer was closed"] = function()
+	child.lua([[
+		local events, attachments = {}, {}
+		package.loaded["neoplane.terms.attach_term"] = {
+			attach_term = function(_, send)
+				table.insert(attachments, send)
+			end,
+		}
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", osc_status = true }, function(event)
+			table.insert(events, event)
+		end, true)
+		local generation = instance.attachment_generation
+		local function report_all()
+			attachments[1]({ type = "status", value = "working" })
+			attachments[1]({ type = "focus" })
+			attachments[1]({ type = "detach" })
+			instance:handle_osc(generation, "\27]7501;state=working\7")
+			instance:handle_osc(generation, "\27]7;file://localhost" .. root .. "\7")
+		end
+		attachments[1]({ type = "detach" })
+		report_all()
+		vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true })
+		instance.terminal:spawn()
+		report_all()
+		attachments[2]({ type = "status", value = "working" })
+		result = events
+	]])
 
-		assert.same({
-			restarted = false,
-			running = false,
-			buffer = false,
-			failures = { 129 },
-			events = { { type = "detach", dismissed = true }, { type = "status", value = "failure", ended = true } },
-		}, child.lua_get("result"))
-	end
+	assert.same({
+		{ type = "status", value = "killed", ended = true, closing = true },
+		{ type = "detach", dismissed = true },
+		{ type = "create" },
+		{ type = "status", value = "working" },
+	}, child.lua_get("result"))
 end
 
 for _, policy in ipairs({ "close", "keep", "keep_on_error", "restart" }) do
@@ -926,7 +857,7 @@ for _, policy in ipairs({ "close", "keep", "keep_on_error", "restart" }) do
 			vim.cmd("bdelete! " .. old_buffer)
 			wait_for(function() return old_exit ~= nil end)
 			assert(instance:focus())
-			local new_job, new_buffer, new_pid = terminal.job_id, terminal.bufnr, instance.pid
+			local new_job, new_buffer = terminal.job_id, terminal.bufnr
 			events = {}
 			old_exit()
 			vim.wait(100)
@@ -934,7 +865,6 @@ for _, policy in ipairs({ "close", "keep", "keep_on_error", "restart" }) do
 				new_job = new_job ~= old_job and terminal.job_id == new_job,
 				new_buffer = new_buffer ~= old_buffer and terminal.bufnr == new_buffer and vim.api.nvim_buf_is_valid(new_buffer),
 				running = is_running(new_job),
-				pid = instance.pid == new_pid and new_pid ~= nil,
 				failures = failures,
 				events = of_types(events, { "status", "detach" }),
 			}
@@ -944,7 +874,7 @@ for _, policy in ipairs({ "close", "keep", "keep_on_error", "restart" }) do
 		]=]):format(policy))
 
 		assert.same({
-			new_job = true, new_buffer = true, running = true, pid = true, failures = {}, events = {},
+			new_job = true, new_buffer = true, running = true, failures = {}, events = {},
 			new_exit = { { type = "status", value = "success", ended = true } },
 		}, child.lua_get("result"))
 	end
@@ -1037,7 +967,7 @@ T["create_term"]["kill removes a term whose first start failed without reporting
 	assert.same(false, result.visible)
 end
 
-T["create_term"]["deleting the buffer of an ended job dismisses nothing although its pid is in use again"] = function()
+T["create_term"]["deleting the buffer of an ended job dismisses nothing"] = function()
 	child.lua([[
 		local events = {}
 		local instance = require("neoplane.terms.create_term"):new(
@@ -1048,9 +978,7 @@ T["create_term"]["deleting the buffer of an ended job dismisses nothing although
 		wait_for(function()
 			return vim.iter(events):any(function(event) return event.ended end)
 		end)
-		with_pid_in_use(function()
-			vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true })
-		end)
+		vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true })
 		result = of_types(events, { "detach" })
 	]])
 	assert.same({ { type = "detach" } }, child.lua_get("result"))
@@ -1068,9 +996,7 @@ T["create_term"]["a late exit of a replaced job leaves the new job unfinished"] 
 		vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true })
 		instance.terminal:spawn()
 		assert(vim.fn.jobwait({ old_job }, 5000)[1] ~= -1)
-		with_pid_in_use(function()
-			vim.cmd("noautocmd bwipeout! " .. instance.terminal.bufnr)
-		end)
+		vim.cmd("noautocmd bwipeout! " .. instance.terminal.bufnr)
 		result = of_types(events, { "detach" })
 	]])
 	assert.same(

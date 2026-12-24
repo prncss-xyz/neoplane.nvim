@@ -213,7 +213,7 @@ local function create_rows(items, format, git_statuses, width)
 			local highlight = "NeoTreeFileName"
 			if item.status == "failure" then
 				highlight = "DiagnosticError"
-			elseif item.changed then
+			elseif item.changed or item.status == "killed" then
 				highlight = "DiagnosticWarn"
 			end
 			table.insert(rows, {

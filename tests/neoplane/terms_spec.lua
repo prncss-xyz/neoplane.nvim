@@ -225,6 +225,978 @@ T["task tracking"]["marks a task active from terminal creation until it exits or
 	]])
 end
 
+T["ending a term"] = MiniTest.new_set({
+	hooks = {
+		pre_case = function()
+			child.lua([==[
+				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+				package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
+				package.loaded["neoplane.git"] = { ensure_worktree = function(_, callback) callback(true) end }
+				dir = vim.fn.tempname()
+				vim.fn.mkdir(dir, "p")
+				log, notified = {}, {}
+				on_status, on_working_change, on_failure, on_event = nil, nil, nil, nil
+				require("neoplane").setup({
+					dirs = { projects = dir .. "/projects", artifacts = dir .. "/artifacts" },
+					rooter_patterns = { ".git" },
+					commands = {},
+					templates = {},
+					middlewares = {},
+					min_runtime = 0,
+					on_status = function(item)
+						table.insert(log, "on_status " .. item.status)
+						if on_status then on_status(item) end
+					end,
+					on_working_change = function(working)
+						table.insert(log, "on_working_change " .. tostring(working))
+						if on_working_change then on_working_change(working) end
+					end,
+				})
+				terms = require("neoplane.terms")
+				active = require("neoplane.terms.artifacts.active")
+				package.loaded["neoplane.terms.term_panel"] = {
+					open = function(items, subscribe)
+						history = items
+						subscribe(function(event, item)
+							last = item
+							if vim.tbl_contains({ "create", "status", "detach" }, event.type) then
+								local value = event.type == "status" and " " .. event.value .. (event.ended and " ended" or "") or ""
+								table.insert(log, event.type .. value)
+								assert(item.status == event.value or event.type ~= "status")
+								if on_event then on_event(event, item) end
+							end
+						end)
+					end,
+				}
+				terms.raise_panel()
+				function start(opts)
+					terms.start(vim.tbl_extend("force", {
+						key = "job",
+						cmd = "cat; sleep 1",
+						cmd_expanded = true,
+						cwd = dir,
+						hidden = true,
+						on_success = function() table.insert(log, "on_success") end,
+						on_failure = function(code)
+							table.insert(log, "on_failure " .. tostring(code))
+							if on_failure then on_failure() end
+						end,
+					}, opts or {}))
+					vim.wait(20)
+					return last
+				end
+				function report(item, state)
+					item.term:handle_osc(item.term.attachment_generation, "\27]7501;state=" .. state .. "\7")
+				end
+				function close(item, command)
+					vim.cmd((command or "bdelete!") .. " " .. item.term.terminal.bufnr)
+				end
+				function finish(item, code)
+					vim.api.nvim_chan_send(item.term.terminal.job_id, code .. "\n")
+				end
+				function logged(entry)
+					return vim.tbl_count(vim.tbl_filter(function(value) return value == entry end, log))
+				end
+				function wait_for(entry)
+					assert(vim.wait(3000, function() return logged(entry) > 0 end, 5), entry .. " missing: " .. vim.inspect(log))
+				end
+				function is_listed(item)
+					return #history.filter(function(candidate) return candidate == item end) == 1
+				end
+				function is_running(item)
+					local job_id = item.term.terminal.job_id
+					return vim.fn.jobwait({ job_id }, 0)[1] == -1
+				end
+				function expect(actual, expected)
+					assert(vim.deep_equal(actual, expected), vim.inspect({ actual = actual, expected = expected }))
+				end
+				quit_slowly = "trap 'sleep 0.2; exit 5' HUP; while :; do sleep 0.02; done"
+				exit_with = "read -r code || sleep 1; exit $code"
+				vim.v.errmsg = ""
+			]==])
+		end,
+		post_case = function()
+			child.lua([[
+				vim.fn.delete(dir, "rf")
+				assert(vim.v.errmsg == "", vim.v.errmsg)
+			]])
+		end,
+	},
+})
+
+local endings = {}
+for _, status in ipairs({ "working", "idle", "blocked", "success", "failure" }) do
+	table.insert(endings, { { status = status, how = "kill" } })
+	table.insert(endings, { { status = status, how = "bdelete!" } })
+end
+vim.list_extend(endings, {
+	{ { status = "working", how = "retire" } },
+	{ { status = "working", how = "kill", exit_policy = "restart" } },
+	{ { status = "working", how = "kill", shown = true } },
+	{ { status = "working", how = "retire", shown = true } },
+	{ { status = "working", how = "bdelete!", exit_policy = "restart" } },
+	{ { status = "working", how = "bdelete!", exit_policy = "keep_on_error" } },
+	{ { status = "working", how = "bwipeout!", shown = true } },
+	{ { status = "working", how = "bunload!", exit_policy = "restart", shown = true } },
+	{ { status = "working", how = "noautocmd bdelete!", shown = true } },
+})
+
+T["ending a term"]["a running job that is stopped ends as killed"] = MiniTest.new_set({ parametrize = endings })
+T["ending a term"]["a running job that is stopped ends as killed"]["whatever it reported"] = function(case)
+	child.lua(
+		[==[
+		local case = ...
+		local item = start({
+			hidden = not case.shown,
+			exit_policy = case.exit_policy,
+			screen_manifest = { default_status = case.status, debounce_ms = 0 },
+			task_path = "/a/task.md",
+			task_project = "alpha",
+			auto_step = true,
+		})
+		assert(vim.wait(1000, function() return item.status == case.status end, 5), item.status)
+		local bufnr = item.term.terminal.bufnr
+		local holds = (case.status == "success" or case.status == "failure") and 0 or 1
+		assert(active.has("/a/task.md") and active.auto_step_count() == holds)
+		local released, inactive = 0, 0
+		active.subscribe_auto_steps(function() released = released + 1 end)
+		active.subscribe(function() inactive = inactive + 1 end)
+		item.term.status_changed_at = 0
+		local windows = case.shown and 1 or #vim.api.nvim_list_wins()
+		local instance_count, at_detach = item.instance_count, nil
+		on_event = function(event)
+			if event.type == "detach" then
+				at_detach = { item.status, terms.has_working(), is_listed(item) }
+			end
+		end
+		log = {}
+		if case.how == "kill" then
+			terms.kill_in_dir(dir)
+		elseif case.how == "retire" then
+			item.term:kill(true)
+		else
+			close(item, case.how)
+			expect(at_detach, { "killed", false, false })
+		end
+		wait_for("detach")
+		if case.how ~= "retire" then
+			wait_for("on_failure 129")
+		end
+		vim.wait(50)
+		local expected = { "status killed ended" }
+		if case.status == "working" then
+			table.insert(expected, "on_working_change false")
+		end
+		if case.how == "kill" or case.how == "retire" then
+			if not case.shown then
+				table.insert(expected, "on_status killed")
+			end
+			if case.how == "kill" then
+				table.insert(expected, "on_failure 129")
+			end
+			table.insert(expected, "detach")
+		else
+			vim.list_extend(expected, { "detach", "on_failure 129" })
+		end
+		expect(log, expected)
+		expect(at_detach, { "killed", false, false })
+		expect({ item.status, item.term.status_changed_at > 0 }, { "killed", true })
+		expect({ active.has("/a/task.md"), released, inactive, #vim.api.nvim_list_wins() }, { false, holds, 1, windows })
+		assert(not is_running(item) and not vim.api.nvim_buf_is_valid(bufnr))
+		on_event = nil
+		expect(start({ instance_count = instance_count }).instance_count, instance_count)
+	]==],
+		{ case }
+	)
+end
+
+local preserved = {}
+for _, code in ipairs({ 0, 3 }) do
+	for _, how in ipairs({ "kill", "close", "close from TermClose", "kill from TermClose" }) do
+		table.insert(preserved, { code, how })
+	end
+end
+T["ending a term"]["a job that ended by itself keeps its outcome"] = MiniTest.new_set({ parametrize = preserved })
+T["ending a term"]["a job that ended by itself keeps its outcome"]["when its term then ends"] = function(code, how)
+	child.lua(
+		[==[
+		local code, how = ...
+		local item
+		if vim.endswith(how, "TermClose") then
+			vim.api.nvim_create_autocmd("TermClose", {
+				once = true,
+				callback = function()
+					if how == "kill from TermClose" then item.term:kill() else close(item) end
+				end,
+			})
+		end
+		item = start({ cmd = exit_with })
+		log = {}
+		finish(item, code)
+		local outcome = code == 0 and "success" or "failure"
+		local callback = code == 0 and "on_success" or "on_failure 3"
+		local status = "status " .. outcome .. " ended"
+		local expected
+		if how == "close from TermClose" then
+			expected = { status, "detach", "on_status " .. outcome, callback }
+		elseif how == "kill from TermClose" then
+			expected = { status, "on_status " .. outcome, "on_failure " .. code, "detach" }
+		else
+			wait_for(callback)
+			expected = { status, "on_status " .. outcome, callback }
+			expect(log, expected)
+			if how == "kill" then
+				item.term:kill()
+				table.insert(expected, "on_failure 0")
+			else
+				close(item)
+			end
+			table.insert(expected, "detach")
+		end
+		wait_for("detach")
+		vim.wait(50)
+		expect(log, expected)
+		expect({ item.status, is_listed(item) }, { outcome, false })
+	]==],
+		{ code, how }
+	)
+end
+
+T["ending a term"]["a closed job that exits late leaves the term that took its number alone"] = function()
+	child.lua([==[
+		local closed = start({ cmd = quit_slowly })
+		close(closed)
+		vim.wait(20)
+		local replacement = start({ instance_count = closed.instance_count, osc_status = true })
+		report(replacement, "working")
+		log = {}
+		wait_for("on_failure 5")
+		vim.wait(50)
+		expect(log, { "on_failure 5" })
+		expect({ closed.status, replacement.status }, { "killed", "working" })
+		assert(terms.has_working() and is_listed(replacement) and is_running(replacement))
+
+		log = {}
+		closed.term:restart()
+		wait_for("create")
+		vim.wait(50)
+		expect(log, { "status idle", "create" })
+		assert(closed.instance_count ~= replacement.instance_count)
+		assert(is_listed(closed) and is_listed(replacement) and is_running(closed) and is_running(replacement))
+		close(closed)
+		vim.wait(50)
+		assert(is_listed(replacement) and not is_listed(closed))
+		expect(start({ instance_count = closed.instance_count }).instance_count, closed.instance_count)
+	]==])
+end
+
+T["ending a term"]["a closed job that exits late leaves the job of the reopened term alone"] = MiniTest.new_set({
+	parametrize = {
+		{ "keep", nil },
+		{ "restart", nil },
+		{ "keep", "kill" },
+		{ "keep", "retire" },
+		{ "restart", "restart" },
+	},
+})
+T["ending a term"]["a closed job that exits late leaves the job of the reopened term alone"]["with or without a request"] = function(
+	exit_policy,
+	request
+)
+	child.lua(
+		[==[
+		local exit_policy, request = ...
+		local item = start({ cmd = quit_slowly, exit_policy = exit_policy, osc_status = true })
+		report(item, "working")
+		log = {}
+		if request == "restart" then
+			item.term:restart()
+		elseif request then
+			item.term:kill(request == "retire")
+		end
+		close(item)
+		item.term.terminal.cmd = exit_with
+		item.term:focus()
+		local job_id = item.term.terminal.job_id
+		local killed = { "status killed ended", "on_working_change false", "detach", "create" }
+		local restarted = { "status idle", "on_working_change false", "on_status idle", "detach", "create" }
+		local expected = request == "restart" and restarted or killed
+		expect(log, expected)
+		expect(item.status, "idle")
+		vim.wait(400)
+		expect(log, expected)
+		assert(item.term.terminal.job_id == job_id and is_running(item) and is_listed(item))
+		report(item, "working")
+		assert(item.status == "working" and terms.has_working())
+		item.term.exit_policy = "keep"
+		log = {}
+		finish(item, 0)
+		wait_for("on_success")
+		expect(item.status, "success")
+	]==],
+		{ exit_policy, request }
+	)
+end
+
+local reentrant = {
+	["kill from the status of a final failure"] = [[
+		on_status = function(item) on_status = nil; item.term:kill() end
+		finish(item, 3)
+		expected = { "status failure ended", "on_status failure", "on_failure 3", "detach" }
+		status = "failure"
+	]],
+	["kill from the callback of a final failure"] = [[
+		on_failure = function() item.term:kill() end
+		finish(item, 3)
+		expected = { "status failure ended", "on_status failure", "on_failure 3", "detach" }
+		status = "failure"
+	]],
+	["kill from the callback of a closed job"] = [[
+		on_failure = function() item.term:kill() end
+		close(item)
+		expected = { "status killed ended", "detach", "on_failure 129" }
+	]],
+	["kill from the callback of a kill"] = [[
+		on_failure = function() item.term:kill() end
+		item.term:kill()
+		expected = { "status killed ended", "on_status killed", "on_failure 129", "detach" }
+	]],
+	["restart from the status of a kill"] = [[
+		on_status = function() item.term:restart() end
+		item.term:kill()
+		expected = { "status killed ended", "on_status killed", "on_failure 129", "detach" }
+	]],
+	["restart from the callback of a kill"] = [[
+		on_failure = function() item.term:restart() end
+		item.term:kill()
+		expected = { "status killed ended", "on_status killed", "on_failure 129", "detach" }
+	]],
+	["close from the status of a kill"] = [[
+		on_status = function() close(item) end
+		item.term:kill()
+		expected = { "status killed ended", "on_status killed", "detach", "on_failure 129" }
+	]],
+	["close and reopen from the callback of a kill"] = [[
+		on_failure = function() on_failure = nil; close(item); item.term:focus() end
+		item.term:kill()
+		expected = { "status killed ended", "on_status killed", "on_failure 129", "detach", "create" }
+		status, shown = "idle", true
+	]],
+	["kill from the start of the work"] = [[
+		on_working_change = function() on_working_change = nil; item.term:kill() end
+		report(item, "working")
+		expected = {
+			"status working", "on_working_change true", "on_status working", "status killed ended",
+			"on_working_change false", "on_status killed", "on_failure 129", "detach",
+		}
+	]],
+	["kill from the end of the work of a failed job"] = [[
+		report(item, "working")
+		log = {}
+		on_working_change = function() on_working_change = nil; item.term:kill() end
+		finish(item, 3)
+		expected = {
+			"status failure ended", "on_working_change false", "on_status failure", "on_failure 3", "detach",
+		}
+		status = "failure"
+	]],
+	["kill from the end of the work of a restarted job"] = [[
+		report(item, "working")
+		log = {}
+		on_working_change = function() on_working_change = nil; item.term:kill() end
+		item.term:restart()
+		expected = { "status idle", "on_working_change false", "on_status idle", "detach", "create" }
+		status = "idle"
+	]],
+	["close from a listener told that the work starts"] = [[
+		on_event = function() on_event = nil; close(item) end
+		report(item, "working")
+		expected = { "status working", "status killed ended", "detach", "on_failure 129" }
+	]],
+	["report working from the callback of a kill"] = [[
+		on_failure = function() report(item, "working") end
+		item.term:kill()
+		expected = { "status killed ended", "on_status killed", "on_failure 129", "detach" }
+	]],
+	["report working while an automatic restart is pending"] = [[
+		item.term.exit_policy = "restart"
+		on_status = function() on_status = nil; report(item, "working"); close(item) end
+		finish(item, 3)
+		expected = { "status failure", "on_status failure", "detach", "status failure ended", "on_failure 3" }
+		status = "failure"
+	]],
+	["report working while a restart stops the job"] = [[
+		item.term:restart()
+		report(item, "working")
+		expected = { "status idle", "detach", "create" }
+		status = "idle"
+	]],
+	["restart whose idle status waits until the next job runs"] = [[
+		report(item, "blocked")
+		log = {}
+		on_status = function() on_status = nil; finish(item, 0); vim.wait(100) end
+		item.term:restart()
+		expected = { "status idle", "on_status idle", "detach", "create" }
+		status = "idle"
+	]],
+	["restart whose idle status shows the term after its job exited, then waits until the next job runs"] = [[
+		report(item, "blocked")
+		log = {}
+		on_status = function() on_status = nil; exit_and_wait(); item.term:focus(); vim.wait(100) end
+		item.term:restart()
+		expected = { "status idle", "on_status idle", "detach", "create" }
+		status, shown = "idle", true
+	]],
+	["restart whose listener hides the term after its job exited, then waits until the next job runs"] = [[
+		report(item, "blocked")
+		item.term:focus()
+		log = {}
+		on_event = function() on_event = nil; exit_and_wait(); item.term:toggle(); vim.wait(100) end
+		item.term:restart()
+		expected = { "status idle", "detach", "create" }
+		status = "idle"
+	]],
+	["restart whose idle status shows a term that closes when its job exits"] = [[
+		item = start({ key = "closing", cmd = exit_with, osc_status = true, exit_policy = "close" })
+		report(item, "blocked")
+		log = {}
+		on_status = function() on_status = nil; item.term:focus(); exit_and_wait() end
+		item.term:restart()
+		expected = { "status idle", "on_status idle", "detach", "create" }
+		status, shown = "idle", true
+	]],
+	["restart whose idle status waits while an automatic restart is pending"] = [[
+		item.term.exit_policy = "restart"
+		on_status = function()
+			on_status = function() on_status = nil; vim.wait(100) end
+			item.term:restart()
+		end
+		finish(item, 3)
+		expected = { "status failure", "on_status failure", "status idle", "on_status idle", "detach", "create" }
+		status = "idle"
+	]],
+	["close and reopen from the idle status of a restart"] = [[
+		report(item, "blocked")
+		log = {}
+		on_status = function() on_status = nil; close(item); item.term:focus() end
+		item.term:restart()
+		expected = { "status idle", "on_status idle", "detach", "create" }
+		status, shown = "idle", true
+	]],
+	["report working and restart while the buffer closes"] = [[
+		vim.api.nvim_create_autocmd("TermClose", {
+			once = true,
+			callback = function() report(item, "working"); item.term:restart() end,
+		})
+		close(item)
+		expected = { "status idle", "detach", "create" }
+		status = "idle"
+	]],
+	["kill after closing"] = [[
+		close(item)
+		item.term:kill()
+		expected = { "status killed ended", "detach", "on_failure 129" }
+	]],
+	["retire after closing"] = [[
+		close(item)
+		item.term:kill(true)
+		expected = { "status killed ended", "detach" }
+	]],
+	["close while a kill stops the job"] = [[
+		item.term:kill()
+		close(item)
+		expected = { "status killed ended", "detach", "on_failure 129" }
+	]],
+	["restart after closing"] = [[
+		close(item)
+		item.term:restart()
+		expected = { "status killed ended", "detach", "status idle", "create" }
+		status = "idle"
+	]],
+	["close while a restart stops the job"] = [[
+		item.term:restart()
+		close(item)
+		expected = { "status idle", "detach", "create" }
+		status = "idle"
+	]],
+	["kill once a restart has stopped the job"] = [[
+		local on_exit = item.term.terminal.on_exit
+		item.term.terminal.on_exit = function(...) on_exit(...); item.term:kill() end
+		item.term:restart()
+		expected = { "status idle", "status killed ended", "on_status killed", "on_failure 0", "detach" }
+	]],
+	["restart from the end of the work of a closed job"] = [[
+		report(item, "working")
+		log = {}
+		on_working_change = function() on_working_change = nil; item.term:restart() end
+		close(item)
+		expected = { "status killed ended", "on_working_change false", "status idle", "detach", "create" }
+		status = "idle"
+	]],
+	["close from the start of the work"] = [[
+		on_working_change = function() on_working_change = nil; close(item) end
+		report(item, "working")
+		expected = {
+			"status working", "on_working_change true", "status killed ended", "on_working_change false", "detach",
+			"on_failure 129",
+		}
+	]],
+	["close from the end of the work of a failed job"] = [[
+		report(item, "working")
+		log = {}
+		on_working_change = function() on_working_change = nil; close(item) end
+		finish(item, 3)
+		expected = { "status failure ended", "on_working_change false", "detach", "on_failure 3" }
+		status = "failure"
+	]],
+}
+T["ending a term"]["requests made around an end report it once"] = MiniTest.new_set({
+	parametrize = vim.tbl_map(function(name)
+		return { name }
+	end, vim.fn.sort(vim.tbl_keys(reentrant))),
+})
+T["ending a term"]["requests made around an end report it once"]["in order"] = function(name)
+	child.lua([==[
+		item = start({ cmd = exit_with, osc_status = true })
+		log, status, shown = {}, "killed", false
+		function exit_and_wait()
+			finish(item, 0)
+			vim.fn.jobwait({ item.term.terminal.job_id }, 1000)
+		end
+	]==] .. reentrant[name] .. [==[
+		wait_for(expected[#expected])
+		vim.wait(150)
+		expect(log, expected)
+		expect({ item.status, terms.has_working() }, { status, false })
+		local starts_again = status == "idle"
+		expect({ is_listed(item), is_running(item) }, { starts_again, starts_again })
+		expect({ item.term.terminal:has_buffer(), item.term.terminal:is_open() }, { starts_again, shown })
+	]==])
+end
+
+T["ending a term"]["a status shown after the program exited keeps its outcome"] =
+	MiniTest.new_set({ parametrize = { { 0, "success" }, { 3, "failure" } } })
+T["ending a term"]["a status shown after the program exited keeps its outcome"]["and is not counted as working"] = function(
+	code,
+	outcome
+)
+	child.lua(
+		[==[
+		local code, outcome = ...
+		local item = start({
+			cmd = exit_with,
+			screen_manifest = { default_status = "blocked", debounce_ms = 0 },
+		})
+		assert(vim.wait(1000, function() return item.status == "blocked" end, 5), item.status)
+		log = {}
+		finish(item, code)
+		wait_for("status " .. outcome .. " ended")
+		item.term.screen_manifest.default_status = "working"
+		item.term.schedule_status_detection()
+		vim.wait(100)
+		expect(log, {
+			"status " .. outcome .. " ended", "on_status " .. outcome,
+			code == 0 and "on_success" or "on_failure " .. code,
+		})
+		expect({ item.status, terms.has_working() }, { outcome, false })
+		item.term:restart()
+		assert(vim.wait(1000, function() return item.status == "working" and terms.has_working() end, 5), item.status)
+	]==],
+		{ code, outcome }
+	)
+end
+
+T["ending a term"]["a job restarted in the same buffer can report the status of the job before it"] = function()
+	child.lua([==[
+		local item = start({
+			cmd = "echo ready; " .. exit_with,
+			exit_policy = "restart",
+			screen_manifest = { default_status = "working", debounce_ms = 0 },
+		})
+		assert(vim.wait(1000, function() return item.status == "working" end, 5), item.status)
+		log = {}
+		finish(item, 3)
+		wait_for("on_status working")
+		expect(log, {
+			"status failure", "on_working_change false", "on_status failure",
+			"status working", "on_working_change true", "on_status working",
+		})
+		assert(is_running(item))
+	]==])
+end
+
+T["ending a term"]["a job restarted in the same buffer does not inherit the title of the job before it"] = function()
+	child.lua([==[
+		local item = start({
+			cmd = "test -e again && echo ready && exec cat; touch again; printf '\\033]2;busy\\007'; " .. exit_with,
+			exit_policy = "restart",
+			screen_manifest = {
+				default_status = "blocked",
+				debounce_ms = 0,
+				rules = { { region = "osc_title", contains = { "busy" }, status = "working", priority = 1 } },
+			},
+		})
+		assert(vim.wait(1000, function() return item.status == "working" end, 5), item.status)
+		log = {}
+		finish(item, 3)
+		wait_for("on_status blocked")
+		vim.wait(50)
+		expect(log, {
+			"status failure", "on_working_change false", "on_status failure", "status blocked", "on_status blocked",
+		})
+	]==])
+end
+
+T["ending a term"]["a status callback that raises stops neither the end of a term"] = MiniTest.new_set({
+	parametrize = {
+		{ "on_status", "kill", { "status killed ended", "on_status killed", "on_failure 129", "detach" } },
+		{
+			"on_working_change",
+			"kill",
+			{ "status killed ended", "on_working_change false", "on_failure 129", "detach" },
+		},
+		{
+			"on_working_change",
+			"close",
+			{ "status killed ended", "on_working_change false", "detach", "on_failure 129" },
+		},
+		{ "on_status", "restart", { "status idle", "on_status idle", "detach", "create" } },
+	},
+})
+T["ending a term"]["a status callback that raises stops neither the end of a term"]["nor its restart"] = function(
+	callback,
+	action,
+	expected
+)
+	child.lua(
+		[==[
+		local callback, action, expected = ...
+		local item = start({ osc_status = true })
+		report(item, callback == "on_status" and "blocked" or "working")
+		log = {}
+		_G[callback] = function() error("callback failed") end
+		pcall(action == "close" and close or item.term[action], action == "close" and item or item.term)
+		vim.wait(200)
+		expect(log, expected)
+		expect({ is_listed(item), is_running(item) }, { action == "restart", action == "restart" })
+		vim.v.errmsg = ""
+	]==],
+		{ callback, action, expected }
+	)
+end
+
+T["ending a term"]["on_status runs once the buffer closed by TermClose is gone"] =
+	MiniTest.new_set({ parametrize = { { false }, { true } } })
+T["ending a term"]["on_status runs once the buffer closed by TermClose is gone"]["and can open a window"] = function(
+	shown
+)
+	child.lua(
+		[==[
+		local shown = ...
+		local item, buffer_at_status
+		vim.api.nvim_create_autocmd("TermClose", { once = true, callback = function() close(item) end })
+		item = start({ cmd = exit_with, hidden = not shown })
+		log = {}
+		on_status = function()
+			buffer_at_status = item.term.terminal:has_buffer()
+			vim.cmd("new")
+		end
+		local windows = #vim.api.nvim_list_wins() - (shown and 1 or 0)
+		finish(item, 0)
+		wait_for("on_success")
+		vim.wait(50)
+		expect({ logged("on_status success"), buffer_at_status, #vim.api.nvim_list_wins() }, { 1, false, windows + 1 })
+	]==],
+		{ shown }
+	)
+end
+
+T["ending a term"]["a status replaced right after TermClose closed the buffer is not notified"] = function()
+	child.lua([==[
+		local item
+		vim.api.nvim_create_autocmd("TermClose", {
+			once = true,
+			callback = function()
+				close(item)
+				item.term:restart()
+			end,
+		})
+		item = start({ cmd = exit_with })
+		log = {}
+		finish(item, 0)
+		wait_for("create")
+		vim.wait(50)
+		expect(log, { "status success ended", "detach", "status idle", "on_status idle", "create" })
+		expect({ item.status, is_running(item) }, { "idle", true })
+	]==])
+end
+
+T["ending a term"]["a restart from an autocmd older than the term is not notified while its buffer closes"] = function()
+	child.lua([==[
+		local item
+		vim.api.nvim_create_autocmd("TermClose", { once = true, callback = function() item.term:restart() end })
+		item = start({ osc_status = true })
+		report(item, "blocked")
+		log = {}
+		close(item)
+		wait_for("create")
+		vim.wait(50)
+		expect(log, { "status idle", "detach", "create" })
+	]==])
+end
+
+T["ending a term"]["a running job whose exit is handled while its buffer closes ends as killed"] = MiniTest.new_set({
+	parametrize = {
+		{ "kill", "keep" },
+		{ "retire", "keep" },
+		{ "wait", "keep" },
+		{ "wait", "restart" },
+	},
+})
+T["ending a term"]["a running job whose exit is handled while its buffer closes ends as killed"]["and dismisses its term"] = function(
+	action,
+	exit_policy
+)
+	child.lua(
+		[==[
+		local action, exit_policy = ...
+		local item, dismissed
+		vim.api.nvim_create_autocmd("TermClose", {
+			once = true,
+			callback = function()
+				if action == "wait" then vim.wait(50) else item.term:kill(action == "retire") end
+			end,
+		})
+		item = start({ exit_policy = exit_policy })
+		log = {}
+		on_event = function(event) dismissed = event.dismissed end
+		local job_id = item.term.terminal.job_id
+		close(item)
+		vim.wait(100)
+		local expected = { "status killed ended", "on_failure 129", "detach" }
+		if action == "retire" then table.remove(expected, 2) end
+		expect(log, expected)
+		expect({ item.status, dismissed, item.term.terminal.job_id == job_id }, { "killed", true, true })
+	]==],
+		{ action, exit_policy }
+	)
+end
+
+local reports = { "working", "on_status working", "blocked", "on_status blocked" }
+local function after_reports(...)
+	return vim.list_extend(vim.list_slice(reports), { ... })
+end
+T["ending a term"]["events of a term while the TermClose of another one waits"] = MiniTest.new_set({
+	parametrize = {
+		{ "exits", "finish", after_reports("success", "on_status success") },
+		{ "exits", "exit", after_reports("success", "on_status success") },
+		{ "exits", "exit alike and close", after_reports("failure", "dismissed nil", "on_status failure") },
+		{ "exits", "kill", after_reports("killed", "on_status killed", "dismissed true") },
+		{ "exits", "close", { "working", "on_status working", "killed", "dismissed true" } },
+		{ "exits", "close from TermRequest", { "killed", "dismissed true" } },
+		{ "exits", "kill from BufEnter", { "killed", "on_status killed", "dismissed true" } },
+		{ "closes", "finish", after_reports("success", "on_status success") },
+		{ "closes", "exit", after_reports("success", "on_status success") },
+	},
+})
+T["ending a term"]["events of a term while the TermClose of another one waits"]["are unaffected"] = function(
+	other,
+	action,
+	expected
+)
+	child.lua(
+		[==[
+		local other, action, expected = ...
+		local item, closing
+		local function is_from(event, source) return source and event.buf == source.term.terminal.bufnr end
+		vim.api.nvim_create_autocmd("TermClose", {
+			nested = true,
+			callback = function(event)
+				if is_from(event, closing) then
+					if action == "kill from BufEnter" then
+						vim.cmd("sbuffer " .. item.term.terminal.bufnr)
+					else
+						finish(item, 0)
+						vim.uv.sleep(50)
+					end
+					vim.wait(200)
+				elseif is_from(event, item) and action == "exit alike and close" then
+					close(item)
+				end
+			end,
+		})
+		vim.api.nvim_create_autocmd({ "TermRequest", "BufEnter" }, {
+			callback = function(event)
+				if is_from(event, item) and action == "close from " .. event.event then close(item) end
+				if is_from(event, item) and action == "kill from " .. event.event then item.term:kill() end
+			end,
+		})
+		local report_twice = "printf '\\033]7501;state=working\\007\\033]7501;state=blocked\\007'; "
+		item = start({
+			key = "reporting",
+			cmd = "read -r _; " .. report_twice .. (action == "exit" and "exit 0" or exit_with),
+			osc_status = true,
+		})
+		closing = start({ cmd = exit_with })
+		log = {}
+		local reported = {}
+		on_event = function(event, source)
+			if source == item then
+				table.insert(reported, event.type == "status" and item.status or "dismissed " .. tostring(event.dismissed))
+			end
+		end
+		on_status = function(source)
+			if source ~= item then return end
+			table.insert(reported, "on_status " .. item.status)
+			if item.status == "working" and action == "kill" then item.term:kill() end
+			if item.status == "working" and action == "close" then close(item) end
+			if item.status == "blocked" and action == "exit alike and close" then
+				finish(item, 3)
+				vim.wait(100)
+			end
+		end
+		if other == "exits" then finish(closing, 3) else close(closing) end
+		wait_for(other == "exits" and "on_failure 3" or "detach")
+		if action == "finish" then finish(item, 0) end
+		vim.wait(200)
+		expect(reported, expected)
+	]==],
+		{ other, action, expected }
+	)
+end
+
+T["ending a term"]["a job that exits while it starts keeps its outcome"] = MiniTest.new_set({
+	parametrize = { { "kill", "open" }, { "kill", "spawn" }, { "restart", "open" }, { "restart", "spawn" } },
+})
+T["ending a term"]["a job that exits while it starts keeps its outcome"]["and its term can end or restart"] = function(
+	action,
+	started_by
+)
+	child.lua(
+		[==[
+		local action, started_by = ...
+		local item = started_by == "spawn" and start()
+		vim.api.nvim_create_autocmd("TermOpen", {
+			once = true,
+			callback = function() vim.wait(3000, function() return logged("on_failure 3") > 0 end, 5) end,
+		})
+		if item then
+			item.term.terminal.cmd = "exit 3"
+			item.term:restart()
+			wait_for("create")
+		else
+			item = start({ cmd = "exit 3", hidden = false, task_path = "/a/task.md", task_project = "alpha" })
+			assert(not active.has("/a/task.md"))
+		end
+		wait_for("on_failure 3")
+		vim.wait(20)
+		expect({ logged("status failure ended"), logged("on_failure 3") }, { 1, 1 })
+		expect({ item.status, is_listed(item) }, { "failure", true })
+		item.term.terminal.cmd = "cat"
+		log = {}
+		item.term[action](item.term)
+		wait_for(action == "kill" and "detach" or "create")
+		vim.wait(50)
+		if action == "kill" then
+			expect(log, { "on_failure 0", "detach" })
+			expect({ item.status, is_listed(item) }, { "failure", false })
+		else
+			expect({ item.status, is_listed(item), is_running(item) }, { "idle", true, true })
+		end
+	]==],
+		{ action, started_by }
+	)
+end
+
+T["ending a term"]["a restart that cannot start is still notified after its buffer was closed"] = function()
+	child.lua([==[
+		local item = start()
+		close(item)
+		vim.fn.delete(dir, "rf")
+		log = {}
+		item.term:restart()
+		wait_for("on_failure nil")
+		expect(log, { "status idle", "status failure ended", "on_status failure", "on_failure nil" })
+		expect(item.status, "failure")
+	]==])
+end
+
+T["ending a term"]["a term that cannot start again ends as a failure once"] = MiniTest.new_set({
+	parametrize = {
+		{ "closed", "later" },
+		{ "running", "later" },
+		{ "exited", "later" },
+		{ "running", "on_failure" },
+		{ "exited", "on_failure" },
+	},
+})
+T["ending a term"]["a term that cannot start again ends as a failure once"]["whenever its term is killed"] = function(
+	job,
+	kill_from
+)
+	child.lua(
+		[==[
+		local job, kill_from = ...
+		local item = start({ cmd = exit_with })
+		if job == "exited" then
+			finish(item, 0)
+			wait_for("on_success")
+		elseif job == "closed" then
+			close(item)
+			wait_for("on_failure 129")
+		end
+		vim.fn.delete(dir, "rf")
+		if kill_from == "on_failure" then
+			on_failure = function() item.term:kill() end
+		end
+		if job == "closed" then item.term:focus() else item.term:restart() end
+		wait_for("on_failure nil")
+		vim.wait(50)
+		log = {}
+		item.term:kill()
+		vim.wait(50)
+		expect(log, { "on_failure 0" })
+		expect({ item.status, is_listed(item) }, { "failure", false })
+
+		item.term:restart()
+		item.term:kill()
+		vim.wait(50)
+		expect(log, { "on_failure 0", "status idle", "on_status idle", "status failure ended", "on_status failure", "on_failure 0" })
+	]==],
+		{ job, kill_from }
+	)
+end
+
+T["ending a term"]["a restart that raises because it cannot start reports no other end"] =
+	MiniTest.new_set({ parametrize = { { "running" }, { "exited" } } })
+T["ending a term"]["a restart that raises because it cannot start reports no other end"]["when its term is killed"] = function(
+	job
+)
+	child.lua(
+		[==[
+		terms.start({ key = "job", cmd = exit_with, cmd_expanded = true, cwd = dir, hidden = true })
+		vim.wait(20)
+		local item = last
+		if ... == "exited" then
+			finish(item, 0)
+			wait_for("on_status success")
+		end
+		vim.fn.delete(dir, "rf")
+		log = {}
+		item.term:restart()
+		vim.wait(200)
+		assert(vim.v.errmsg:find("expected valid directory", 1, true), vim.v.errmsg)
+		vim.v.errmsg = ""
+		local reported = vim.deepcopy(log)
+		item.term:kill()
+		vim.wait(100)
+		expect(log, reported)
+		expect({ item.status, is_listed(item) }, { "idle", false })
+	]==],
+		{ job }
+	)
+end
+
 T["start"] = MiniTest.new_set()
 
 T["start"]["spawns a hidden query in the background and focuses any other"] = function()
