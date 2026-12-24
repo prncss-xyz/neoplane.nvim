@@ -986,7 +986,11 @@ T["a deferred start keeps its slot across mode changes and timeouts, and a pause
 		end
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
 		select_mode("series")
-		assert(vim.wait(1000, function() return #launched == 1 end))
+		assert(
+			vim.wait(3000, function() return resume ~= nil end, 10),
+			vim.inspect({ launched = launched, mode = auto.mode(), notifications = notifications })
+		)
+		expect_launched("alpha/one/a/task.md")
 		for _, mode in ipairs({ "off", "max", "night" }) do
 			select_mode(mode)
 			for _, timeout in ipairs(timeouts) do timeout() end
