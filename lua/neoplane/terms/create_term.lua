@@ -208,7 +208,9 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 			instance:on_create(terminal)
 		end,
 		on_exit = function(terminal, job_id, exit_code)
-			instance:on_exit(terminal, job_id, exit_code)
+			if terminal.job_id == job_id then
+				instance:on_exit(terminal, job_id, exit_code)
+			end
 		end,
 		on_start_failure = instance.on_failure and function(reason)
 			if not constructed then

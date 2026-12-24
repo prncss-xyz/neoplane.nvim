@@ -903,6 +903,53 @@ for _, command in ipairs({ "bdelete!", "bunload!" }) do
 	end
 end
 
+for _, policy in ipairs({ "close", "keep", "keep_on_error", "restart" }) do
+	T["create_term"]["ignores the old exit after reopening a closed terminal, " .. policy] = function()
+		child.lua(([=[
+			local failures, events = {}, {}
+			local instance = require("neoplane.terms.create_term"):new({
+				cmd = "read line; exit 0",
+				exit_policy = %q,
+				on_failure = function(code) table.insert(failures, code) end,
+			}, function(event) table.insert(events, event) end, true, 0)
+			local terminal = instance.terminal
+			local old_job, old_buffer = terminal.job_id, terminal.bufnr
+			local on_exit, old_exit = terminal.on_exit
+			terminal.on_exit = function(...)
+				local args = { ... }
+				if args[2] == old_job then
+					old_exit = function() on_exit(unpack(args)) end
+				else
+					on_exit(...)
+				end
+			end
+			vim.cmd("bdelete! " .. old_buffer)
+			wait_for(function() return old_exit ~= nil end)
+			assert(instance:focus())
+			local new_job, new_buffer, new_pid = terminal.job_id, terminal.bufnr, instance.pid
+			events = {}
+			old_exit()
+			vim.wait(100)
+			result = {
+				new_job = new_job ~= old_job and terminal.job_id == new_job,
+				new_buffer = new_buffer ~= old_buffer and terminal.bufnr == new_buffer and vim.api.nvim_buf_is_valid(new_buffer),
+				running = is_running(new_job),
+				pid = instance.pid == new_pid and new_pid ~= nil,
+				failures = failures,
+				events = of_types(events, { "status", "detach" }),
+			}
+			vim.api.nvim_chan_send(new_job, "\n")
+			wait_for(function() return #of_types(events, { "status" }) > 0 end)
+			result.new_exit = of_types(events, { "status" })
+		]=]):format(policy))
+
+		assert.same({
+			new_job = true, new_buffer = true, running = true, pid = true, failures = {}, events = {},
+			new_exit = { { type = "status", value = "success", ended = true } },
+		}, child.lua_get("result"))
+	end
+end
+
 T["create_term"]["closing before the automatic restart runs ends the terminal"] = function()
 	child.lua([[
 		local failures, events = {}, {}
@@ -1017,11 +1064,10 @@ T["create_term"]["a late exit of a replaced job leaves the new job unfinished"] 
 			function(event) table.insert(events, event) end
 		)
 		instance.terminal:spawn()
+		local old_job = instance.terminal.job_id
 		vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true })
 		instance.terminal:spawn()
-		wait_for(function()
-			return vim.iter(events):any(function(event) return event.ended end)
-		end)
+		assert(vim.fn.jobwait({ old_job }, 5000)[1] ~= -1)
 		with_pid_in_use(function()
 			vim.cmd("noautocmd bwipeout! " .. instance.terminal.bufnr)
 		end)
