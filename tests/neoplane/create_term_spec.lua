@@ -1223,6 +1223,7 @@ T["create_term"]["a hidden start whose job cannot start reports the reason and l
 	for _, failure in ipairs(result.failures) do
 		assert.same(nil, failure.code)
 		assert(failure.reason:find("expected valid directory", 1, true), failure.reason)
+		assert(not failure.reason:find("\nstack traceback:", 1, true), failure.reason)
 	end
 	assert.same({}, result.notified)
 	assert.same("", result.errmsg)
@@ -1316,7 +1317,8 @@ T["create_term"]["retains output and reports one failure when a restart cannot s
 	local result = child.lua_get("result")
 	assert.same(1, #result.failures)
 	assert.same(nil, result.failures[1].code)
-	assert(type(result.failures[1].reason) == "string")
+	assert(result.failures[1].reason:find("expected valid directory", 1, true), result.failures[1].reason)
+	assert(not result.failures[1].reason:find("\nstack traceback:", 1, true), result.failures[1].reason)
 	assert.same(true, result.same_buffer)
 	assert(result.output:find("last output", 1, true))
 	assert.same(true, result.visible)

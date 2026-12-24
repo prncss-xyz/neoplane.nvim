@@ -1463,6 +1463,41 @@ T["toggle_layout switches away from the layout of the shown host"] = function()
 	assert.same("split", child.lua_get([[host_layout(terminal)]]))
 end
 
+T["job start failure reasons omit tracebacks and preserve the error"] = function()
+	child.lua([[
+		local reasons = {}
+		local terminal = Terminal.new({
+			cmd = "cat",
+			dir = vim.fs.joinpath(root, "missing-directory"),
+			on_start_failure = function(reason) table.insert(reasons, reason) end,
+		})
+		terminal:open()
+		terminal:spawn()
+		result = reasons
+	]])
+	local reasons = child.lua_get("result")
+	assert.same(2, #reasons)
+	for _, reason in ipairs(reasons) do
+		assert(reason:find("directory", 1, true), reason)
+		assert(not reason:find("\nstack traceback:", 1, true), reason)
+	end
+end
+
+T["job start failure reasons retain multiline errors and numeric failures"] = function()
+	child.lua([[
+		local reasons = {}
+		local terminal = Terminal.new({ on_start_failure = function(reason) table.insert(reasons, reason) end })
+		local jobstart = vim.fn.jobstart
+		vim.fn.jobstart = function() error("first line\nsecond line", 0) end
+		terminal:spawn()
+		vim.fn.jobstart = function() return 0 end
+		terminal:spawn()
+		vim.fn.jobstart = jobstart
+		result = reasons
+	]])
+	assert.same({ "Lua: first line\nsecond line", "jobstart returned 0" }, child.lua_get("result"))
+end
+
 T["a job that cannot start reports a failure through on_failure, or raises without it"] = function()
 	child.lua([[
 		local failures, events = {}, {}

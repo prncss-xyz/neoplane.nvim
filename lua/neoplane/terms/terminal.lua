@@ -119,7 +119,7 @@ local function start(terminal, cleanup_on_failure)
 		local ok, job_id = pcall(jobstart)
 		if not ok or job_id <= 0 then
 			terminal.job_id = nil
-			return false, ok and "jobstart returned " .. job_id or tostring(job_id)
+			return false, ok and "jobstart returned " .. job_id or tostring(job_id):gsub("\nstack traceback:.*", "")
 		end
 		terminal.job_id = job_id
 	else
