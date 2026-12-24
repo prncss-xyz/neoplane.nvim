@@ -376,7 +376,7 @@ local function update_git_status(state, dir)
 		record_no_git_status(state, dir)
 		return
 	end
-	state.git_statuses[dir] = { checked_at = os.time(), pending = true }
+	state.git_statuses[dir] = { checked_at = os.time(), value = cached and cached.value }
 	vim.system({ "git", "rev-parse", "--show-toplevel" }, { cwd = dir, text = true }, function(root_result)
 		local root = vim.trim(root_result.stdout or "")
 		if root_result.code ~= 0 or vim.fs.normalize(root) ~= vim.fs.normalize(dir) then

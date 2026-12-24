@@ -19,7 +19,7 @@ local T = MiniTest.new_set({
 					min_runtime = 0,
 					on_status = function() end,
 					term_panel = { width = 40, keybindings = {} },
-					git_status_icons = { untracked = "?" },
+					git_status_icons = { staged = "+", untracked = "?" },
 				})
 				function git_run(...)
 					local output = vim.fn.system({ "git", "-c", "user.name=test", "-c", "user.email=test@example.com", ... })
@@ -28,7 +28,7 @@ local T = MiniTest.new_set({
 				function panel_lines()
 					return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(panel_win), 0, -1, false)
 				end
-				function assert_status_cleared(invalidate)
+				function open_repo_panel()
 					local dir = vim.fs.joinpath(root, "repo")
 					git_run("init", "-q", dir)
 					vim.fn.writefile({}, vim.fs.joinpath(dir, "untracked.txt"))
@@ -40,24 +40,33 @@ local T = MiniTest.new_set({
 						format_item = function() return function(item) return item.label end end,
 					}
 					local items = { { key = "a", instance_count = 1, label = "in repo", cwd = dir, term = {} } }
-					local renders, emit = 0, nil
+					local panel = { dir = dir, renders = 0 }
+					function panel.expire()
+						elapsed = 31
+					end
 					require("neoplane.terms.term_panel").open({
 						filter = function()
-							renders = renders + 1
+							panel.renders = panel.renders + 1
 							return items
 						end,
 					}, function(callback)
-						emit = callback
+						panel.emit = callback
 						return function() end
 					end)
 					panel_win = vim.api.nvim_get_current_win()
 					assert(vim.wait(5000, function() return vim.endswith(panel_lines()[1], "?") end), vim.inspect(panel_lines()))
+					return panel
+				end
+				function assert_status_cleared(invalidate)
+					local panel = open_repo_panel()
+					local dir = panel.dir
 					invalidate(dir)
-					elapsed, renders = 31, 0
-					emit({ type = "status" })
+					panel.expire()
+					panel.renders = 0
+					panel.emit({ type = "status" })
 					assert(vim.wait(1000, function() return panel_lines()[1] == "󰉋 " .. dir end), vim.inspect(panel_lines()))
 					vim.wait(100)
-					assert(renders == 2, renders)
+					assert(panel.renders == 2, panel.renders)
 				end
 			]])
 		end,
@@ -139,6 +148,31 @@ T["the term panel clears the git status of a removed directory"] = function()
 		assert_status_cleared(function(dir)
 			vim.fn.delete(dir, "rf")
 		end)
+	]])
+end
+
+T["the term panel keeps the git status of a directory while rechecking it"] = function()
+	child.lua([[
+		local panel = open_repo_panel()
+		local system, release = vim.system, nil
+		vim.system = function(command, opts, callback)
+			if command[2] ~= "status" then
+				return system(command, opts, callback)
+			end
+			release = function()
+				system(command, opts, callback)
+			end
+		end
+		panel.expire()
+		panel.emit({ type = "status" })
+		assert(vim.wait(5000, function() return release ~= nil end), "no recheck")
+		panel.renders = 0
+		panel.emit({ type = "status" })
+		assert(vim.wait(1000, function() return panel.renders == 1 end), panel.renders)
+		assert(vim.endswith(panel_lines()[1], " ?"), vim.inspect(panel_lines()))
+		git_run("-C", panel.dir, "add", "untracked.txt")
+		release()
+		assert(vim.wait(5000, function() return vim.endswith(panel_lines()[1], " +") end), vim.inspect(panel_lines()))
 	]])
 end
 
