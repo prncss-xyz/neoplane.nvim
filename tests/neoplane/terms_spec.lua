@@ -873,4 +873,157 @@ T["start"]["does not call the query's on_failure when a command's job exits"] = 
 	MiniTest.expect.equality(result.failures, { { key = "item", reason = "exited" } })
 end
 
+T["failed create notification"] = MiniTest.new_set()
+
+T["failed create notification"]["continues cleanup when formatting a cleanup error raises"] = function()
+	child.lua([[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local events = {}
+		package.loaded["neoplane.terms.term_panel"] = {
+			open = function(_, subscribe) subscribe(function(event) table.insert(events, event.type) end) end,
+		}
+		local terms = require("neoplane.terms")
+		terms.raise_panel()
+		local active = require("neoplane.terms.artifacts.active")
+		local detached = false
+		active.subscribe(function()
+			if active.has("/task") then error("create failed", 0) end
+			detached = true
+		end)
+		active.subscribe_auto_steps(function()
+			error(setmetatable({}, { __tostring = function() error("format failed", 0) end }), 0)
+		end)
+		local ok, err = pcall(terms.fork, {
+			name = "failed", task_path = "/task", task_project = "project", auto_step = true,
+		})
+		assert(not ok and err == "create failed")
+		assert(detached and vim.deep_equal(events, { "detach" }))
+		assert(not active.has("/task") and active.auto_step_count() == 0)
+		assert(terms.fork({ name = "next" }).instance_count == 2)
+	]])
+end
+
+T["failed create notification"]["rolls back a fork even when cleanup listeners raise"] = function()
+	child.lua([[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local notices, events, history = {}, {}, nil
+		vim.notify = function(message) table.insert(notices, message) end
+		package.loaded["neoplane.terms.term_panel"] = {
+			open = function(h, subscribe)
+				history = h
+				subscribe(function(event) table.insert(events, event.type) end)
+			end,
+		}
+		local terms = require("neoplane.terms")
+		terms.raise_panel()
+		local active = require("neoplane.terms.artifacts.active")
+		local changes = 0
+		active.subscribe(function()
+			if active.has("/task") then error("create failed", 0) end
+			changes = changes + 1
+			error("detach failed", 0)
+		end)
+		active.subscribe_auto_steps(function() error("auto detach failed", 0) end)
+		local ok, err = pcall(terms.fork, {
+			name = "failed", cwd = "/tmp", task_path = "/task", task_project = "project", auto_step = true,
+		})
+		assert(not ok and err == "create failed")
+		assert(not active.has("/task") and active.projects().project == nil and active.auto_step_count() == 0)
+		assert(changes == 1 and #notices == 2)
+		assert(#history.filter(function(item) return item.key == "failed" end) == 0)
+		assert(vim.deep_equal(events, { "detach" }))
+		local next_item = terms.fork({ name = "next", cwd = "/tmp" })
+		assert(next_item.instance_count == 2)
+	]])
+end
+
+T["failed create notification"]["removes auto registration and continues detach after its tracker raises"] = function()
+	child.lua([[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local registered, notices, events = {}, {}, {}
+		vim.notify = function(message) table.insert(notices, message) end
+		package.loaded["neoplane.terms.artifacts.auto"] = {
+			track = function(_, item)
+				registered[item] = true
+				error("create tracker", 0)
+			end,
+			rollback = function(item)
+				registered[item] = nil
+				error("detach tracker", 0)
+			end,
+		}
+		package.loaded["neoplane.terms.term_panel"] = {
+			open = function(_, subscribe) subscribe(function(event) table.insert(events, event.type) end) end,
+		}
+		local terms = require("neoplane.terms")
+		terms.raise_panel()
+		local ok, err = pcall(terms.fork, {
+			name = "failed", task_path = "/task", task_project = "project", auto_launch = {},
+		})
+		assert(not ok and err == "create tracker" and next(registered) == nil)
+		assert(not require("neoplane.terms.artifacts.active").has("/task"))
+		assert(#notices == 1 and notices[1]:find("detach tracker", 1, true))
+		assert(vim.deep_equal(events, { "detach" }))
+		assert(terms.fork({ name = "next" }).instance_count == 2)
+	]])
+end
+
+T["failed create notification"]["settles a real auto launch after a listener raises"] = function()
+	child.lua([[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local notices = {}
+		vim.notify = function(message) table.insert(notices, message) end
+		local terms = require("neoplane.terms")
+		local auto = require("neoplane.terms.artifacts.auto")
+		local launch = { terminal = true, step = "plan", path = "/task" }
+		local active = require("neoplane.terms.artifacts.active")
+		active.add("/task", "project", {})
+		local calls = 0
+		auto.subscribe_auto(function() calls = calls + 1; error("auto listener", 0) end)
+		local ok, err = pcall(terms.fork, {
+			name = "failed", task_path = "/task", task_project = "project", auto_launch = launch,
+		})
+		assert(not ok and err == "auto listener")
+		assert(launch.failed and active.has("/task"))
+		assert(calls >= 2 and #notices >= 1)
+		assert(terms.fork({ name = "next" }).instance_count == 2)
+	]])
+end
+
+T["failed create notification"]["wipes an input buffer and frees its number"] = function()
+	child.lua([[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local history_module = require("neoplane.terms.history")
+		local create_history = history_module.create_history
+		local fail = false
+		history_module.create_history = function(...)
+			local history = create_history(...)
+			local insert = history.insert
+			history.insert = function(item)
+				insert(item)
+				if fail then error("input create", 0) end
+			end
+			return history
+		end
+		local events, history = {}, nil
+		package.loaded["neoplane.terms.term_panel"] = {
+			open = function(h, subscribe) history = h; subscribe(function(event) table.insert(events, event.type) end) end,
+		}
+		local terms = require("neoplane.terms")
+		terms.raise_panel()
+		local before = vim.api.nvim_get_current_win()
+		fail = true
+		local ok, err = pcall(terms.input, { prompt = "draft", on_submit = function() error("submitted") end })
+		fail = false
+		assert(not ok and err == "input create")
+		assert(vim.api.nvim_get_current_win() == before)
+		for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+			assert(not vim.api.nvim_buf_get_name(buf):find("neoplane://input/", 1, true))
+		end
+		assert(#history.filter(function(item) return item.key == "input" end) == 0)
+		assert(vim.deep_equal(events, { "detach" }))
+		assert(terms.fork({ name = "next" }).instance_count == 2)
+	]])
+end
+
 return T

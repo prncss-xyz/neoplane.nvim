@@ -361,19 +361,26 @@ function M.trigger_next()
 	return item.task
 end
 
-local function notify_auto()
+local function notify_auto(report)
 	for listener in pairs(auto_listeners) do
-		listener()
+		if report then
+			local ok, err = pcall(listener)
+			if not ok then
+				report(err)
+			end
+		else
+			listener()
+		end
 	end
 end
 
-local function stop(reason)
+local function stop(reason, report)
 	if mode == "off" then
 		return
 	end
 	mode = "off"
 	vim.notify("Auto mode stopped: " .. reason, vim.log.levels.ERROR)
-	notify_auto()
+	notify_auto(report)
 end
 
 ---Scope of `task`: the first directory below its project, or `misc` when it is stored without one.
@@ -428,20 +435,20 @@ end
 
 local advance
 
-local function fail(launch, reason)
+local function fail(launch, reason, report)
 	launch.failed = true
-	stop(string.format("step %s of %s: %s", launch.step, launch.path, reason))
+	stop(string.format("step %s of %s: %s", launch.step, launch.path, reason), report)
 end
 
 ---Release a launch left without any term. A launch that never had one is a failure when its step runs a terminal;
 ---otherwise it keeps its slot for a while, so that a step that changed nothing does not run again at once.
-local function settle(launch)
+local function settle(launch, report)
 	local items = launches[launch]
 	if items == nil or next(items) ~= nil then
 		return
 	end
 	if launch.terminal and not launch.started and not launch.failed then
-		fail(launch, "no terminal started")
+		fail(launch, "no terminal started", report)
 	end
 	if launch.started or launch.failed then
 		launches[launch] = nil
@@ -515,8 +522,8 @@ advance = function()
 end
 
 ---Advance once the task index reflects what is on disk now, such as what an ended term just wrote.
-local function reconsider()
-	notify_auto()
+local function reconsider(report)
+	notify_auto(report)
 	if mode == "off" or refresh_scheduled then
 		return
 	end
@@ -558,6 +565,26 @@ function M.track(event, item)
 		return
 	end
 	reconsider()
+end
+
+function M.rollback(item, report)
+	local launch = item.auto_launch
+	local items = launches[launch]
+	if not items or items[item] == nil then
+		return
+	end
+	items[item] = nil
+	local ok, err = pcall(settle, launch, report)
+	if not ok then
+		report(err)
+	end
+	if next(items) == nil and (launch.started or launch.failed) then
+		launches[launch] = nil
+	end
+	ok, err = pcall(reconsider, report)
+	if not ok then
+		report(err)
+	end
 end
 
 local function set_mode(value)

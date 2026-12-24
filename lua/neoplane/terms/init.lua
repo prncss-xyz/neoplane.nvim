@@ -167,6 +167,45 @@ local function notify(event, item)
 	end
 end
 
+local function announce(item, dispose)
+	local ok, err = pcall(notify, { type = "create" }, item)
+	if ok then
+		return
+	end
+	local function report(cleanup_error)
+		pcall(function()
+			vim.notify("Failed to clean up terminal creation: " .. tostring(cleanup_error), vim.log.levels.ERROR)
+		end)
+	end
+	local function attempt(callback, ...)
+		local success, cleanup_error = pcall(callback, ...)
+		if not success then
+			report(cleanup_error)
+		end
+	end
+	item.finished = true
+	if dispose then
+		attempt(dispose)
+	end
+	local event = { type = "detach" }
+	attempt(apply_event, event, item)
+	if item.task_path then
+		attempt(function()
+			require("neoplane.terms.artifacts.active").rollback(item.task_path, item, report)
+		end)
+		if item.auto_launch then
+			attempt(function()
+				require("neoplane.terms.artifacts.auto").rollback(item, report)
+			end)
+		end
+	end
+	release_instance(item)
+	for _, listener in pairs(listeners) do
+		attempt(listener, event, item)
+	end
+	error(err, 0)
+end
+
 function M.fork(definition)
 	local existing = history.find(function(item)
 		return item.status == "preparing"
@@ -197,7 +236,7 @@ function M.fork(definition)
 		},
 	})
 	reserve_instance(item)
-	notify({ type = "create" }, item)
+	announce(item)
 	return item
 end
 
@@ -391,10 +430,11 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 				if ok then
 					if item.artifact_dir then
 						require("neoplane.terms.artifacts.cwd").link(item.cwd, item.artifact_dir, item.artifact_source)
-					elseif config.dirs
+					elseif
+						config.dirs
 						and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil
 						and require("neoplane.terms.artifacts.paths").project(item.cwd)
-						then
+					then
 						return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, function(folder)
 							item.artifact_dir = folder
 							create()
@@ -834,11 +874,17 @@ end
 ---@return table item
 function M.input(opts)
 	local item
+	local disposing = false
 	item = create_input_term(opts, function(event)
-		notify(event, item)
+		if not disposing then
+			notify(event, item)
+		end
 	end)
 	reserve_instance(item)
-	notify({ type = "create" }, item)
+	announce(item, function()
+		disposing = true
+		item.term:kill()
+	end)
 	item.term:focus(true)
 	return item
 end

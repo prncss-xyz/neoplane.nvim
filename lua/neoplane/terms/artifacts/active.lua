@@ -59,6 +59,35 @@ function M.remove(path, owner)
 	end
 end
 
+function M.rollback(path, owner, report)
+	local entry = tasks[path]
+	local had_auto_step = auto_owners[owner] ~= nil
+	auto_owners[owner] = nil
+	local removed_task = false
+	if entry and entry.owners[owner] then
+		entry.owners[owner] = nil
+		if next(entry.owners) == nil then
+			tasks[path] = nil
+			projects[entry.project] = projects[entry.project] > 1 and projects[entry.project] - 1 or nil
+			removed_task = true
+		end
+	end
+	local function inform(subscribers)
+		for listener in pairs(subscribers) do
+			local ok, err = pcall(listener)
+			if not ok then
+				report(err)
+			end
+		end
+	end
+	if had_auto_step then
+		inform(auto_step_listeners)
+	end
+	if removed_task then
+		inform(listeners)
+	end
+end
+
 ---@param path string
 ---@return boolean
 function M.has(path)
