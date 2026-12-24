@@ -584,8 +584,8 @@ local function reconsider(report)
 	end)
 end
 
----Follow a term of an automatic launch, identified by `item.auto_launch`, in every mode including off. A `detach`
----with `dismissed` set, because the user ended a term that had not ended, dismisses the task.
+---Follow a term of an automatic launch, identified by `item.auto_launch`, in every mode including off. A `detach` or
+---`restart_failed` with `dismissed` set, because the user ended a term that had not ended, dismisses the task.
 ---@param event table term event
 ---@param item table
 function M.track(event, item)
@@ -606,6 +606,8 @@ function M.track(event, item)
 			fail(launch, event.failure)
 		end
 		settle(launch)
+	elseif event.type == "restart_failed" and event.dismissed then
+		dismissed[launch.path] = true
 	else
 		return
 	end

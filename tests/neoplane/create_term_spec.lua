@@ -942,6 +942,115 @@ T["create_term"]["a kill from the final status after a cancelled automatic resta
 	} }, child.lua_get("result"))
 end
 
+for _, case in ipairs({
+	{
+		name = "a restart that replaces a kill dismisses nothing when the buffer closes before it runs",
+		on_status = { "kill", "restart", "close" },
+		on_failure = {},
+		restarted = true,
+		events = { { type = "detach", restarting = true }, { type = "create" } },
+	},
+	{
+		name = "a kill dismisses when its on_failure restarts the term, then closes the buffer",
+		on_status = { "kill" },
+		on_failure = { "restart", "close" },
+		restarted = false,
+		events = { { type = "detach", dismissed = true } },
+	},
+	{
+		name = "a kill that replaces a restart whose buffer closed keeps the dismissal of an earlier kill",
+		on_status = { "kill", "restart", "close", "kill" },
+		on_failure = {},
+		restarted = false,
+		events = { { type = "detach", restarting = true }, { type = "restart_failed", dismissed = true } },
+	},
+	{
+		name = "a restart that replaces a kill but cannot start keeps the dismissal",
+		on_status = { "kill", "restart", "break" },
+		on_failure = {},
+		restarted = false,
+		events = { { type = "detach", restarting = true }, { type = "restart_failed", dismissed = true } },
+	},
+	{
+		name = "a restart that replaces a kill but cannot start keeps the dismissal when the buffer closes before it runs",
+		on_status = { "kill", "restart", "close", "break" },
+		on_failure = {},
+		restarted = false,
+		events = { { type = "detach", restarting = true }, { type = "restart_failed", dismissed = true } },
+	},
+	{
+		name = "a restart that cannot start dismisses nothing",
+		on_status = { "restart", "break" },
+		on_failure = {},
+		restarted = false,
+		events = { { type = "detach", restarting = true }, { type = "restart_failed" } },
+	},
+	{
+		name = "a restart that cannot start dismisses nothing when the buffer closes before it runs",
+		on_status = { "restart", "close", "break" },
+		on_failure = {},
+		restarted = false,
+		events = { { type = "detach", restarting = true }, { type = "restart_failed" } },
+	},
+	{
+		name = "a restart that replaces a retirement but cannot start dismisses nothing",
+		on_status = { "retire", "restart", "break" },
+		on_failure = {},
+		restarted = false,
+		events = { { type = "detach", restarting = true }, { type = "restart_failed" } },
+	},
+	{
+		name = "a restart that replaces a kill by the merge queue but cannot start dismisses nothing",
+		on_status = { "merge", "restart", "break" },
+		on_failure = {},
+		restarted = false,
+		events = { { type = "detach", restarting = true }, { type = "restart_failed" } },
+	},
+}) do
+	T["create_term"][case.name] = function()
+		child.lua(
+			[[
+			local case = ...
+			local events, instance = {}, nil
+			local request = {
+				kill = function() instance:kill() end,
+				retire = function() instance:kill(true) end,
+				merge = function() instance:kill(false, true) end,
+				["break"] = function() instance.terminal.dir = vim.fs.joinpath(root, "missing") end,
+				restart = function() instance:restart() end,
+				close = function() vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true }) end,
+			}
+			local function run(names)
+				for _, name in ipairs(names) do
+					request[name]()
+				end
+			end
+			instance = require("neoplane.terms.create_term"):new({
+				cmd = "read -r line; exit 1",
+				exit_policy = "restart",
+				on_failure = function() run(case.on_failure) end,
+			}, function(event)
+				table.insert(events, event)
+				if event.ended == false then
+					run(case.on_status)
+				end
+			end, true)
+			local job_id = instance.terminal.job_id
+			vim.api.nvim_chan_send(job_id, "\n")
+			wait_for(function() return #of_types(events, { "detach" }) > 0 end)
+			vim.wait(150)
+			local current = instance.terminal.job_id
+			result = {
+				restarted = current ~= nil and current ~= job_id and is_running(current),
+				events = of_types(events, { "create", "detach", "restart_failed" }),
+			}
+		]],
+			{ case }
+		)
+		assert.same({ restarted = case.restarted, events = case.events }, child.lua_get("result"))
+	end
+end
+
 T["create_term"]["kill removes a term whose first start failed without reporting another failure"] = function()
 	child.lua([[
 		local events, failures = {}, {}

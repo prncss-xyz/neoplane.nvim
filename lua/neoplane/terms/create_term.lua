@@ -542,7 +542,7 @@ end
 function Term:on_detach()
 	local job = self:sync_job()
 	local restarting = self:is_restarting()
-	local dismissed = job.dismissed or not restarting and (job.closing or self:is_unfinished())
+	local dismissed = not restarting and (job.dismissed or job.closing or self:is_unfinished())
 	self.attachment_generation = self.attachment_generation + 1
 	if restarting then
 		job.closing = true
@@ -579,11 +579,13 @@ function Term:schedule_follow_up(action, automatic_restart)
 	end)
 end
 
----Report that no job follows a `detach` sent with `restarting`: the restart failed, or a kill replaced it.
-function Term:abandon_restart()
+---Report that no job follows a `detach` sent with `restarting`: the restart failed, or a kill replaced it. A kill of
+---`job` that dismisses the term still does then, which that `detach` did not say.
+---@param job neoplane.Job the job to be replaced
+function Term:abandon_restart(job)
 	if self.awaiting_restart then
 		self.awaiting_restart = false
-		self.send({ type = "restart_failed" })
+		self.send({ type = "restart_failed", dismissed = job.dismissed or nil })
 	end
 end
 
@@ -608,7 +610,7 @@ function Term:follow_request(terminal, job, exit_code)
 				end
 			end, function()
 				self.replacing_job = false
-				self:abandon_restart()
+				self:abandon_restart(job)
 			end)
 		end)
 		return
@@ -617,7 +619,7 @@ function Term:follow_request(terminal, job, exit_code)
 	self:schedule_follow_up(function()
 		job.request = nil
 		terminal:shutdown()
-		self:abandon_restart()
+		self:abandon_restart(job)
 		if failed_first_start then
 			self.send({ type = "detach" })
 		end

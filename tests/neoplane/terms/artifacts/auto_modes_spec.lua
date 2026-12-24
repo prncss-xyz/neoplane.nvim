@@ -648,11 +648,18 @@ each("a kill keeps its dismissal whatever kill follows it", { "user", "merge" },
 	)
 end)
 
-T["a restart that loses to a kill keeps its dismissal"] = function()
-	child.lua([[
+each("a restart that loses to a kill keeps its dismissal", { "open", "closed" }, function(buffer)
+	child.lua(
+		[[
+		local buffer = ...
 		middleware("report", function(item)
 			if item.auto_launch then
-				item.on_failure = function() terms.restart({ cwd = checkout("alpha") }) end
+				item.on_failure = function()
+					terms.restart({ cwd = checkout("alpha") })
+					if buffer == "closed" then
+						kill("alpha/one/a/task.md")
+					end
+				end
 			end
 			return item
 		end)
@@ -662,11 +669,15 @@ T["a restart that loses to a kill keeps its dismissal"] = function()
 		terms.kill_in_dir(checkout("alpha"))
 		expect_running("beta/one/b/task.md")
 		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
-	]])
-end
+	]],
+		{ buffer }
+	)
+end)
 
-T["a restart after a kill starts the term again and dismisses nothing"] = function()
-	child.lua([[
+each("a restart after a kill starts the term again and dismisses nothing", { "open", "closed" }, function(buffer)
+	child.lua(
+		[[
+		local buffer = ...
 		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
 		add("alpha/one/a/task.md")
 		select_mode("scope")
@@ -678,6 +689,9 @@ T["a restart after a kill starts the term again and dismisses nothing"] = functi
 				killed = true
 				terms.kill_in_dir(checkout("alpha"))
 				terms.restart({ cwd = checkout("alpha") })
+				if buffer == "closed" then
+					kill("alpha/one/a/task.md")
+				end
 			end
 		end
 		answer("alpha/one/a/task.md", 1)
@@ -688,6 +702,59 @@ T["a restart after a kill starts the term again and dismisses nothing"] = functi
 		expect_running("alpha/one/a/task.md")
 		assert(#auto.upcoming() == 1, "The task was dismissed")
 		expect_launched("alpha/one/a/task.md")
+	]],
+		{ buffer }
+	)
+end)
+
+each("a restart after a kill that cannot start keeps the dismissal", { "open", "closed" }, function(buffer)
+	child.lua(
+		[[
+		local buffer = ...
+		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("scope")
+		expect_running("alpha/one/a/task.md")
+		local killed = false
+		config.on_status = function(item)
+			if not killed then
+				killed = true
+				item.term:kill()
+				item.term:restart()
+				if buffer == "closed" then
+					kill("alpha/one/a/task.md")
+				end
+				item.term.terminal.dir = vim.fs.joinpath(root, "missing")
+			end
+		end
+		answer("alpha/one/a/task.md", 1)
+		assert(vim.wait(3000, function() return vim.v.errmsg:find("expected valid directory", 1, true) ~= nil end), vim.v.errmsg)
+		expect_running("beta/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+	]],
+		{ buffer }
+	)
+end)
+
+T["a kill that replaces a restart whose buffer closed keeps the dismissal of an earlier kill"] = function()
+	child.lua([[
+		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("scope")
+		expect_running("alpha/one/a/task.md")
+		local killed = false
+		config.on_status = function(item)
+			if not killed then
+				killed = true
+				item.term:kill()
+				item.term:restart()
+				kill("alpha/one/a/task.md")
+				item.term:kill()
+			end
+		end
+		answer("alpha/one/a/task.md", 1)
+		expect_running("beta/one/b/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
 	]])
 end
 
