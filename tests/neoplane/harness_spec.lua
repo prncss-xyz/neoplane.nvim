@@ -36,29 +36,14 @@ T["picker includes directories without checkouts"] = function()
 	]])
 end
 
-T["picker proposes the misc scope instead of raw projects"] = function()
+T["picker offers a current project without artifacts as its misc scope"] = function()
 	child.lua([[
-		vim.fn.mkdir(artifacts .. "/other/scope", "p")
 		vim.ui.select = function(items)
 			assert(vim.tbl_contains(items, artifacts .. "/current/misc"))
-			assert(vim.tbl_contains(items, artifacts .. "/other/misc"))
-			assert(vim.tbl_contains(items, artifacts .. "/other/scope"))
 			assert(not vim.tbl_contains(items, artifacts .. "/current"))
-			assert(not vim.tbl_contains(items, artifacts .. "/other"))
 			selected = true
 		end
 		harness.select_artifact_directory(root .. "/projects/current/main", function() end)
-		assert(selected)
-	]])
-end
-
-T["picker omits the artifacts root when started in the projects directory"] = function()
-	child.lua([[
-		vim.ui.select = function(items)
-			assert(vim.deep_equal(items, { target .. "/misc" }), vim.inspect(items))
-			selected = true
-		end
-		harness.select_artifact_directory(root .. "/projects", function() end)
 		assert(selected)
 	]])
 end
@@ -80,6 +65,43 @@ T["picker hides dot-prefixed directories"] = function()
 		harness.select_artifact_directory(root .. "/projects/current/main", function() end)
 		assert(selected)
 	]])
+end
+
+T["picker offers nothing deeper than a scope"] = function()
+	child.lua([[
+		vim.fn.mkdir(artifacts .. "/other/scope/task/sub", "p")
+		vim.ui.select = function(items)
+			offered = items
+		end
+		harness.select_artifact_directory(root .. "/projects", function() end)
+	]])
+	local artifacts = child.lua_get("artifacts")
+	assert.same({ artifacts .. "/orphan/misc", artifacts .. "/other/misc", artifacts .. "/other/scope" }, child.lua_get("offered"))
+end
+
+T["picker offers the scopes of the checkout's task folders first"] = function()
+	child.lua([[
+		local checkout = root .. "/projects/current/work"
+		vim.fn.mkdir(checkout, "p")
+		assert(vim.system({ "git", "init", "-b", "work", checkout }):wait().code == 0)
+		local paths = require("neoplane.terms.artifacts.paths")
+		for _, folder in ipairs({ "zeta/one", "zeta/two/deeper" }) do
+			vim.fn.mkdir(artifacts .. "/current/" .. folder, "p")
+			paths.link(checkout, artifacts .. "/current/" .. folder)
+		end
+		vim.fn.mkdir(artifacts .. "/current/alpha/task", "p")
+		vim.ui.select = function(items)
+			offered = items
+		end
+		harness.select_artifact_directory(checkout, function() end)
+	]])
+	local artifacts = child.lua_get("artifacts")
+	assert.same({
+		artifacts .. "/current/zeta",
+		artifacts .. "/current/misc",
+		artifacts .. "/current/alpha",
+		artifacts .. "/orphan/misc",
+	}, child.lua_get("offered"))
 end
 
 T["orphan task naming uses its directory and preserves existing tasks"] = function()

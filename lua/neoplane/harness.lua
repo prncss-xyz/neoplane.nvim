@@ -75,15 +75,21 @@ local function branch_name(input, callback, root)
 	end, root)
 end
 
+---Pick the scope a new task goes in, offering those of `root`'s checkout first; deeper folders are offered as their
+---scope.
+---@param root string Checkout under the projects directory.
+---@param callback fun(directory: string)
 function M.select_artifact_directory(root, callback)
 	local artifacts = config.dirs.artifacts
 	local directories = {}
 	local seen = {}
 	local function add_directory(path)
-		if vim.fs.relpath(artifacts, path) == "." then
+		local relative = assert(vim.fs.relpath(artifacts, path), "Task directory must be inside artifacts directory")
+		if relative == "." then
 			return
 		end
-		path = paths.task_directory(path)
+		local scope_parts = vim.list_slice(vim.split(relative, "/", { plain = true }), 1, 2)
+		path = paths.task_directory(vim.fs.joinpath(artifacts, unpack(scope_parts)))
 		if not seen[path] then
 			seen[path] = true
 			table.insert(directories, path)
@@ -104,7 +110,7 @@ function M.select_artifact_directory(root, callback)
 	local function is_visible(name)
 		return not vim.startswith(vim.fs.basename(name), ".")
 	end
-	for name, kind in vim.fs.dir(artifacts, { depth = math.huge, skip = is_visible }) do
+	for name, kind in vim.fs.dir(artifacts, { depth = 2, skip = is_visible }) do
 		local path = vim.fs.joinpath(artifacts, name)
 		if kind == "directory" and is_visible(name) then
 			table.insert(existing_directories, path)

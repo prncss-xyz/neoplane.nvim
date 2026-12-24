@@ -58,7 +58,6 @@ function M.project_artifacts(project)
 	return vim.fs.joinpath(dirs.artifacts, project)
 end
 
---- GitHub repo of a project: the `remote` frontmatter field of its artifact index.md, else the project name.
 ---Directory a new task goes in: a project root maps to its `misc` scope, any other directory is kept.
 function M.task_directory(path)
 	local parts = assert(parts_under(dirs.artifacts, path), "Task directory must be inside artifacts directory")
@@ -92,6 +91,7 @@ function M.select_scope(project, callback)
 	end)
 end
 
+--- GitHub repo of a project: the `remote` frontmatter field of its artifact index.md, else the project name.
 function M.github_repo(project)
 	local index = vim.fs.joinpath(M.project_artifacts(project), "index.md")
 	local remote = vim.fn.filereadable(index) == 1 and require("neoplane.yaml").read_file(index).remote or nil
