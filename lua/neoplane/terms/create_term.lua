@@ -166,6 +166,7 @@ vim.api.nvim_create_autocmd("ExitPre", {
 ---@field stopped? boolean whether `Term:kill`, `Term:restart` or the deletion of its buffer stopped it
 ---@field closing? boolean whether its buffer closes, or closed, while it ran or was about to be restarted on request; `on_status` is not called then
 ---@field retired? boolean whether the kill skips `on_failure`
+---@field outcome_claimed? boolean whether its `on_success` or `on_failure` was called, or its `on_failure` is about to be; a kill does not call `on_failure` then
 ---@field dismissed? boolean whether a kill dismisses the term, until a requested restart goes ahead
 
 ---@return neoplane.Job
@@ -184,26 +185,34 @@ local function run_then(action, continue)
 	end
 end
 
----Call `report`, which reports a final failure, without letting a kill made meanwhile call `on_failure` too.
-local function while_reporting_failure(term, report)
-	term.reporting_failure = true
-	run_then(report, function()
-		term.reporting_failure = false
-	end)
+---Run `report`, which reports that `job` failed, then call `on_failure`, without letting a kill made meanwhile call it
+---first. When `report` raises, `on_failure` is not called here, and a later kill still calls it unless a first start failed.
+---@param term table
+---@param job neoplane.Job
+---@param report fun()
+---@param exit_code integer|nil
+---@param reason? string
+local function report_failure(term, job, report, exit_code, reason)
+	job.outcome_claimed = true
+	local ok, err = pcall(report)
+	if not ok then
+		job.outcome_claimed = false
+		error(err, 0)
+	end
+	if term.on_failure then
+		term.on_failure(exit_code, reason)
+	end
 end
 
 local function report_failed_end(term, exit_code, reason)
-	while_reporting_failure(term, function()
+	report_failure(term, term.job, function()
 		term.send({ type = "status", value = "failure", ended = true })
-		if term.on_failure then
-			term.on_failure(exit_code, reason)
-		end
-	end)
+	end, exit_code, reason)
 end
 
 ---@class neoplane.TermOpts
----@field on_success? fun(output: table) called with an output reader when the job exits with code 0
----@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, whose status is `killed` rather than `failure` when the job was still running; `reason` is set when the job could not start
+---@field on_success? fun(output: table) called with an output reader when the job exits with code 0, unless a kill made while that exit is reported calls `on_failure`
+---@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, whose status is `killed` rather than `failure` when the job was still running; `reason` is set when the job could not start. A job gets at most one call of `on_success` or `on_failure`
 
 ---@param opts neoplane.TermOpts|table
 ---@return table? term nil when `prepare` is set, `opts.on_failure` is given and the job cannot start
@@ -226,7 +235,6 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		job = unstarted_job(),
 		---@type table<integer, neoplane.Job|false> false once the exit was handled
 		jobs = {},
-		reporting_failure = false,
 		osc = { title = "", progress = "", shell_phase = "", shell_exit_code = "" },
 		attachment_generation = 0,
 		url = {},
@@ -627,7 +635,8 @@ function Term:follow_request(terminal, job, exit_code)
 	run_then(function()
 		self:report_result(job, true)
 	end, function()
-		if not failed_first_start and not job.retired and not self.reporting_failure and self.on_failure then
+		if not failed_first_start and not job.retired and not job.outcome_claimed and self.on_failure then
+			job.outcome_claimed = true
 			self.on_failure(exit_code)
 		end
 		job.request = nil
@@ -654,7 +663,6 @@ function Term:on_exit(terminal, job_id, exit_code)
 		and self.exit_policy == "restart"
 		and exit_code ~= 0
 		and (vim.uv.hrtime() - job.started_at) / 1000000 >= self.min_runtime
-	local final_failure = exit_code ~= 0 and not should_restart
 	if should_restart then
 		self:schedule_follow_up(function()
 			if not terminal:has_buffer() then
@@ -671,21 +679,21 @@ function Term:on_exit(terminal, job_id, exit_code)
 				error(err, 0)
 			end
 		end, true)
+		self:report_result(job, false)
+		return
 	end
-	local function report()
-		self:report_result(job, not should_restart)
-		if exit_code == 0 then
-			if self.on_success then
-				self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
-			end
-		elseif final_failure and self.on_failure then
-			self.on_failure(exit_code)
+	if exit_code ~= 0 then
+		report_failure(self, job, function()
+			self:report_result(job, true)
+		end, exit_code)
+		return
+	end
+	self:report_result(job, true)
+	if not job.outcome_claimed then
+		job.outcome_claimed = true
+		if self.on_success then
+			self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
 		end
-	end
-	if final_failure then
-		while_reporting_failure(self, report)
-	else
-		report()
 	end
 end
 
@@ -782,6 +790,7 @@ function Term:restart()
 end
 
 ---Stop the job and delete the buffer. A running job ends with the status `killed`; an ended one keeps its status.
+---`on_failure` is not called when the job's `on_success` or `on_failure` already was.
 ---Unless `retired` or `merging`, this dismisses a term that had not ended.
 ---@param retired? boolean end the term on purpose, without calling `on_failure`
 ---@param merging? boolean the merge queue ends the term, which changes nothing else

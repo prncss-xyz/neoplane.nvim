@@ -447,7 +447,6 @@ T["ending a term"]["a job that ended by itself keeps its outcome"]["when its ter
 			expect(log, expected)
 			if how == "kill" then
 				item.term:kill()
-				table.insert(expected, "on_failure 0")
 			else
 				close(item)
 			end
@@ -459,6 +458,34 @@ T["ending a term"]["a job that ended by itself keeps its outcome"]["when its ter
 		expect({ item.status, is_listed(item) }, { outcome, false })
 	]==],
 		{ code, how }
+	)
+end
+
+T["ending a term"]["a kill after waiting for the exit of a closing job calls nothing more"] =
+	MiniTest.new_set({ parametrize = { { 0, "on_success" }, { 3, "on_failure 3" } } })
+T["ending a term"]["a kill after waiting for the exit of a closing job calls nothing more"]["from TermClose"] = function(
+	code,
+	callback
+)
+	child.lua(
+		[==[
+		local code, callback = ...
+		local item
+		vim.api.nvim_create_autocmd("TermClose", {
+			once = true,
+			callback = function()
+				wait_for(callback)
+				item.term:kill()
+			end,
+		})
+		item = start({ cmd = "trap 'exit " .. code .. "' HUP; while :; do sleep 0.02; done" })
+		log = {}
+		close(item)
+		wait_for("detach")
+		vim.wait(50)
+		expect(log, { "status killed ended", callback, "detach" })
+	]==],
+		{ code, callback }
 	)
 end
 
@@ -544,6 +571,59 @@ local reentrant = {
 		finish(item, 3)
 		expected = { "status failure ended", "on_status failure", "on_failure 3", "detach" }
 		status = "failure"
+	]],
+	["kill from the status of a success"] = [[
+		on_status = function() on_status = nil; item.term:kill() end
+		finish(item, 0)
+		expected = { "status success ended", "on_status success", "on_failure 0", "detach" }
+		status = "success"
+	]],
+	["kill then raise from the status of a success"] = [[
+		on_status = function() on_status = nil; item.term:kill(); error("callback failed") end
+		finish(item, 0)
+		vim.wait(200)
+		vim.v.errmsg = ""
+		expected = { "status success ended", "on_status success", "on_failure 0", "detach" }
+		status = "success"
+	]],
+	["kill then wait from the status of a success"] = [[
+		on_status = function() on_status = nil; item.term:kill(); vim.wait(100) end
+		finish(item, 0)
+		expected = { "status success ended", "on_status success", "on_failure 0", "detach" }
+		status = "success"
+	]],
+	["kill after the status of a final failure raised"] = [[
+		on_status = function() on_status = nil; error("callback failed") end
+		finish(item, 3)
+		vim.wait(200)
+		vim.v.errmsg = ""
+		item.term:kill()
+		expected = { "status failure ended", "on_status failure", "on_failure 0", "detach" }
+		status = "failure"
+	]],
+	["kill after the status of a success raised"] = [[
+		on_status = function() on_status = nil; error("callback failed") end
+		finish(item, 0)
+		vim.wait(200)
+		vim.v.errmsg = ""
+		item.term:kill()
+		expected = { "status success ended", "on_status success", "on_failure 0", "detach" }
+		status = "success"
+	]],
+	["kill after a cancelled automatic restart reported its failure"] = [[
+		item.term.exit_policy = "restart"
+		on_status = function() on_status = nil; close(item) end
+		finish(item, 3)
+		wait_for("on_failure 3")
+		item.term:kill()
+		expected = { "status failure", "on_status failure", "detach", "status failure ended", "on_failure 3" }
+		status = "failure"
+	]],
+	["kill again once a kill has ended the job"] = [[
+		item.term:kill()
+		wait_for("detach")
+		item.term:kill()
+		expected = { "status killed ended", "on_status killed", "on_failure 129", "detach" }
 	]],
 	["kill from the callback of a final failure"] = [[
 		on_failure = function() item.term:kill() end
@@ -1098,7 +1178,7 @@ T["ending a term"]["a job that exits while it starts keeps its outcome"]["and it
 		wait_for(action == "kill" and "detach" or "create")
 		vim.wait(50)
 		if action == "kill" then
-			expect(log, { "on_failure 0", "detach" })
+			expect(log, { "detach" })
 			expect({ item.status, is_listed(item) }, { "failure", false })
 		else
 			expect({ item.status, is_listed(item), is_running(item) }, { "idle", true, true })
@@ -1155,13 +1235,13 @@ T["ending a term"]["a term that cannot start again ends as a failure once"]["whe
 		log = {}
 		item.term:kill()
 		vim.wait(50)
-		expect(log, { "on_failure 0" })
+		expect(log, {})
 		expect({ item.status, is_listed(item) }, { "failure", false })
 
 		item.term:restart()
 		item.term:kill()
 		vim.wait(50)
-		expect(log, { "on_failure 0", "status idle", "on_status idle", "status failure ended", "on_status failure", "on_failure 0" })
+		expect(log, { "status idle", "on_status idle", "status failure ended", "on_status failure" })
 	]==],
 		{ job, kill_from }
 	)
