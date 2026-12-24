@@ -25,6 +25,7 @@ local T = MiniTest.new_set({
 					term_panel = { width = 40, keybindings = {} },
 					auto_panel = { width = 40, keybindings = {} },
 					git_status_icons = {},
+					open_files_do_not_replace_types = {},
 					tasks = {
 						default_status = "ready",
 						status = {
@@ -914,15 +915,15 @@ end
 T["trigger_task runs the upcoming step of the given task, not the first one, as a manual start"] = function()
 	child.lua([[
 		add("alpha/one/a/task.md", "alpha/one/b/task.md")
-		local ran = {}
-		commands.run = function(definition)
-			table.insert(ran, { vim.fs.relpath(artifacts, definition.task_path), definition.auto_launch })
-		end
 		local path = vim.fs.joinpath(artifacts, "alpha/one/b/task.md")
 		assert(auto.trigger_task(path).path == path)
-		assert(vim.deep_equal(ran, { { "alpha/one/b/task.md" } }), vim.inspect(ran))
-		assert(auto.trigger_task(vim.fs.joinpath(artifacts, "alpha/one/c/task.md")) == nil and #ran == 1)
+		expect_running("alpha/one/b/task.md")
+		assert(#vim.fn.win_findbuf(term_buffers()[1].bufnr) == 1, "The term of the manual start is not shown")
+		assert(auto.trigger_task(vim.fs.joinpath(artifacts, "alpha/one/c/task.md")) == nil)
 		assert(notifications[#notifications].message == "No auto task", vim.inspect(notifications))
+		expect_launched("alpha/one/b/task.md")
+		select_mode("max")
+		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md")
 	]])
 end
 
@@ -1459,7 +1460,6 @@ each(
 			[[
 		local retry = ...
 		local failures, creates, started = 0, 0, nil
-		replace("neoplane.helpers.file_windows", "open_files_do_not_replace_types", {})
 		middleware("vanish", function(item)
 			started = item
 			item.on_failure = function() failures = failures + 1 end
