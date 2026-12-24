@@ -5,19 +5,87 @@ local function ui_input(prompt, callback)
 	vim.ui.input({ prompt = prompt }, callback)
 end
 
-local function input_for_current_mode()
+local selection_namespace = vim.api.nvim_create_namespace("neoplane-prompt-selection")
+
+---@return string? text nil outside visual mode
+local function selected_text()
 	local mode = vim.fn.mode()
-	local selection
 	if mode:match("[vV\22]") then
-		selection = table.concat(vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = mode }), "\n")
-		if vim.trim(selection) == "" then
-			selection = nil
+		return table.concat(vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = mode }), "\n")
+	end
+end
+
+local function normal(keys)
+	vim.cmd.normal({ keys, bang = true, mods = { keepjumps = true } })
+end
+
+---Follow the visual selection through later edits of its buffer, with an extmark. Calling `delete` releases it; that of
+---a prompt that never calls it, or that is cancelled, stays until the buffer closes.
+---@return fun() delete Delete the selection without filling a register, whatever the current buffer and mode are; warn
+---and delete nothing when the lines it is on changed, or when its buffer was closed or is not modifiable.
+local function track_selection()
+	local bufnr = vim.api.nvim_get_current_buf()
+	local mode = vim.fn.mode()
+	local from, to = vim.fn.getpos("v"), vim.fn.getpos(".")
+	if from[2] > to[2] or from[2] == to[2] and from[3] > to[3] then
+		from, to = to, from
+	end
+	local lines = vim.api.nvim_buf_get_lines(bufnr, from[2] - 1, to[2], true)
+	local mark = vim.api.nvim_buf_set_extmark(bufnr, selection_namespace, from[2] - 1, 0, {
+		end_row = to[2] - 1,
+		end_col = #lines[#lines],
+	})
+
+	local function delete()
+		if not vim.api.nvim_buf_is_loaded(bufnr) then
+			return false
+		end
+		local row, col, range =
+			unpack(vim.api.nvim_buf_get_extmark_by_id(bufnr, selection_namespace, mark, { details = true }))
+		vim.api.nvim_buf_del_extmark(bufnr, selection_namespace, mark)
+		if
+			not row
+			or col ~= 0
+			or range.end_col ~= #lines[#lines]
+			or not vim.deep_equal(vim.api.nvim_buf_get_lines(bufnr, row, range.end_row + 1, false), lines)
+			or not vim.bo[bufnr].modifiable
+		then
+			return false
+		end
+		vim.api.nvim_buf_call(bufnr, function()
+			vim.fn.setpos("'[", { 0, row + 1, from[3], from[4] })
+			vim.fn.setpos("']", { 0, range.end_row + 1, to[3], to[4] })
+			normal(mode .. '`[o`]"_d')
+		end)
+		return true
+	end
+
+	return function()
+		if vim.fn.mode():match("[vVsS\19\22]") then
+			normal("\27")
+		end
+		if not delete() then
+			vim.notify(
+				"The selection was not deleted: its lines changed, or its buffer was closed or is not modifiable",
+				vim.log.levels.WARN
+			)
 		end
 	end
+end
+
+---The input a prompt reads from: the visual selection when there is one, else what `read` asks for.
+---It calls `continuation(contents, delete_selection, finish)`; `delete_selection` is nil without a selection, and
+---otherwise deletes the text of `contents` from its buffer.
+local function input_for_current_mode()
+	local selection = selected_text()
+	if selection and vim.trim(selection) == "" then
+		selection = nil
+	end
+	local delete_selection = selection and track_selection()
 
 	return function(prompt, continuation, read)
 		if selection then
-			continuation(selection, true)
+			continuation(selection, delete_selection)
 			return
 		end
 		(read or ui_input)(prompt, function(input, finish)

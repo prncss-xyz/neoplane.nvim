@@ -594,4 +594,282 @@ T["mark_mergeable refuses a repository directly under projects"] = function()
 	)
 end
 
+local original_lines = { "earlier", "one two", "three four", "five", "later" }
+
+local select_implementations = {
+	synchronous = "vim.ui.select = function(items, _, callback) callback(items[1]) end",
+	floating = [[vim.ui.select = function(items, _, callback)
+		local buf = vim.api.nvim_create_buf(false, true)
+		local config = { relative = "editor", row = 1, col = 1, width = 10, height = 2 }
+		local win = vim.api.nvim_open_win(buf, true, config)
+		vim.schedule(function()
+			vim.api.nvim_win_close(win, true)
+			callback(items[1])
+		end)
+	end]],
+	["in insert mode"] = [[vim.ui.select = function(items, _, callback)
+		local buf = vim.api.nvim_create_buf(false, true)
+		local config = { relative = "editor", row = 1, col = 1, width = 10, height = 2 }
+		local win = vim.api.nvim_open_win(buf, true, config)
+		vim.keymap.set("i", "<CR>", function()
+			vim.api.nvim_win_close(win, true)
+			vim.cmd.stopinsert()
+			callback(items[1])
+		end, { buffer = buf })
+		vim.cmd.startinsert()
+		vim.api.nvim_input("<CR>")
+	end]],
+}
+
+local function create_task_from_selection(select_implementation, ...)
+	child.lua(
+		[[
+		local lines, select_implementation = ...
+		stub_cwd({})
+		local artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.fn.mkdir(artifacts .. "/project", "p")
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(contents) created = contents end,
+		}
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
+		notified = {}
+		vim.notify = function(message, level) table.insert(notified, { message, level }) end
+		assert(loadstring(select_implementation))()
+		source = vim.api.nvim_get_current_buf()
+		vim.api.nvim_buf_set_lines(source, 0, -1, false, lines)
+		vim.fn.setreg('"', "kept")
+		vim.keymap.set("x", "X", function()
+			require("neoplane.prompts").run(
+				require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root")
+			)
+		end)
+	]],
+		{ original_lines, select_implementation }
+	)
+	child.type_keys("1G0", "v", "l", "<Esc>")
+	child.type_keys(...)
+	child.api_notify.nvim_input("X")
+end
+
+local function answer_builtin_select(answer)
+	assert(vim.wait(5000, function()
+		return child.api.nvim_get_mode().mode == "c"
+	end, 20))
+	child.api_notify.nvim_input(answer)
+end
+
+local function source_lines()
+	return child.lua_get("vim.api.nvim_buf_get_lines(source, 0, -1, false)")
+end
+
+local function assert_selection_deleted(case)
+	eventually("created ~= nil")
+	assert.same(case.text, child.lua_get("created"))
+	assert.same(case.left, source_lines())
+	assert.same("kept", child.fn.getreg('"'))
+	assert.same({}, child.lua_get("notified"))
+	assert.same({}, child.lua_get("vim.api.nvim_buf_get_extmarks(source, -1, 0, -1, {})"))
+	assert.same("n", child.fn.mode())
+end
+
+for name, implementation in pairs(select_implementations) do
+	T["create_task(true) deletes the selected text with a select that is " .. name] = function()
+		create_task_from_selection(implementation, "2G0w", "v", "j0", "e")
+		assert_selection_deleted({ text = "two\nthree", left = { "earlier", "one  four", "five", "later" } })
+	end
+end
+
+for name, case in pairs({
+	charwise = {
+		keys = { "2G0w", "v", "j0", "e" },
+		text = "two\nthree",
+		left = { "earlier", "one  four", "five", "later" },
+	},
+	["charwise backwards"] = {
+		keys = { "3G0e", "v", "b", "k", "0w" },
+		text = "two\nthree",
+		left = { "earlier", "one  four", "five", "later" },
+	},
+	["charwise with the line break"] = {
+		keys = { "2G0w", "v", "$" },
+		text = "two",
+		left = { "earlier", "one three four", "five", "later" },
+	},
+	["charwise from a line break"] = {
+		keys = { "2G0w", "v", "$", "o", "j0" },
+		text = "\nt",
+		left = { "earlier", "one twohree four", "five", "later" },
+	},
+	linewise = {
+		keys = { "2G", "V", "j" },
+		text = "one two\nthree four",
+		left = { "earlier", "five", "later" },
+	},
+	blockwise = {
+		keys = { "2G0l", "<C-v>", "2jl" },
+		text = "ne\nhr\niv",
+		left = { "earlier", "o two", "tee four", "fe", "later" },
+	},
+	["blockwise ending with $"] = {
+		keys = { "2G0l", "<C-v>", "2j$" },
+		text = "ne t\nhree\nive",
+		left = { "earlier", "owo", "t four", "f", "later" },
+	},
+	["blockwise from past the end of a line with virtualedit"] = {
+		keys = { ":set virtualedit=block<CR>", "GA longer<Esc>", "04l", "<C-v>", "k2l" },
+		text = "   \nr l",
+		left = { "earlier", "one two", "three four", "five", "lateonger" },
+	},
+	["blockwise to past the end of a line with virtualedit"] = {
+		keys = { ":set virtualedit=block<CR>", "2G06l", "<C-v>", "2j" },
+		text = "o\nf\n ",
+		left = { "earlier", "one tw", "three our", "five", "later" },
+	},
+}) do
+	T["create_task(true) deletes exactly the selected text: " .. name] = function()
+		create_task_from_selection("", unpack(case.keys))
+		answer_builtin_select("1<CR>")
+		assert_selection_deleted(case)
+	end
+end
+
+T["create_task(true) keeps the selection when the status selection is cancelled"] = function()
+	create_task_from_selection("", "2G", "V")
+	answer_builtin_select("<CR>")
+	child.lua("next_tick()")
+	assert.same(vim.NIL, child.lua_get("created"))
+	assert.same(original_lines, source_lines())
+end
+
+local deferred_select = "vim.ui.select = function(items, _, callback) choose = function() callback(items[1]) end end"
+
+for name, case in pairs({
+	["another buffer replaces it"] = {
+		move = "vim.cmd.enew()",
+		left = { "earlier", "one five", "later" },
+	},
+	["another window has a selection"] = {
+		move = [[vim.cmd.new()
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { "other", "other" })]],
+		keys = { "1G", "V" },
+		left = { "earlier", "one five", "later" },
+	},
+	["another window is in insert mode"] = {
+		move = "vim.cmd.new()",
+		keys = { "i", "typing" },
+		left = { "earlier", "one five", "later" },
+	},
+	["another window is in terminal mode"] = {
+		move = [[vim.cmd.new()
+			vim.fn.jobstart({ "cat" }, { term = true })]],
+		keys = { "i" },
+		left = { "earlier", "one five", "later" },
+	},
+	["other lines of it are selected"] = {
+		move = "",
+		keys = { "G", "V" },
+		left = { "earlier", "one five", "later" },
+	},
+	["other text of it is selected in Select mode"] = {
+		move = "",
+		keys = { "G0", "gh" },
+		left = { "earlier", "one five", "later" },
+	},
+	["lines are added above it"] = {
+		move = [[vim.api.nvim_buf_set_lines(source, 0, 0, false, { "added" })]],
+		left = { "added", "earlier", "one five", "later" },
+	},
+}) do
+	T["create_task(true) deletes the selection from its own buffer after " .. name] = function()
+		create_task_from_selection(deferred_select, "2G0w", "v", "j$")
+		eventually("choose ~= nil")
+		child.type_keys("<Esc>")
+		child.lua("vim.o.hidden = true\n" .. case.move)
+		child.type_keys(case.keys or {})
+		local other_lines = "vim.api.nvim_get_current_buf() ~= source and vim.api.nvim_buf_get_lines(0, 0, -1, false)"
+		local before = child.lua_get(other_lines)
+		child.lua("choose()")
+		assert.same("two\nthree four", child.lua_get("created"))
+		assert.same(case.left, source_lines())
+		assert.same(before, child.lua_get(other_lines))
+		assert.same({}, child.lua_get("notified"))
+	end
+end
+
+T["create_task(true) deletes the captured occurrence after the same text is selected elsewhere"] = function()
+	create_task_from_selection(deferred_select, "Gyy", "p", "2Gyy", "Gp", "2G", "V")
+	eventually("choose ~= nil")
+	child.type_keys("<Esc>", "G", "V")
+	child.lua("choose()")
+	assert.same({ "earlier", "three four", "five", "later", "later", "one two" }, source_lines())
+end
+
+T["create_task(true) deletes a line after another is added right above it"] = function()
+	create_task_from_selection(deferred_select, "3G0", "V")
+	eventually("choose ~= nil")
+	child.type_keys("<Esc>", "3GO", "new", "<Esc>")
+	child.lua("choose()")
+	assert.same({ "earlier", "one two", "new", "five", "later" }, source_lines())
+	assert.same({}, child.lua_get("notified"))
+end
+
+for name, case in pairs({
+	["the selected line was deleted"] = {
+		keys = { "2Gyy", "p", "2G0", "V" },
+		edit = { "2Gdd" },
+		left = original_lines,
+	},
+	["the last selected line was deleted"] = {
+		keys = { "2Gyy", "2p", "2G0", "V", "j" },
+		edit = { "3Gdd" },
+		left = { "earlier", "one two", "one two", "three four", "five", "later" },
+	},
+	["the first selected line was joined into it"] = {
+		keys = { "2Gyy", "p", "3G0", "V", "j" },
+		edit = { "3GS", "<BS>", "<Esc>" },
+		left = original_lines,
+	},
+}) do
+	T["create_task(true) keeps the same text next to it after " .. name] = function()
+		create_task_from_selection(deferred_select, unpack(case.keys))
+		eventually("choose ~= nil")
+		child.type_keys("<Esc>", case.edit)
+		child.lua("choose()")
+		assert.same(case.left, source_lines())
+	end
+end
+
+for name, change in pairs({
+	["the selected text changed"] = [[vim.api.nvim_buf_set_text(source, 1, 2, 1, 3, { "E" })]],
+	["its lines were moved"] = 'vim.cmd("2move $ | $delete")',
+	["its buffer was wiped"] = [[vim.cmd.new()
+		vim.api.nvim_buf_delete(source, { force = true })]],
+	["its buffer was closed and reopened"] = [[local file = vim.fn.tempname()
+		vim.cmd.write(file)
+		vim.cmd.new()
+		vim.cmd.bdelete(source)
+		vim.cmd.edit(file)
+		assert(vim.api.nvim_get_current_buf() == source)]],
+	["its buffer is not modifiable"] = "vim.bo[source].modifiable = false",
+}) do
+	T["create_task(true) creates the task and deletes nothing when " .. name] = function()
+		create_task_from_selection(deferred_select, "3G", "V", "k")
+		eventually("choose ~= nil")
+		child.type_keys("<Esc>")
+		child.lua(change)
+		local before = child.lua_get("vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+		child.lua("choose()")
+		assert.same("one two\nthree four", child.lua_get("created"))
+		assert.same(before, child.api.nvim_buf_get_lines(0, 0, -1, false))
+		assert.same({
+			{
+				"The selection was not deleted: its lines changed, or its buffer was closed or is not modifiable",
+				child.lua_get("vim.log.levels.WARN"),
+			},
+		}, child.lua_get("notified"))
+	end
+end
+
 return T

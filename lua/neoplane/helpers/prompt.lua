@@ -41,11 +41,11 @@ function M.create_task(remove, directory, project_root, status)
 		local root = project_root or artifact_cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
 
 		local function get_task(target)
-			input(task_title(prompt, target), function(contents, using_selection, finish)
+			input(task_title(prompt, target), function(contents, delete_selection, finish)
 				local function create(selected_status)
-					if remove and using_selection then
+					if remove and delete_selection then
 						harness.assert_query_command()
-						vim.cmd.normal({ 'gv"_d', bang = true })
+						delete_selection()
 					end
 					harness.create_artifact(contents, "task.md", root, target, selected_status, finish)
 				end
