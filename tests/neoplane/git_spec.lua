@@ -136,6 +136,117 @@ T["a failed lookup fails project and worktree preparation without prompting"] = 
 	]])
 end
 
+T["clone and project share an overlapping acquisition"] = MiniTest.new_set({
+	parametrize = { { true, true }, { false, true }, { true, false }, { false, false } },
+}, {
+	test = function(clone_first, succeeds)
+		child.lua([=[
+			local clone_first, succeeds = ...
+			upstream, holding, answer = succeeds and "main" or nil, "gh repo view", "sample"
+			local shown = {}
+			package.loaded["neoplane.helpers.file_windows"] = { show = function(path) table.insert(shown, path) end }
+			local function clone() git.clone_github() end
+			local function project() start("project", "ensure_project", "sample") end
+			if clone_first then clone() else project() end
+			await_held(1)
+			if clone_first then project() else clone() end
+			assert(#held == 1 and count("gh repo view") == 1, vim.inspect(calls))
+			held[1]()
+			await(1)
+			assert(vim.wait(1000, function() return not succeeds or #shown == 1 end))
+			local checkout = vim.fs.joinpath(projects, "sample", "main")
+			assert(results.project[1] == (succeeds and checkout or nil), vim.inspect(results))
+			assert(#shown == (succeeds and 1 or 0), vim.inspect(shown))
+			assert(count("gh repo clone") == (succeeds and 1 or 0), vim.inspect(calls))
+			assert(#notifications == (succeeds and 0 or 1), vim.inspect(notifications))
+		]=], { clone_first, succeeds })
+	end,
+})
+
+T["divergent overlapping repositories fail the later request"] = MiniTest.new_set({
+	parametrize = { { true }, { false } },
+}, {
+	test = function(clone_first)
+		child.lua([=[
+			local clone_first = ...
+			vim.fn.writefile({ "---", "remote: other/sample", "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
+			upstream, holding, answer = "main", "gh repo view", "me/sample"
+			local shown = {}
+			package.loaded["neoplane.helpers.file_windows"] = { show = function(path) table.insert(shown, path) end }
+			local function clone() git.clone_github() end
+			local function project() start("project", "ensure_project", "sample") end
+			if clone_first then clone() else project() end
+			await_held(1)
+			if clone_first then project() else clone() end
+			assert(#held == 1 and count("gh repo view") == 1, vim.inspect(calls))
+			assert(#notifications == 1 and notifications[1]:find("other/sample", 1, true)
+				and notifications[1]:find("me/sample", 1, true), vim.inspect(notifications))
+			held[1]()
+			await(1)
+			assert(vim.wait(1000, function() return not clone_first or #shown == 1 end))
+			assert((results.project[1] == nil) == clone_first, vim.inspect(results))
+			assert(#shown == (clone_first and 1 or 0), vim.inspect(shown))
+			assert(count("gh repo clone") == 1, vim.inspect(calls))
+		]=], { clone_first })
+	end,
+})
+
+T["clone requests and a project share normalized repository forms through the initial push"] = function()
+	child.lua([=[
+		vim.fn.writefile({ "---", "remote: me/sample", "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
+		upstream, holding, answer = "", " push ", "https://github.com/me/sample.git"
+		local shown = {}
+		package.loaded["neoplane.helpers.file_windows"] = { show = function(path) table.insert(shown, path) end }
+		git.clone_github()
+		await_held(1)
+		start("project", "ensure_project", "sample")
+		answer = "https://GITHUB.COM/ME/sample"
+		git.clone_github()
+		assert(vim.tbl_isempty(results) and #shown == 0, vim.inspect(results))
+		held[1]()
+		await(1)
+		assert(vim.wait(1000, function() return #shown == 2 end), vim.inspect(shown))
+		assert(results.project[1] == vim.fs.joinpath(projects, "sample", "main"))
+		assert(count("gh repo view") == 1 and count("gh repo clone") == 1 and count(" push ") == 1, vim.inspect(calls))
+		assert(#notifications == 0, vim.inspect(notifications))
+	]=])
+end
+
+T["a worktree joining a clone checks its repository and shares its outcome"] = MiniTest.new_set({
+	parametrize = {
+		{ "gh repo clone", true, true }, { "gh repo clone", true, false }, { "gh repo clone", false, true },
+		{ " push ", true, true }, { " push ", true, false }, { " push ", false, true },
+	},
+}, {
+	test = function(phase, matches, succeeds)
+		child.lua([=[
+			local phase, matches, succeeds = ...
+			local remote = matches and "me/sample" or "other/sample"
+			vim.fn.writefile({ "---", "remote: " .. remote, "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
+			upstream, holding, answer = "", phase, "me/sample"
+			if not succeeds then failing = phase end
+			local shown = {}
+			package.loaded["neoplane.helpers.file_windows"] = { show = function(path) table.insert(shown, path) end }
+			git.clone_github()
+			await_held(1)
+			start("worktree", "ensure_worktree", vim.fs.joinpath(projects, "sample", "main"))
+			if matches then
+				assert(results.worktree == nil and #notifications == 0, vim.inspect(results))
+			else
+				assert(results.worktree[1] == false and #notifications == 1, vim.inspect(results))
+				assert(notifications[1]:find("other/sample", 1, true) and notifications[1]:find("me/sample", 1, true))
+			end
+			held[1]()
+			await(1)
+			if succeeds then assert(vim.wait(1000, function() return #shown == 1 end)) end
+			assert(results.worktree[1] == (matches and succeeds), vim.inspect(results))
+			assert(#shown == (succeeds and 1 or 0), vim.inspect(shown))
+			assert(#notifications == ((not matches or not succeeds) and 1 or 0), vim.inspect(notifications))
+			assert(count("gh repo view") == 1 and count("gh repo clone") == 1, vim.inspect(calls))
+		]=], { phase, matches, succeeds })
+	end,
+})
+
 T["concurrent starts share one lookup and clone"] = function()
 	child.lua([=[
 		upstream = ""

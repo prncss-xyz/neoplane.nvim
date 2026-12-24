@@ -48,7 +48,7 @@ end
 
 ---Callbacks waiting for the preparation under way of a project or worktree directory, besides the one that began it.
 ---`cloning` is the directory the preparation of a project is cloning into, once it does.
----@type table<string, { cloning: string?, [integer]: function }>
+---@type table<string, { cloning: string?, repo: string?, check_branch: boolean?, [integer]: function }>
 local pending = {}
 
 ---Make `callback` wait for the preparation of `dir`, when one is under way.
@@ -61,6 +61,30 @@ local function join(dir, callback)
 	end
 	table.insert(pending[dir], callback)
 	return true
+end
+
+local function repository_key(repo)
+	repo = vim.trim(repo):lower():gsub("/+$", ""):gsub("%.git$", "")
+	local github = repo:match("^https?://github%.com/(.+)$")
+		or repo:match("^https?://www%.github%.com/(.+)$")
+		or repo:match("^git@github%.com:(.+)$")
+	return github or repo
+end
+
+local function join_project(dir, repo, callback)
+	local attempt = pending[dir]
+	if not attempt then
+		return false
+	end
+	if repository_key(attempt.repo) ~= repository_key(repo) then
+		vim.notify(
+			string.format("Cannot acquire %s for %s: %s is already being acquired", repo, dir, attempt.repo),
+			vim.log.levels.ERROR
+		)
+		callback(nil)
+		return true
+	end
+	return join(dir, callback)
 end
 
 ---Whether `dir` is being cloned into by the preparation under way of the project at `repo_dir`.
@@ -76,8 +100,8 @@ end
 ---@param dir string
 ---@param callback function
 ---@return function done
-local function lead(dir, callback)
-	pending[dir] = {}
+local function lead(dir, callback, repo)
+	pending[dir] = { repo = repo }
 	return function(result)
 		local joined = pending[dir]
 		pending[dir] = nil
@@ -176,14 +200,25 @@ function M.ensure_project(project, callback)
 			return callback(candidate)
 		end
 	end
-	if join(repo_dir, callback) then
-		return
-	end
-	if paths.is_direct_repo(project) then
+	if not pending[repo_dir] and paths.is_direct_repo(project) then
 		return callback(repo_dir)
 	end
 	local repo = paths.github_repo(project)
-	local done = lead(repo_dir, callback)
+	if pending[repo_dir] and repository_key(pending[repo_dir].repo) == repository_key(repo) then
+		local clone_dir = pending[repo_dir].cloning
+		if clone_dir then
+			local branch = vim.fs.relpath(repo_dir, clone_dir)
+			if branch:find("/", 1, true) then
+				callback(nil)
+				assert(false, "Cannot clone " .. repo .. ": its default branch " .. branch .. " contains /")
+			end
+		end
+		pending[repo_dir].check_branch = true
+	end
+	if join_project(repo_dir, repo, callback) then
+		return
+	end
+	local done = lead(repo_dir, callback, repo)
 	obtain(repo, repo_dir, done, function(branch)
 		if branch:find("/", 1, true) then
 			done(nil)
@@ -210,7 +245,7 @@ function M.ensure_worktree(dir, callback)
 		return
 	end
 	if is_cloning(repo_dir, worktree) then
-		join(repo_dir, function(checkout)
+		join_project(repo_dir, paths.github_repo(parts[1]), function(checkout)
 			callback(checkout ~= nil)
 		end)
 		return
@@ -405,11 +440,25 @@ function M.clone_github()
 		end
 
 		local repo_dir = vim.fs.joinpath(projects, name)
-		local get_checkout = vim.uv.fs_stat(vim.fs.joinpath(repo_dir, ".git")) and reuse or obtain
-		get_checkout(repo, repo_dir, function(checkout)
+		local function open(checkout)
 			if checkout then
 				require("neoplane.helpers.file_windows").show(get_default_file(checkout))
 			end
+		end
+		if join_project(repo_dir, repo, open) then
+			return
+		end
+		if vim.uv.fs_stat(vim.fs.joinpath(repo_dir, ".git")) then
+			return reuse(repo, repo_dir, open)
+		end
+		local done = lead(repo_dir, open, repo)
+		obtain(repo, repo_dir, done, function(branch)
+			if pending[repo_dir].check_branch and branch:find("/", 1, true) then
+				done(nil)
+				assert(false, "Cannot clone " .. repo .. ": its default branch " .. branch .. " contains /")
+			end
+		end, function(clone_dir)
+			pending[repo_dir].cloning = clone_dir
 		end)
 	end)
 end
