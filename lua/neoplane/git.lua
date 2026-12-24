@@ -95,12 +95,17 @@ end
 --- @param repo string  user/repo or repo, or a URL, in a form gh accepts
 --- @param repo_dir string
 --- @param callback fun(checkout: string|nil)
+--- @param check? fun(branch: string)  raises to refuse a branch to clone, before anything is created; not called for one
+--- already cloned
 --- @param on_clone? fun(clone_dir: string)  called before cloning into a `clone_dir` that does not exist yet
-local function obtain(repo, repo_dir, callback, on_clone)
+local function obtain(repo, repo_dir, callback, check, on_clone)
 	local function clone(branch, created)
 		local clone_dir = vim.fs.joinpath(repo_dir, branch)
 		if vim.uv.fs_stat(clone_dir) then
 			return callback(clone_dir)
+		end
+		if check then
+			check(branch)
 		end
 		local ok, err = pcall(vim.fn.mkdir, repo_dir, "p")
 		if not ok then
@@ -159,6 +164,8 @@ end
 --- The repo comes from the `remote` frontmatter field of the project's artifact index.md.
 --- A call made while the project is being cloned waits for that attempt and gets its result, unless a default checkout
 --- that the attempt is not cloning exists.
+--- A branch to clone that contains `/`, the default one on GitHub or else `config.default_branches[1]`, is refused before
+--- anything is created: the attempt ends with nil, then an assertion raises.
 --- @param project string
 --- @param callback fun(checkout: string|nil)
 function M.ensure_project(project, callback)
@@ -176,7 +183,13 @@ function M.ensure_project(project, callback)
 		return callback(repo_dir)
 	end
 	local repo = paths.github_repo(project)
-	obtain(repo, repo_dir, lead(repo_dir, callback), function(clone_dir)
+	local done = lead(repo_dir, callback)
+	obtain(repo, repo_dir, done, function(branch)
+		if branch:find("/", 1, true) then
+			done(nil)
+			assert(false, "Cannot clone " .. repo .. ": its default branch " .. branch .. " contains /")
+		end
+	end, function(clone_dir)
 		pending[repo_dir].cloning = clone_dir
 	end)
 end
