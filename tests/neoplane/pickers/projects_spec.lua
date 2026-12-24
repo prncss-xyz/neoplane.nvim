@@ -110,6 +110,32 @@ T["cold picker waits for the first shared scan and removes its listener"] = func
 	]])
 end
 
+T["cold worktree picker finds sibling checkouts from a fast event"] = function()
+	child.lua([[
+		vim.cmd.tcd(main .. "/src")
+		pickers.pick_worktree()
+		local items, async = {}, {}
+		local thread, resume_ok, resume_error
+		function async:on() end
+		function async:suspend() coroutine.yield() end
+		function async:resume()
+			local timer = vim.uv.new_timer()
+			timer:start(0, 0, function()
+				timer:close()
+				assert(vim.in_fast_event())
+				resume_ok, resume_error = coroutine.resume(thread)
+			end)
+		end
+		local finder = picker_opts.finder({}, { async = async })
+		assert(type(finder) == "function")
+		thread = coroutine.create(function() finder(function(item) table.insert(items, item) end) end)
+		assert(coroutine.resume(thread))
+		assert(vim.wait(3000, function() return resume_ok ~= nil end, 20))
+		assert(resume_ok, resume_error)
+		assert(vim.deep_equal(items, { { text = linked, file = linked, dir = true } }), vim.inspect(items))
+	]])
+end
+
 T["picker finds checkout changes maintained by the task watcher"] = function()
 	child.lua([[
 		ready()

@@ -103,10 +103,9 @@ local pick_config = {
 	},
 }
 
-local function project_items(index, worktrees)
+local function project_items(index, worktrees, cwd)
 	local current
 	if worktrees then
-		local cwd = vim.fs.normalize(vim.fn.getcwd())
 		for _, checkout in ipairs(index.checkouts) do
 			if cwd == checkout.path or vim.startswith(cwd, checkout.path .. "/") then
 				if not current or #checkout.path > #current.path then
@@ -130,10 +129,11 @@ end
 local function pick_projects(worktrees)
 	Snacks.picker.pick(vim.tbl_extend("force", pick_config, {
 		finder = function(_, ctx)
+			local cwd = worktrees and vim.fs.normalize(vim.fn.getcwd())
 			local tasks = require("neoplane.terms.artifacts.tasks")
 			local index = tasks.projects()
 			if index then
-				return project_items(index, worktrees)
+				return project_items(index, worktrees, cwd)
 			end
 			return function(cb)
 				local unsubscribe = tasks.subscribe(function()
@@ -146,7 +146,7 @@ local function pick_projects(worktrees)
 					index = tasks.projects()
 				end
 				unsubscribe()
-				for _, item in ipairs(project_items(index, worktrees)) do
+				for _, item in ipairs(project_items(index, worktrees, cwd)) do
 					cb(item)
 				end
 			end
