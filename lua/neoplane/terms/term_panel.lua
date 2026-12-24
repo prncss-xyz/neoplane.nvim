@@ -362,8 +362,8 @@ local function format_git_status(output)
 	return table.concat(parts)
 end
 
-local function record_no_git_status(state, dir)
-	state.git_statuses[dir] = { checked_at = os.time(), value = false }
+local function record_git_status(state, dir, value)
+	state.git_statuses[dir] = { checked_at = os.time(), value = value }
 	refresh(state)
 end
 
@@ -373,7 +373,7 @@ local function update_git_status(state, dir)
 		return
 	end
 	if not vim.uv.fs_stat(dir) then
-		record_no_git_status(state, dir)
+		record_git_status(state, dir, false)
 		return
 	end
 	state.git_statuses[dir] = { checked_at = os.time(), value = cached and cached.value }
@@ -381,7 +381,7 @@ local function update_git_status(state, dir)
 		local root = vim.trim(root_result.stdout or "")
 		if root_result.code ~= 0 or vim.fs.normalize(root) ~= vim.fs.normalize(dir) then
 			vim.schedule(function()
-				record_no_git_status(state, dir)
+				record_git_status(state, dir, false)
 			end)
 			return
 		end
@@ -392,8 +392,7 @@ local function update_git_status(state, dir)
 			function(result)
 				local status = result.code == 0 and format_git_status(result.stdout or "") or false
 				vim.schedule(function()
-					state.git_statuses[dir] = { checked_at = os.time(), value = status }
-					refresh(state)
+					record_git_status(state, dir, status)
 				end)
 			end
 		)
@@ -402,7 +401,7 @@ local function update_git_status(state, dir)
 				error(err, 0)
 			end
 			vim.schedule(function()
-				record_no_git_status(state, dir)
+				record_git_status(state, dir, false)
 			end)
 		end
 	end)
