@@ -46,12 +46,57 @@ local function add_worktree(repo_root, worktree_path, branch, default_branch, ca
 	end)
 end
 
+---Callbacks waiting for the preparation under way of a project or worktree directory, besides the one that began it.
+---`cloning` is the directory the preparation of a project is cloning into, once it does.
+---@type table<string, { cloning: string?, [integer]: function }>
+local pending = {}
+
+---Make `callback` wait for the preparation of `dir`, when one is under way.
+---@param dir string
+---@param callback function
+---@return boolean joined
+local function join(dir, callback)
+	if not pending[dir] then
+		return false
+	end
+	table.insert(pending[dir], callback)
+	return true
+end
+
+---Whether `dir` is being cloned into by the preparation under way of the project at `repo_dir`.
+---@param repo_dir string
+---@param dir string
+---@return boolean
+local function is_cloning(repo_dir, dir)
+	return pending[repo_dir] ~= nil and pending[repo_dir].cloning == dir
+end
+
+---Begin the preparation of `dir`, and return what ends it: it forgets the preparation, then passes its result to
+---`callback` and, each on its own main loop tick so that one raising leaves the others, to those that joined.
+---@param dir string
+---@param callback function
+---@return function done
+local function lead(dir, callback)
+	pending[dir] = {}
+	return function(result)
+		local joined = pending[dir]
+		pending[dir] = nil
+		for _, waiter in ipairs(joined) do
+			vim.schedule(function()
+				waiter(result)
+			end)
+		end
+		callback(result)
+	end
+end
+
 --- Clone `repo` from GitHub into <repo_dir>/<default branch>. When it cannot be looked up, notify why as an error
 --- and give `callback` nil.
 --- @param repo string  user/repo or repo, or a URL, in a form gh accepts
 --- @param repo_dir string
 --- @param callback fun(checkout: string|nil)
-local function obtain(repo, repo_dir, callback)
+--- @param on_clone? fun(clone_dir: string)  called before cloning into a `clone_dir` that does not exist yet
+local function obtain(repo, repo_dir, callback, on_clone)
 	local function clone(branch, created)
 		local clone_dir = vim.fs.joinpath(repo_dir, branch)
 		if vim.uv.fs_stat(clone_dir) then
@@ -61,6 +106,9 @@ local function obtain(repo, repo_dir, callback)
 		if not ok then
 			vim.notify("Failed to create " .. repo_dir .. ": " .. err, vim.log.levels.ERROR)
 			return callback(nil)
+		end
+		if on_clone then
+			on_clone(clone_dir)
 		end
 		run({ "gh", "repo", "clone", repo, clone_dir }, function(cloned, output)
 			if not cloned then
@@ -109,32 +157,52 @@ end
 --- Find the default checkout of a project, cloning its repo when missing (see `obtain`).
 --- A direct repository is its own default checkout.
 --- The repo comes from the `remote` frontmatter field of the project's artifact index.md.
+--- A call made while the project is being cloned waits for that attempt and gets its result, unless a default checkout
+--- that the attempt is not cloning exists.
 --- @param project string
 --- @param callback fun(checkout: string|nil)
 function M.ensure_project(project, callback)
 	local repo_dir = vim.fs.joinpath(projects, project)
 	for _, branch in ipairs(config.default_branches) do
 		local candidate = vim.fs.joinpath(repo_dir, branch)
-		if vim.uv.fs_stat(candidate) then
+		if vim.uv.fs_stat(candidate) and not is_cloning(repo_dir, candidate) then
 			return callback(candidate)
 		end
+	end
+	if join(repo_dir, callback) then
+		return
 	end
 	if paths.is_direct_repo(project) then
 		return callback(repo_dir)
 	end
-	obtain(paths.github_repo(project), repo_dir, callback)
+	local repo = paths.github_repo(project)
+	obtain(repo, repo_dir, lead(repo_dir, callback), function(clone_dir)
+		pending[repo_dir].cloning = clone_dir
+	end)
 end
 
 --- Create a missing <projects>/<repo>/<branch> worktree before using it,
 --- cloning the repo first when needed. Other paths are left alone.
+--- A call made while `dir` is being added or cloned, or while it is missing and its project is being cloned, waits for the
+--- outcome.
 function M.ensure_worktree(dir, callback)
-	if vim.uv.fs_stat(dir) then
-		return callback(true)
-	end
-
 	local relative = vim.fs.relpath(projects, vim.fs.abspath(dir))
 	local parts = relative and vim.split(relative, "/", { plain = true, trimempty = true }) or {}
 	if #parts ~= 2 then
+		return callback(true)
+	end
+	local repo_dir = vim.fs.joinpath(projects, parts[1])
+	local worktree = vim.fs.joinpath(repo_dir, parts[2])
+	if join(worktree, callback) then
+		return
+	end
+	if is_cloning(repo_dir, worktree) then
+		join(repo_dir, function(checkout)
+			callback(checkout ~= nil)
+		end)
+		return
+	end
+	if vim.uv.fs_stat(worktree) then
 		return callback(true)
 	end
 	if paths.refuse_direct(parts[1]) then
@@ -145,10 +213,13 @@ function M.ensure_worktree(dir, callback)
 		if not repo_root then
 			return callback(false)
 		end
-		if vim.uv.fs_stat(dir) then
+		if join(worktree, callback) then
+			return
+		end
+		if vim.uv.fs_stat(worktree) then
 			return callback(true)
 		end
-		add_worktree(repo_root, dir, parts[2], vim.fs.basename(repo_root), callback)
+		add_worktree(repo_root, worktree, parts[2], vim.fs.basename(repo_root), lead(worktree, callback))
 	end)
 end
 

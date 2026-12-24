@@ -15,6 +15,7 @@ local T = MiniTest.new_set({
 					default_branches = { "main", "master" },
 				}
 				calls, upstream = {}, nil
+				failing, holding, held = nil, nil, {}
 				notifications, prompts, answer = {}, {}, nil
 				vim.ui.input = function(opts, callback)
 					table.insert(prompts, opts.prompt)
@@ -34,7 +35,17 @@ local T = MiniTest.new_set({
 					elseif command[1] == "gh" and command[3] == "clone" then
 						vim.fn.mkdir(command[5], "p")
 					end
-					callback({ code = code, stdout = stdout, stderr = stderr })
+					local line = calls[#calls]
+					local function finish()
+						if failing and line:find(failing, 1, true) then
+							code, stderr = 1, "refused"
+						end
+						callback({ code = code, stdout = stdout, stderr = stderr })
+					end
+					if holding and line:find(holding, 1, true) then
+						return table.insert(held, finish)
+					end
+					finish()
 				end
 				git = require("neoplane.git")
 				function ensure(project)
@@ -44,6 +55,22 @@ local T = MiniTest.new_set({
 					end)
 					assert(vim.wait(1000, function() return done end))
 					return result
+				end
+				results = {}
+				function start(name, method, arg)
+					git[method](arg, function(result)
+						assert(results[name] == nil, name)
+						results[name] = { result }
+					end)
+				end
+				function await(count)
+					assert(vim.wait(1000, function() return vim.tbl_count(results) == count end), vim.inspect(results))
+				end
+				function await_held(wanted)
+					assert(vim.wait(1000, function() return #held == wanted end), vim.inspect(calls))
+				end
+				function count(pattern)
+					return #vim.tbl_filter(function(call) return call:find(pattern, 1, true) ~= nil end, calls)
 				end
 			]])
 		end,
@@ -108,6 +135,179 @@ T["a failed lookup fails project and worktree preparation without prompting"] = 
 		assert(not vim.uv.fs_stat(vim.fs.joinpath(projects, "sample")))
 	]])
 end
+
+T["concurrent starts share one lookup and clone"] = function()
+	child.lua([=[
+		upstream = ""
+		for name = 1, 3 do
+			start(name, "ensure_project", "sample")
+		end
+		await(3)
+		local checkout = vim.fs.joinpath(projects, "sample", "main")
+		for name = 1, 3 do
+			assert(results[name][1] == checkout, vim.inspect(results))
+		end
+		assert(count("gh repo view") == 1 and count("gh repo clone") == 1 and count(" push ") == 1, vim.inspect(calls))
+		assert(#notifications == 0, vim.inspect(notifications))
+	]=])
+end
+
+T["concurrent starts all fail with the shared attempt"] = MiniTest.new_set({
+	parametrize = { { "gh repo view" }, { "gh repo clone" }, { " push " } },
+}, {
+	test = function(command)
+		child.lua([=[
+			upstream, failing = "", ...
+			start("project", "ensure_project", "sample")
+			start("default", "ensure_worktree", vim.fs.joinpath(projects, "sample", "main"))
+			start("feature", "ensure_worktree", vim.fs.joinpath(projects, "sample", "feature"))
+			await(3)
+			assert(results.project[1] == nil, vim.inspect(results))
+			assert(results.default[1] == false and results.feature[1] == false, vim.inspect(results))
+			assert(count("gh repo view") == 1, vim.inspect(calls))
+			assert(#notifications == 1, vim.inspect(notifications))
+			assert(count("worktree add") == 0, vim.inspect(calls))
+		]=], { command })
+	end,
+})
+
+T["a start arriving during the clone waits for its outcome"] = function()
+	child.lua([=[
+		upstream, holding, failing = "", " push ", " push "
+		local main = vim.fs.joinpath(projects, "sample", "main")
+		start("first", "ensure_project", "sample")
+		await_held(1)
+		assert(vim.uv.fs_stat(main))
+		start("project", "ensure_project", "sample")
+		start("default", "ensure_worktree", main)
+		assert(vim.tbl_isempty(results), vim.inspect(results))
+		held[1]()
+		await(3)
+		assert(results.first[1] == nil and results.project[1] == nil, vim.inspect(results))
+		assert(results.default[1] == false, vim.inspect(results))
+	]=])
+end
+
+T["an existing worktree does not wait for another start's attempt"] = function()
+	child.lua([=[
+		holding = "gh repo view"
+		local develop = vim.fs.joinpath(projects, "sample", "develop")
+		local feature = vim.fs.joinpath(projects, "sample", "feature")
+		vim.fn.mkdir(develop, "p")
+		vim.fn.mkdir(feature, "p")
+		start("new", "ensure_worktree", vim.fs.joinpath(projects, "sample", "new"))
+		await_held(1)
+		start("develop", "ensure_worktree", develop)
+		start("feature", "ensure_worktree", feature)
+		assert(results.develop and results.develop[1] == true, vim.inspect(results))
+		assert(results.feature and results.feature[1] == true, vim.inspect(results))
+		assert(results.new == nil, vim.inspect(results))
+		held[1]()
+		await(3)
+		assert(results.new[1] == false, vim.inspect(results))
+	]=])
+end
+
+T["a default checkout that appears during a lookup is used at once"] = function()
+	child.lua([=[
+		holding = "gh repo view"
+		start("first", "ensure_project", "sample")
+		await_held(1)
+		local main = vim.fs.joinpath(projects, "sample", "main")
+		vim.fn.mkdir(main, "p")
+		start("later", "ensure_project", "sample")
+		assert(results.later and results.later[1] == main, vim.inspect(results))
+		held[1]()
+		await(2)
+	]=])
+end
+
+T["only the branch being cloned waits, whatever its name"] = function()
+	child.lua([=[
+		upstream, holding, failing = "develop", "gh repo clone", "gh repo clone"
+		local develop = vim.fs.joinpath(projects, "sample", "develop")
+		local feature = vim.fs.joinpath(projects, "sample", "feature")
+		vim.fn.mkdir(feature, "p")
+		start("first", "ensure_project", "sample")
+		await_held(1)
+		assert(vim.uv.fs_stat(develop))
+		start("feature", "ensure_worktree", feature)
+		assert(results.feature and results.feature[1] == true, vim.inspect(results))
+		start("project", "ensure_project", "sample")
+		start("develop", "ensure_worktree", develop)
+		assert(results.project == nil and results.develop == nil, vim.inspect(results))
+		held[1]()
+		await(4)
+		assert(results.first[1] == nil and results.project[1] == nil, vim.inspect(results))
+		assert(results.develop[1] == false, vim.inspect(results))
+		assert(count("gh repo view") == 1, vim.inspect(calls))
+	]=])
+end
+
+T["nothing is remembered after a shared attempt"] = function()
+	child.lua([=[
+		start(1, "ensure_project", "sample")
+		start(2, "ensure_project", "sample")
+		await(2)
+		upstream = "main"
+		assert(ensure("sample") == vim.fs.joinpath(projects, "sample", "main"))
+		assert(count("gh repo view") == 2, vim.inspect(calls))
+	]=])
+end
+
+T["different projects are obtained independently"] = function()
+	child.lua([=[
+		upstream = "main"
+		start("sample", "ensure_project", "sample")
+		start("other", "ensure_project", "other")
+		await(2)
+		assert(results.sample[1] == vim.fs.joinpath(projects, "sample", "main"), vim.inspect(results))
+		assert(results.other[1] == vim.fs.joinpath(projects, "other", "main"), vim.inspect(results))
+		assert(count("gh repo view") == 2 and count("gh repo clone") == 2, vim.inspect(calls))
+	]=])
+end
+
+T["concurrent starts add each wanted worktree once"] = function()
+	child.lua([=[
+		upstream, holding = "main", "worktree add"
+		local feature = vim.fs.joinpath(projects, "sample", "feature")
+		start("first", "ensure_worktree", feature)
+		start("same", "ensure_worktree", feature)
+		start("other", "ensure_worktree", vim.fs.joinpath(projects, "sample", "other"))
+		await_held(2)
+		vim.fn.mkdir(feature, "p")
+		start("late", "ensure_worktree", feature)
+		vim.wait(50)
+		assert(vim.tbl_isempty(results), vim.inspect(results))
+		for _, finish in ipairs(held) do
+			finish()
+		end
+		await(4)
+		for name, result in pairs(results) do
+			assert(result[1] == true, name)
+		end
+		assert(count("gh repo clone") == 1 and count("worktree add") == 2, vim.inspect(calls))
+	]=])
+end
+
+T["a raising callback leaves no start waiting"] = MiniTest.new_set({ parametrize = { { 1 }, { 2 } } }, {
+	test = function(raising)
+		child.lua([=[
+			local raising = ...
+			upstream = "main"
+			local reached = {}
+			for name = 1, 3 do
+				git.ensure_project("sample", function()
+					reached[name] = true
+					assert(name ~= raising, "raised by a callback")
+				end)
+			end
+			assert(vim.wait(1000, function() return vim.tbl_count(reached) == 3 end), vim.inspect(reached))
+			assert(vim.v.errmsg:find("raised by a callback", 1, true), vim.v.errmsg)
+			assert(count("gh repo clone") == 1, vim.inspect(calls))
+		]=], { raising })
+	end,
+})
 
 T["ensure_worktree creates the project before adding the worktree"] = function()
 	child.lua([[
