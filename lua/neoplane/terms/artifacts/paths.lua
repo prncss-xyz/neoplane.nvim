@@ -323,8 +323,8 @@ function M.link(checkout, folder, source)
 			return
 		end
 	end
-	vim.fn.system({ "git", "-C", checkout, "config", "--local", "--add", key, value })
-	assert(vim.v.shell_error == 0, "Failed to link checkout to artifacts")
+	local output = vim.fn.system({ "git", "-C", checkout, "config", "--local", "--add", key, value })
+	assert(vim.v.shell_error == 0, "Failed to link checkout to artifacts: " .. vim.trim(output))
 end
 
 function M.folders(project, branch)
