@@ -168,6 +168,7 @@ vim.api.nvim_create_autocmd("ExitPre", {
 ---@field retired? boolean whether the kill skips `on_failure`
 ---@field outcome_claimed? boolean whether its `on_success` or `on_failure` was called, or its `on_failure` is about to be; a kill does not call `on_failure` then
 ---@field dismissed? boolean whether a kill dismisses the term, until a requested restart goes ahead
+---@field output? table the reader of its buffer for `on_success`, when the term has one
 
 ---@return neoplane.Job
 local function unstarted_job()
@@ -211,7 +212,7 @@ local function report_failed_end(term, exit_code, reason)
 end
 
 ---@class neoplane.TermOpts
----@field on_success? fun(output: table) called with an output reader when the job exits with code 0, unless a kill made while that exit is reported calls `on_failure`
+---@field on_success? fun(output: table) called with an output reader when the job exits with code 0, unless a kill made while that exit is reported calls `on_failure`. When the buffer is deleted before the call, the reader returns the output it held then
 ---@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, whose status is `killed` rather than `failure` when the job was still running; `reason` is set when the job could not start. A job gets at most one call of `on_success` or `on_failure`
 
 ---@param opts neoplane.TermOpts|table
@@ -319,6 +320,11 @@ end
 ---@return neoplane.Job
 function Term:register_job(terminal, job_id)
 	local job = { id = job_id, bufnr = terminal.bufnr, started_at = vim.uv.hrtime() }
+	if self.on_success then
+		job.output = require("neoplane.terms.output").reader(job.bufnr, function()
+			return not job.outcome_claimed and (job.exit_status or 0) == 0
+		end)
+	end
 	self.job = job
 	self.jobs[job_id] = job
 	self.follow_up = nil
@@ -692,7 +698,7 @@ function Term:on_exit(terminal, job_id, exit_code)
 	if not job.outcome_claimed then
 		job.outcome_claimed = true
 		if self.on_success then
-			self.on_success(require("neoplane.terms.output").reader(terminal.bufnr))
+			self.on_success(job.output)
 		end
 	end
 end

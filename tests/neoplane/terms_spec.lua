@@ -270,7 +270,7 @@ T["ending a term"] = MiniTest.new_set({
 				}
 				terms.raise_panel()
 				function start(opts)
-					terms.start(vim.tbl_extend("force", {
+					local definition = vim.tbl_extend("force", {
 						key = "job",
 						cmd = "cat; sleep 1",
 						cmd_expanded = true,
@@ -281,7 +281,9 @@ T["ending a term"] = MiniTest.new_set({
 							table.insert(log, "on_failure " .. tostring(code))
 							if on_failure then on_failure() end
 						end,
-					}, opts or {}))
+					}, opts or {})
+					definition.on_failure = definition.on_failure or nil
+					terms.start(definition)
 					vim.wait(20)
 					return last
 				end
@@ -310,6 +312,18 @@ T["ending a term"] = MiniTest.new_set({
 				function expect(actual, expected)
 					assert(vim.deep_equal(actual, expected), vim.inspect({ actual = actual, expected = expected }))
 				end
+				reads = {}
+				function read_output(output)
+					table.insert(log, "on_success")
+					table.insert(reads, { output.lines(10), output.last_line() })
+				end
+				function wait_for_line(bufnr, line)
+					assert(vim.wait(3000, function()
+						return vim.tbl_contains(vim.api.nvim_buf_get_lines(bufnr, 0, -1, true), line)
+					end, 5), line .. " missing")
+				end
+				print_lines = "echo one; echo two; "
+				exit_on_hangup = "trap 'exit 0' HUP; " .. print_lines .. "while :; do sleep 0.02; done"
 				quit_slowly = "trap 'sleep 0.2; exit 5' HUP; while :; do sleep 0.02; done"
 				exit_with = "read -r code || sleep 1; exit $code"
 				vim.v.errmsg = ""
@@ -1060,6 +1074,109 @@ T["ending a term"]["a running job whose exit is handled while its buffer closes 
 	]==],
 		{ action, exit_policy }
 	)
+end
+
+T["ending a term"]["on_success reads the output of a buffer deleted before it runs"] = MiniTest.new_set({
+	parametrize = {
+		{ "kill", false },
+		{ "retire", false },
+		{ "retire", true },
+		{ "delete", false },
+		{ "delete", true },
+		{ "restart", false },
+		{ "restart", true },
+		{ "kill and refocus", false },
+	},
+})
+T["ending a term"]["on_success reads the output of a buffer deleted before it runs"]["from a status callback"] = function(
+	action,
+	with_failure
+)
+	child.lua(
+		[==[
+		local action, with_failure = ...
+		local opts = { cmd = print_lines .. exit_with, on_success = read_output }
+		if not with_failure then opts.on_failure = false end
+		local item = start(opts)
+		local bufnr = item.term.terminal.bufnr
+		local function wait_for_next_job()
+			wait_for("create")
+			wait_for_line(item.term.terminal.bufnr, "other")
+		end
+		on_status = function()
+			on_status = nil
+			item.term.terminal.cmd = "echo other; exec cat"
+			if action == "delete" then
+				close(item)
+			elseif action == "restart" then
+				item.term:restart()
+				wait_for_next_job()
+			else
+				item.term:kill(action == "retire")
+				vim.wait(100)
+				if action == "kill and refocus" then
+					item.term:focus()
+					wait_for_next_job()
+				end
+			end
+			assert(not vim.api.nvim_buf_is_valid(bufnr))
+		end
+		log = {}
+		finish(item, 0)
+		wait_for("on_success")
+		vim.wait(50)
+		expect({ logged("on_success"), logged("on_failure 0") }, { 1, 0 })
+		expect(reads, { { { "one", "two", "0" }, "0" } })
+	]==],
+		{ action, with_failure }
+	)
+end
+
+T["ending a term"]["on_success reads the output of a running job whose buffer closed"] = MiniTest.new_set({
+	parametrize = {
+		{ "bdelete!", "keep" },
+		{ "bwipeout!", "keep" },
+		{ "bunload!", "keep" },
+		{ "noautocmd bdelete!", "keep" },
+		{ "bdelete!", "restart" },
+		{ "noautocmd bdelete!", "restart" },
+	},
+})
+T["ending a term"]["on_success reads the output of a running job whose buffer closed"]["when it exits with code 0"] = function(
+	how,
+	exit_policy
+)
+	child.lua(
+		[==[
+		local how, exit_policy = ...
+		local cmd = exit_on_hangup
+		if exit_policy == "restart" then
+			cmd = "if test -e again; then " .. cmd .. "; fi; touch again; echo first; exit 3"
+		end
+		local item = start({ cmd = cmd, exit_policy = exit_policy, on_success = read_output })
+		assert(vim.wait(3000, function() return item.term.terminal:has_buffer() end, 5))
+		wait_for_line(item.term.terminal.bufnr, "two")
+		log = {}
+		close(item, how)
+		wait_for("on_success")
+		vim.wait(50)
+		expect(log, { "status killed ended", "detach", "on_success" })
+		expect(reads, { { { "one", "two" }, "two" } })
+	]==],
+		{ how, exit_policy }
+	)
+end
+
+T["ending a term"]["on_success reads the output of a buffer closed by TermClose"] = function()
+	child.lua([==[
+		local item
+		vim.api.nvim_create_autocmd("TermClose", { once = true, callback = function() close(item) end })
+		item = start({ cmd = print_lines .. exit_with, on_success = read_output })
+		wait_for_line(item.term.terminal.bufnr, "two")
+		finish(item, 0)
+		wait_for("on_success")
+		expect(reads, { { { "one", "two", "0" }, "0" } })
+	]==])
 end
 
 local reports = { "working", "on_status working", "blocked", "on_status blocked" }
