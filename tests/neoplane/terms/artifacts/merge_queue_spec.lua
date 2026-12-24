@@ -253,6 +253,14 @@ T["queue"] = MiniTest.new_set({
 				end
 				auto = require("neoplane.terms.artifacts.auto")
 				queue = require("neoplane.terms.artifacts.merge_queue")
+				tasks.refresh = function() end
+				function select_mode(mode)
+					local select = vim.ui.select
+					vim.ui.select = function(_, _, callback) callback(mode) end
+					auto.auto_trigger_next()
+					vim.ui.select = select
+				end
+				select_mode("merge")
 				function check()
 					auto.check(tasks.get())
 				end
@@ -484,6 +492,45 @@ T["queue"]["a dirty worktree holds its task and polling starts it once clean"] =
 		assert(started[2].cwd == worktree, started[2].cwd)
 		assert(not timers[1].running and timers[1].closed, vim.inspect(timers))
 		assert(#errors() == 0, vim.inspect(notifications))
+	]])
+end
+
+T["queue"]["off starts no merge from a check, a poll or the end of another merge, and keeps the queue up to date"] = function()
+	child.lua([[
+		local one = folder_task("sample", "one")
+		local two = folder_task("sample", "two")
+		local other = folder_task("other", "feature")
+		local other_main = vim.fs.joinpath(projects, "other", "main")
+		index = { one, two, other }
+		mark(one, nil, 100)
+		mark(two, nil, 200)
+		mark(other, nil, 300)
+		select_mode("off")
+		check()
+		assert(#started == 0 and #vacated == 0 and vim.uv.fs_stat(lock) == nil, vim.inspect(started))
+		assert(queue.state(indexed(one)).state == "waiting" and queue.blocks_writable("sample"))
+
+		dirty[other_main] = true
+		select_mode("merge")
+		check()
+		assert(#started == 1 and started[1].task_path == one.path, vim.inspect(started))
+		assert(queue.state(indexed(other)).reason == "held: dirty " .. other_main)
+		select_mode("off")
+		assert(queue.state(indexed(one)).state == "running")
+		dirty[other_main] = nil
+		assert(timers[1].running)
+		timers[1].callback()
+		assert(vim.wait(200, function() return queue.state(indexed(other)).reason == nil end))
+		assert(#started == 1 and queue.state(indexed(other)).state == "waiting", vim.inspect(started))
+		started[1].on_success(output(hash))
+		assert(vim.deep_equal(vim.fn.readfile(vim.fs.joinpath(one.cwd, "merged.txt")), { hash }))
+		vim.wait(50)
+		check()
+		assert(#started == 1 and queue.state(indexed(two)).state == "waiting", vim.inspect(started))
+		assert(queue.blocks_writable("sample") and #errors() == 0, vim.inspect(notifications))
+		select_mode("max")
+		check()
+		assert(#started == 3 and started[2].task_path == two.path, vim.inspect(started))
 	]])
 end
 

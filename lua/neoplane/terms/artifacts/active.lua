@@ -1,90 +1,24 @@
 local M = {}
 
+---Active tasks by task file. An owner is a term or a launch reserving its task; its value tells whether it is busy: its
+---job runs or is still being prepared.
+---@type table<string, { project: string, owners: table<table, boolean> }>
 local tasks = {}
-local projects = {}
 local listeners = {}
 local auto_owners = {}
 local auto_step_listeners = {}
 
-local function notify()
-	for listener in pairs(listeners) do
-		listener()
-	end
-end
-
----@param path string task file the terminal's step belongs to
----@param project string
----@param owner table terminal item; a task stays active while any owner remains. An owner with `auto_step` set also counts toward `auto_step_count` until removed.
-function M.add(path, project, owner)
-	if owner.auto_step then
-		auto_owners[owner] = true
-	end
-	local entry = tasks[path]
-	if entry == nil then
-		entry = { project = project, owners = {} }
-		tasks[path] = entry
-		projects[project] = (projects[project] or 0) + 1
-	end
-	local fresh = next(entry.owners) == nil
-	entry.owners[owner] = true
-	if fresh then
-		notify()
-	end
-end
-
----Stop counting `owner` toward `auto_step_count`; its task stays active.
----@param owner table
-function M.release_auto_step(owner)
-	if auto_owners[owner] then
-		auto_owners[owner] = nil
-		for listener in pairs(auto_step_listeners) do
-			listener()
-		end
-	end
-end
-
----@param path string
----@param owner table
-function M.remove(path, owner)
-	local entry = tasks[path]
-	if entry == nil or not entry.owners[owner] then
-		return
-	end
-	entry.owners[owner] = nil
-	M.release_auto_step(owner)
-	if next(entry.owners) == nil then
-		tasks[path] = nil
-		projects[entry.project] = projects[entry.project] > 1 and projects[entry.project] - 1 or nil
-		notify()
-	end
-end
-
-function M.rollback(path, owner, report)
-	local entry = tasks[path]
-	local had_auto_step = auto_owners[owner] ~= nil
-	auto_owners[owner] = nil
-	local removed_task = false
-	if entry and entry.owners[owner] then
-		entry.owners[owner] = nil
-		if next(entry.owners) == nil then
-			tasks[path] = nil
-			projects[entry.project] = projects[entry.project] > 1 and projects[entry.project] - 1 or nil
-			removed_task = true
-		end
-	end
-	local function inform(subscribers)
-		for listener in pairs(subscribers) do
+---@param report? fun(err: any) handles an error a listener raises, which otherwise propagates
+local function inform(subscribers, report)
+	for listener in pairs(subscribers) do
+		if report then
 			local ok, err = pcall(listener)
 			if not ok then
 				report(err)
 			end
+		else
+			listener()
 		end
-	end
-	if had_auto_step then
-		inform(auto_step_listeners)
-	end
-	if removed_task then
-		inform(listeners)
 	end
 end
 
@@ -94,10 +28,82 @@ function M.has(path)
 	return tasks[path] ~= nil
 end
 
----Projects with at least one active task, mapped to how many; do not mutate.
----@return table<string, integer>
-function M.projects()
-	return projects
+---Whether an owner of the task runs or prepares a job.
+---@param path string
+---@return boolean
+function M.is_busy(path)
+	return tasks[path] ~= nil and vim.tbl_contains(vim.tbl_values(tasks[path].owners), true)
+end
+
+---Run `action` on the owners of a task, then notify when that changed whether it is active or busy.
+local function change(path, action, report)
+	local had, busy = M.has(path), M.is_busy(path)
+	action()
+	if M.has(path) ~= had or M.is_busy(path) ~= busy then
+		inform(listeners, report)
+	end
+end
+
+---@param path string task file the owner belongs to
+---@param project string
+---@param owner table term item, or launch reserving the task before its term exists. The task stays active while any owner remains, busy or not. An owner with `auto_step` set also counts toward `auto_step_count` until released.
+function M.add(path, project, owner)
+	if owner.auto_step then
+		auto_owners[owner] = true
+	end
+	change(path, function()
+		tasks[path] = tasks[path] or { project = project, owners = {} }
+		tasks[path].owners[owner] = true
+	end)
+end
+
+---@param path string
+---@param owner table
+---@param busy boolean
+function M.set_busy(path, owner, busy)
+	if tasks[path] and tasks[path].owners[owner] ~= nil then
+		change(path, function()
+			tasks[path].owners[owner] = busy
+		end)
+	end
+end
+
+---Stop counting `owner` toward `auto_step_count`; its task stays active.
+---@param owner table
+---@param report? fun(err: any)
+function M.release_auto_step(owner, report)
+	if auto_owners[owner] then
+		auto_owners[owner] = nil
+		inform(auto_step_listeners, report)
+	end
+end
+
+---@param path string
+---@param owner table
+---@param report? fun(err: any) handles an error a listener raises, which otherwise propagates
+function M.remove(path, owner, report)
+	if tasks[path] and tasks[path].owners[owner] ~= nil then
+		change(path, function()
+			tasks[path].owners[owner] = nil
+			if next(tasks[path].owners) == nil then
+				tasks[path] = nil
+			end
+			M.release_auto_step(owner, report)
+		end, report)
+	end
+end
+
+---What the active tasks take, whatever started them: `count` tasks, and the projects and scopes that hold one.
+---@return { count: integer, projects: table<string, true>, scopes: table<string, true> }
+function M.occupancy()
+	local paths = require("neoplane.terms.artifacts.paths")
+	local result = { count = 0, projects = {}, scopes = {} }
+	for path, entry in pairs(tasks) do
+		result.count = result.count + 1
+		result.projects[entry.project] = true
+		result.scopes[paths.scope(path, entry.project)] = true
+	end
+	return result
 end
 
 ---Terminals started by step-level auto triggers that have not detached or finished.
@@ -115,7 +121,7 @@ function M.subscribe_auto_steps(listener)
 	end
 end
 
----@param listener fun()
+---@param listener fun() called when a task becomes active, busy, idle or free
 ---@return fun() unsubscribe
 function M.subscribe(listener)
 	listeners[listener] = true

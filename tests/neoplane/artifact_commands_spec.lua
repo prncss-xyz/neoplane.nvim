@@ -826,7 +826,7 @@ T["preparing steps are visible, inert, active, and launch only once"] = function
 		}
 		commands.run(vim.deepcopy(definition))
 		assert(#items() == 1 and items()[1].status == "preparing")
-		assert(active.has(task) and active.projects().sample == 1)
+		assert(active.has(task) and active.occupancy().count == 1)
 		local number = items()[1].instance_count
 		local query = { instance_count = number }
 		terms.focus(query)
@@ -847,7 +847,7 @@ T["preparing steps are visible, inert, active, and launch only once"] = function
 		middleware_ready()
 		assert(spawned == 1 and focused == 1)
 		assert(#items() == 1 and items()[1].status == "idle" and items()[1].instance_count == number)
-		assert(active.has(task) and active.projects().sample == 1)
+		assert(active.has(task) and active.occupancy().count == 1)
 		local retry = vim.deepcopy(definition)
 		retry.name = "retry:feature"
 		commands.run(vim.deepcopy(retry))
@@ -856,13 +856,13 @@ T["preparing steps are visible, inert, active, and launch only once"] = function
 		vim.notify = function(message) failure = message end
 		middleware_ready("Could not prepare agent")
 		assert(failure == "Could not prepare agent" and #items() == 1)
-		assert(active.projects().sample == 1)
+		assert(active.occupancy().count == 1)
 		retry.confirm = true
 		package.loaded["neoplane.helpers.confirm"] = function(_, callback) callback(false) end
 		commands.run(vim.deepcopy(retry))
 		project_ready("/projects/sample/main")
 		assert(#items() == 1 and spawned == 1)
-		assert(active.projects().sample == 1)
+		assert(active.occupancy().count == 1)
 		local opened
 		package.loaded["neoplane.config"].create = function(path) opened = path end
 		package.loaded["neoplane.helpers.project_file"] = { get_project_file = function() return cwd .. "/README.md" end }

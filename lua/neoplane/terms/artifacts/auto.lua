@@ -7,28 +7,35 @@ local fired = {}
 ---@type table<string, true>
 local dismissed = {}
 
----@alias neoplane.AutoMode "off"|"series"|"night"|"max"
+---@alias neoplane.AutoMode "off"|"merge"|"project"|"scope"|"max"
 
 ---@type neoplane.AutoMode
 local mode = "off"
+
+---Last tier of new tasks each mode admits, see `tier`. A mode without one starts no task step.
+---@type table<neoplane.AutoMode, integer>
+local admitted_tiers = { project = 1, scope = 2, max = 3 }
+
+---@alias neoplane.TermKiller "off"|"on"
+
+---@type neoplane.TermKiller
+local term_killer = "off"
 
 ---One automatic launch, shared by every term it goes through.
 ---@class neoplane.AutoLaunch
 ---@field path string task file
 ---@field project string
----@field scope string
 ---@field step string
 ---@field terminal? boolean whether the step runs a terminal
 ---@field started? boolean whether a term other than the preparing one was created
----@field held? boolean whether it keeps its slot without ever having run a terminal
+---@field held? boolean whether it keeps its task active for a while without ever having run a terminal
 ---@field failed? boolean
 
----Terms of each launch, mapped to whether they have not ended.
----@type table<neoplane.AutoLaunch, table<table, boolean>>
+---Terms of each launch, ended or not.
+---@type table<neoplane.AutoLaunch, table<table, true>>
 local launches = {}
 local refreshing = 0
 local refresh_scheduled = false
-local watching = false
 local auto_listeners = {}
 
 local function lock_path()
@@ -149,7 +156,29 @@ local function positive_integer_option(name, default)
 	return require("neoplane.helpers.positive_integer")(value, name)
 end
 
----Fire presence-based auto steps for `tasks` and run the merge queue, in the instance holding the auto lock.
+local advance
+
+---Update the merge queue in the instance holding the auto lock, and start its merges unless the mode is `off`. In `off`,
+---an instance that does not hold the lock already leaves it to others.
+local function process_merges(tasks)
+	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
+	local processing = mode ~= "off"
+	if not merge_queue.enabled() then
+		return
+	end
+	local leading
+	if processing then
+		leading = acquire()
+	else
+		leading = holder(lock_path()) == vim.uv.os_getpid()
+	end
+	if leading then
+		merge_queue.evaluate(tasks, processing)
+	end
+end
+
+---Fire presence-based auto steps for `tasks` in the instance holding the auto lock, in every mode, then process the
+---merge queue and start the tasks the mode admits, in that order.
 ---At most `max_parallel_auto_steps` auto-step terminals run at once; a ready step beyond that keeps its unfired mark
 ---and starts in task order once a slot frees.
 ---A writable step refused because its project has a queued or running merge keeps its fired mark as it was.
@@ -157,8 +186,7 @@ end
 function M.check(tasks)
 	local steps = auto_steps()
 	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
-	local merging = merge_queue.enabled()
-	local leading = (#steps > 0 or merging) and acquire()
+	local leading = #steps > 0 and acquire()
 	local limit = positive_integer_option("max_parallel_auto_steps", 4)
 	local active = require("neoplane.terms.artifacts.active")
 	local ordered = vim.list_slice(tasks)
@@ -194,9 +222,27 @@ function M.check(tasks)
 		end
 	end
 	fired = next_fired
-	if leading and merging then
-		merge_queue.evaluate(tasks)
+	process_merges(tasks)
+	advance()
+end
+
+---Reconsider everything `M.check` does for the indexed tasks, without the presence-based steps before `M.start`.
+function M.wake()
+	local tasks = require("neoplane.terms.artifacts.tasks").get()
+	if started then
+		return M.check(tasks)
 	end
+	process_merges(tasks)
+	advance()
+end
+
+---Follow the task index. Every subscription uses `M.wake`, so merges always precede the tasks they compete with.
+local function watch()
+	require("neoplane.terms.artifacts.tasks").subscribe(M.wake)
+	vim.api.nvim_create_autocmd("VimLeavePre", {
+		group = vim.api.nvim_create_augroup("neoterm-auto-lock", { clear = true }),
+		callback = M.release,
+	})
 end
 
 function M.start()
@@ -212,20 +258,9 @@ function M.start()
 			)
 		end
 	end
-	vim.api.nvim_create_autocmd("VimLeavePre", {
-		group = vim.api.nvim_create_augroup("neoterm-auto-lock", { clear = true }),
-		callback = M.release,
-	})
-	local tasks = require("neoplane.terms.artifacts.tasks")
-	tasks.subscribe(function()
-		M.check(tasks.get())
-	end)
-	require("neoplane.terms.artifacts.active").subscribe_auto_steps(function()
-		vim.schedule(function()
-			M.check(tasks.get())
-		end)
-	end)
-	tasks.start()
+	watch()
+	require("neoplane.terms.artifacts.active").subscribe_auto_steps(vim.schedule_wrap(M.wake))
+	require("neoplane.terms.artifacts.tasks").start()
 end
 
 local function auto_file(task, step)
@@ -301,10 +336,8 @@ local function step_selector()
 	return { select = auto_step, resolve = resolve }
 end
 
----Steps auto mode would run, in execution order, before its limits apply; dismissed tasks have none. `checkouts`
----lists every checkout matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
----@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
-function M.upcoming()
+---@param accepts? fun(task: table): boolean leaves a task out before its step is looked up, which reads Git
+local function select_upcoming(accepts)
 	local selector = step_selector()
 	local selected = {}
 	local agent = require("neoplane.agent_selection").default()
@@ -324,10 +357,17 @@ function M.upcoming()
 			}
 		end,
 		require("neoplane.terms.artifacts.tasks").auto_tasks(function(task)
-			selected[task] = selector.select(task)
+			selected[task] = (accepts == nil or accepts(task)) and selector.select(task) or nil
 			return selected[task] ~= nil
 		end)
 	)
+end
+
+---Steps auto mode would run, in task order, before its limits apply; dismissed tasks have none. `checkouts` lists every
+---checkout matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
+---@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
+function M.upcoming()
+	return select_upcoming()
 end
 
 local function run(item, launch)
@@ -359,7 +399,7 @@ local function run_once(item)
 	return item.task
 end
 
----Run the first upcoming auto step once, in any mode. Its terminal counts as a manual one.
+---Run the first upcoming auto step once, in any mode and whatever is active. Its terminal counts as a manual one.
 ---@return table? task
 function M.trigger_next()
 	return run_once(M.upcoming()[1])
@@ -396,12 +436,6 @@ local function stop(reason, report)
 	notify_auto(report)
 end
 
----Scope of `task`: the first directory below its project, or `misc` when it is stored without one.
-local function scope_key(task)
-	local depth = task.flat and #task.parts - 1 or #task.parts
-	return task.project .. "\0" .. (depth >= 2 and task.parts[2] or "misc")
-end
-
 local function paused_paths()
 	local result = {}
 	for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
@@ -410,51 +444,49 @@ local function paused_paths()
 	return result
 end
 
----Launches holding an auto slot, by task file. A launch holds one while it has no term yet or one of its terms has not
----ended; series also keeps it while a term of a paused task exists.
----@return table<string, neoplane.AutoLaunch>
-local function occupied_slots()
-	local retained = mode == "series" and paused_paths() or {}
-	local result = {}
-	for launch, items in pairs(launches) do
-		if next(items) == nil or retained[launch.path] or vim.tbl_contains(vim.tbl_values(items), true) then
-			result[launch.path] = launch
-		end
-	end
-	return result
+---Preference of a new task: 1 in a project without any active task, 2 in such a scope, 3 elsewhere.
+---@param occupancy { projects: table<string, true>, scopes: table<string, true> }
+local function tier(task, occupancy)
+	local scope = require("neoplane.terms.artifacts.paths").scope(task.path, task.project)
+	return not occupancy.projects[task.project] and 1 or not occupancy.scopes[scope] and 2 or 3
 end
 
-local function next_item(occupied)
+---Next step to start: that of an active task that is not busy, which keeps its place whatever the limits, else that of
+---the new task the mode prefers. Tasks of the same preference go in task order.
+local function next_item(limit)
 	local active = require("neoplane.terms.artifacts.active")
-	local scopes = {}
-	local projects = vim.deepcopy(active.projects())
-	for _, launch in pairs(occupied) do
-		scopes[launch.scope] = true
+	local paths = require("neoplane.terms.artifacts.paths")
+	local occupancy = active.occupancy()
+	local function rank(task)
+		return active.has(task.path) and 0 or tier(task, occupancy)
 	end
-	for launch, items in pairs(launches) do
-		if next(items) == nil then
-			projects[launch.project] = true
+	local last_rank = occupancy.count < limit and admitted_tiers[mode] or 0
+	local best
+	for _, item in
+		ipairs(select_upcoming(function(task)
+			return paths.is_in_project(task.path) and not active.is_busy(task.path) and rank(task) <= last_rank
+		end))
+	do
+		if best == nil or rank(item.task) < rank(best.task) then
+			best = item
 		end
 	end
-	local eligible = vim.tbl_filter(function(item)
-		return not occupied[item.task.path]
-			and not active.has(item.task.path)
-			and (mode == "max" or not scopes[scope_key(item.task)])
-	end, M.upcoming())
-	return vim.iter(eligible):find(function(item)
-		return not projects[item.task.project]
-	end) or eligible[1]
+	return best
 end
-
-local advance
 
 local function fail(launch, reason, report)
 	launch.failed = true
 	stop(string.format("step %s of %s: %s", launch.step, launch.path, reason), report)
 end
 
+---Forget `launch`, which stops occupying its task apart from its terms.
+local function release(launch, report)
+	launches[launch] = nil
+	require("neoplane.terms.artifacts.active").remove(launch.path, launch, report)
+end
+
 ---Release a launch left without any term. A launch that never had one is a failure when its step runs a terminal;
----otherwise it keeps its slot for a while, so that a step that changed nothing does not run again at once.
+---otherwise it keeps its task active for a while, so that a step that changed nothing does not run again at once.
 local function settle(launch, report)
 	local items = launches[launch]
 	if items == nil or next(items) ~= nil then
@@ -464,31 +496,31 @@ local function settle(launch, report)
 		fail(launch, "no terminal started", report)
 	end
 	if launch.started or launch.failed then
-		launches[launch] = nil
+		release(launch, report)
 	elseif not launch.held then
 		launch.held = true
 		vim.defer_fn(function()
-			launches[launch] = nil
-			advance()
+			release(launch)
 		end, 30000)
 	end
 end
 
+---Run the step of `item`, whose task is active from now on: by the launch until a term of it starts a job, then by
+---that term.
 local function start(item)
-	local launch = {
-		path = item.task.path,
-		project = item.task.project,
-		scope = scope_key(item.task),
-		step = item.step.name,
-	}
+	local launch = { path = item.task.path, project = item.task.project, step = item.step.name }
 	launches[launch] = {}
-	local ok, err = pcall(run, item, launch)
+	local ok, err = pcall(function()
+		require("neoplane.terms.artifacts.active").add(launch.path, launch.project, launch)
+		run(item, launch)
+	end)
 	if not ok then
 		fail(launch, tostring(err))
 	end
 	settle(launch)
 end
 
+---End the terms auto mode started for tasks waiting for a human or another task.
 local function retire_paused()
 	local paused_tasks = paused_paths()
 	for launch, items in pairs(launches) do
@@ -500,22 +532,22 @@ local function retire_paused()
 	end
 end
 
+---Let the term killer end terms, then start the tasks the mode admits, unless the index is about to be refreshed.
 advance = function()
-	if mode == "off" or refreshing > 0 then
+	if refreshing > 0 then
+		return
+	end
+	if term_killer == "on" then
+		retire_paused()
+	end
+	if not admitted_tiers[mode] then
 		return
 	end
 	local limit = positive_integer_option("max_parallel_flows")
-	if M.is_unattended() then
-		retire_paused()
-	end
 	local launched = false
-	while mode ~= "off" do
-		local occupied = occupied_slots()
-		if vim.tbl_count(occupied) >= limit then
-			break
-		end
+	while admitted_tiers[mode] do
 		local ok, result = pcall(function()
-			local item = next_item(occupied)
+			local item = next_item(limit)
 			if item then
 				start(item)
 			end
@@ -534,10 +566,11 @@ advance = function()
 	end
 end
 
----Advance once the task index reflects what is on disk now, such as what an ended term just wrote.
+---Advance once the task index reflects what is on disk now, such as what an ended term just wrote. The refreshed index
+---wakes its subscribers first, so the merges it allows have started by then.
 local function reconsider(report)
 	notify_auto(report)
-	if mode == "off" or refresh_scheduled then
+	if mode == "off" and term_killer == "off" or refresh_scheduled then
 		return
 	end
 	refresh_scheduled = true
@@ -560,10 +593,11 @@ function M.track(event, item)
 	if event.type == "create" then
 		launches[launch] = launches[launch] or {}
 		launches[launch][item] = true
-		launch.started = launch.started or item.status ~= "preparing"
-	elseif launches[launch] == nil then
-		return
-	elseif event.type == "detach" then
+		if item.status ~= "preparing" then
+			launch.started = true
+			require("neoplane.terms.artifacts.active").remove(launch.path, launch)
+		end
+	elseif event.type == "detach" and launches[launch] then
 		if event.dismissed then
 			dismissed[launch.path] = true
 		end
@@ -572,8 +606,6 @@ function M.track(event, item)
 			fail(launch, event.failure)
 		end
 		settle(launch)
-	elseif event.ended then
-		launches[launch][item] = false
 	else
 		return
 	end
@@ -591,30 +623,27 @@ function M.rollback(item, report)
 	if not ok then
 		report(err)
 	end
-	if next(items) == nil and (launch.started or launch.failed) then
-		launches[launch] = nil
-	end
 	ok, err = pcall(reconsider, report)
 	if not ok then
 		report(err)
 	end
 end
 
-local function set_mode(value)
-	mode = value
-	if not watching then
-		watching = true
-		require("neoplane.terms.artifacts.tasks").subscribe(advance)
-	end
-	reconsider()
+---Select one of `values` with `vim.ui.select`, then apply it at once; cancelling changes nothing.
+local function pick(prompt, values, apply)
+	vim.ui.select(values, { prompt = prompt }, function(choice)
+		if choice then
+			apply(choice)
+			watch()
+			reconsider()
+		end
+	end)
 end
 
 ---Select the auto mode with `vim.ui.select`; cancelling keeps the current one.
 function M.auto_trigger_next()
-	vim.ui.select({ "off", "series", "night", "max" }, { prompt = "Auto mode: " }, function(choice)
-		if choice then
-			set_mode(choice)
-		end
+	pick("Auto mode: ", { "off", "merge", "project", "scope", "max" }, function(choice)
+		mode = choice
 	end)
 end
 
@@ -629,11 +658,17 @@ function M.is_enabled()
 	return mode ~= "off"
 end
 
----Whether auto mode runs without a human around: it ends the terms of tasks waiting for one and accepts the confirm
----prompts of the steps it starts.
----@return boolean
-function M.is_unattended()
-	return mode == "night" or mode == "max"
+---Select with `vim.ui.select` whether the term killer ends the terms auto mode started once their task is in review or
+---blocked, in every mode; cancelling keeps the current choice.
+function M.select_term_killer()
+	pick("Term killer: ", { "off", "on" }, function(choice)
+		term_killer = choice
+	end)
+end
+
+---@return neoplane.TermKiller
+function M.term_killer()
+	return term_killer
 end
 
 function M.auto_status()
@@ -641,15 +676,14 @@ function M.auto_status()
 		return
 	end
 	local active = require("neoplane.terms.artifacts.active")
-	local occupied = occupied_slots()
 	local names = {}
 	for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
-		if active.has(task.path) or occupied[task.path] then
+		if active.has(task.path) then
 			table.insert(names, table.concat(task.parts, "/"))
 		end
 	end
 	if #names == 0 then
-		return "waiting for new tasks"
+		return mode == "merge" and "waiting for new merges" or "waiting for new tasks"
 	end
 	return "waiting for task " .. table.concat(names, ", ")
 end

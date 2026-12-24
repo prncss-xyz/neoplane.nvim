@@ -221,6 +221,8 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		detect_urls = opts.detect_urls,
 		min_runtime = min_runtime or 0,
 		start_failed = false,
+		replacing_job = false,
+		awaiting_restart = false,
 		job = unstarted_job(),
 		---@type table<integer, neoplane.Job|false> false once the exit was handled
 		jobs = {},
@@ -492,6 +494,7 @@ function Term:attach_status(terminal)
 	end
 	local reported_gone = self.attached_bufnr ~= nil or self.start_failed
 	self.attached_bufnr = terminal.bufnr
+	self.awaiting_restart = false
 	self:clear_osc()
 	self.attachment_generation = self.attachment_generation + 1
 	local generation = self.attachment_generation
@@ -552,7 +555,8 @@ function Term:on_detach()
 			self:report_result(job, true, not job.stopped or nil)
 		end
 	end, function()
-		self.send({ type = "detach", dismissed = dismissed or nil })
+		self.awaiting_restart = self:is_restarting() or self.replacing_job
+		self.send({ type = "detach", dismissed = dismissed or nil, restarting = self.awaiting_restart or nil })
 	end)
 end
 
@@ -575,6 +579,14 @@ function Term:schedule_follow_up(action, automatic_restart)
 	end)
 end
 
+---Report that no job follows a `detach` sent with `restarting`: the restart failed, or a kill replaced it.
+function Term:abandon_restart()
+	if self.awaiting_restart then
+		self.awaiting_restart = false
+		self.send({ type = "restart_failed" })
+	end
+end
+
 ---Restart or end the term as requested, now that `job` has exited.
 ---@param terminal neoplane.Terminal
 ---@param job neoplane.Job
@@ -585,13 +597,19 @@ function Term:follow_request(terminal, job, exit_code)
 		self:schedule_follow_up(function()
 			local reopen = terminal:is_open()
 			self.job = unstarted_job()
-			terminal:shutdown()
-			if reopen then
-				ensure_dir(self.cwd)
-				terminal:open()
-			else
-				terminal:spawn()
-			end
+			self.replacing_job = true
+			run_then(function()
+				terminal:shutdown()
+				if reopen then
+					ensure_dir(self.cwd)
+					terminal:open()
+				else
+					terminal:spawn()
+				end
+			end, function()
+				self.replacing_job = false
+				self:abandon_restart()
+			end)
 		end)
 		return
 	end
@@ -599,6 +617,7 @@ function Term:follow_request(terminal, job, exit_code)
 	self:schedule_follow_up(function()
 		job.request = nil
 		terminal:shutdown()
+		self:abandon_restart()
 		if failed_first_start then
 			self.send({ type = "detach" })
 		end

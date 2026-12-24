@@ -12,23 +12,42 @@ local T = MiniTest.new_set({
 	},
 })
 
-T["a task stays active while any owner remains and counts once per project"] = function()
+T["a task stays active while any owner remains, busy or not, and its scope is qualified by its project"] = function()
 	child.lua([[
+		require("neoplane.config").dirs = { artifacts = "/artifacts" }
 		local active = require("neoplane.terms.artifacts.active")
 		local changes = 0
 		active.subscribe(function() changes = changes + 1 end)
-		local first, second, other = {}, {}, {}
-		active.add("/a/task.md", "alpha", first)
-		active.add("/a/task.md", "alpha", second)
-		active.add("/b/task.md", "alpha", other)
-		assert(active.has("/a/task.md") and active.projects().alpha == 2 and changes == 2)
-		active.remove("/a/task.md", first)
-		assert(active.has("/a/task.md") and changes == 2)
-		active.remove("/a/task.md", second)
-		assert(not active.has("/a/task.md") and active.projects().alpha == 1 and changes == 3)
-		active.remove("/a/task.md", second)
-		active.remove("/b/task.md", other)
-		assert(active.projects().alpha == nil and changes == 4)
+		local function expect(count, projects, scopes, expected_changes)
+			local occupancy = active.occupancy()
+			local actual = { occupancy.count, vim.tbl_keys(occupancy.projects), {}, changes }
+			for scope in pairs(occupancy.scopes) do
+				table.insert(actual[3], (scope:gsub("%z", " ")))
+			end
+			table.sort(actual[2])
+			table.sort(actual[3])
+			assert(vim.deep_equal(actual, { count, projects, scopes, expected_changes }), vim.inspect(actual))
+		end
+		local first, second, other, third = {}, {}, {}, {}
+		local task, unscoped, misc = "/artifacts/alpha/one/a/task.md", "/artifacts/alpha/one.task.md", "/artifacts/beta/misc/b.task.md"
+		active.add(task, "alpha", first)
+		active.add(task, "alpha", second)
+		active.add(unscoped, "alpha", other)
+		active.add(misc, "beta", third)
+		expect(3, { "alpha", "beta" }, { "alpha misc", "alpha one", "beta misc" }, 3)
+		active.set_busy(task, first, false)
+		assert(active.is_busy(task) and changes == 3)
+		active.set_busy(task, second, false)
+		assert(active.has(task) and not active.is_busy(task) and changes == 4)
+		active.remove(task, first)
+		expect(3, { "alpha", "beta" }, { "alpha misc", "alpha one", "beta misc" }, 4)
+		active.remove(task, second)
+		active.remove(task, second)
+		active.set_busy(task, second, true)
+		expect(2, { "alpha", "beta" }, { "alpha misc", "beta misc" }, 5)
+		active.remove(unscoped, other)
+		active.remove(misc, third)
+		expect(0, {}, {}, 7)
 	]])
 end
 

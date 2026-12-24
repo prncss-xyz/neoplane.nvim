@@ -55,7 +55,7 @@ function M.settings()
 	}
 end
 
----Whether the merge queue runs merges: `merge.cmd` is configured.
+---Whether the merge queue can run merges: `merge.cmd` is configured. The auto mode decides whether it does.
 ---@return boolean
 function M.enabled()
 	return M.settings().cmd ~= nil
@@ -184,8 +184,14 @@ local function is_skipped(entry)
 	return skipped[entry.path] == stamp_key(entry.mtime)
 end
 
-local function skip(entry, reason)
+---End the running merge of `entry`, which stops occupying its task apart from the merge term.
+local function end_running(entry)
 	running[entry.path] = nil
+	require("neoplane.terms.artifacts.active").remove(entry.path, entry)
+end
+
+local function skip(entry, reason)
+	end_running(entry)
 	skipped[entry.path] = stamp_key(entry.mtime)
 	vim.notify(
 		string.format("Merge of %s skipped: %s", entry.task.path, reason),
@@ -196,9 +202,7 @@ local function skip(entry, reason)
 end
 
 local function refresh()
-	vim.schedule(function()
-		require("neoplane.terms.artifacts.auto").check(require("neoplane.terms.artifacts.tasks").get())
-	end)
+	vim.schedule(require("neoplane.terms.artifacts.auto").wake)
 end
 
 local function is_hash(text)
@@ -299,7 +303,7 @@ local function finish(entry, settings, vars, output)
 	end
 	local merged = vim.fs.joinpath(entry.task.cwd, "merged.txt")
 	assert(vim.fn.writefile({ line }, merged) == 0, "Could not write " .. merged)
-	running[entry.path] = nil
+	end_running(entry)
 	notify_listeners()
 	if settings.on_success then
 		settings.on_success(vars, output)
@@ -317,6 +321,7 @@ local function expand_cmd(cmd, vars)
 	return apply_template(cmd, vars)
 end
 
+---Start the merge of `entry`, which occupies its task from now on until it ends; its term does so until removed.
 local function launch(entry, settings)
 	local vars = {
 		target_branch = entry.target,
@@ -326,6 +331,7 @@ local function launch(entry, settings)
 	}
 	entry.status = "running"
 	running[entry.path] = entry
+	require("neoplane.terms.artifacts.active").add(entry.path, entry.project, entry)
 	require("neoplane.debug_worktree").start("merge", entry.cwd)
 	local unsaved = require("neoplane.git").unsaved_buffers(entry.cwd)
 	if #unsaved > 0 then
@@ -347,6 +353,8 @@ local function launch(entry, settings)
 		exit_policy = "keep_on_error",
 		artifact_dir = entry.task.cwd,
 		artifact_source = entry.path,
+		task_path = entry.path,
+		task_project = entry.project,
 		on_success = function(output)
 			finish(entry, settings, vars, output)
 		end,
@@ -374,10 +382,12 @@ local function poll(interval)
 	end
 end
 
----Start every merge the scheduler allows for the queued tasks among `tasks`. Call it only in the instance holding
----the auto lock. While a merge is held by a dirty worktree, the queue is re-evaluated every `merge.poll_interval`.
+---Update the queue for `tasks` and, when `processing`, start every merge the scheduler allows. Call it only in the
+---instance holding the auto lock. While a merge is held by a dirty worktree, the queue is re-evaluated every
+---`merge.poll_interval`.
 ---@param tasks table[] indexed tasks
-function M.evaluate(tasks)
+---@param processing boolean
+function M.evaluate(tasks, processing)
 	local settings = M.settings()
 	assert(settings.cmd, "The merge queue requires merge.cmd")
 	local dirty = {}
@@ -395,11 +405,10 @@ function M.evaluate(tasks)
 			end
 		end
 	end)
-	local changed = not vim.deep_equal(held, result.held)
-		or not vim.deep_equal(previous, elsewhere)
-		or #result.start > 0
+	local starting = processing and result.start or {}
+	local changed = not vim.deep_equal(held, result.held) or not vim.deep_equal(previous, elsewhere) or #starting > 0
 	held = result.held
-	for _, entry in ipairs(result.start) do
+	for _, entry in ipairs(starting) do
 		launch(entry, settings)
 	end
 	poll(settings.poll_interval)

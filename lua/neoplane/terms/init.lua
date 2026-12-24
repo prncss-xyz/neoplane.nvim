@@ -159,6 +159,8 @@ local function apply_event(event, item)
 	end
 end
 
+---Keep the task of `item` active from its creation until it detaches, or until the restart that a `detach` with
+---`restarting` announces fails, and busy while its job has not ended.
 local function track_task(event, item)
 	if not item.task_path then
 		return
@@ -166,10 +168,13 @@ local function track_task(event, item)
 	local active = require("neoplane.terms.artifacts.active")
 	if event.type == "create" then
 		active.add(item.task_path, item.task_project, item)
-	elseif event.type == "detach" or event.ended then
+	elseif event.type == "detach" and not event.restarting or event.type == "restart_failed" then
 		active.remove(item.task_path, item)
-	elseif event.type == "status" and (event.value == "success" or event.value == "failure") then
-		active.release_auto_step(item)
+	elseif event.type == "status" then
+		active.set_busy(item.task_path, item, not event.ended)
+		if event.ended or event.value == "success" or event.value == "failure" then
+			active.release_auto_step(item)
+		end
 	end
 	if item.auto_launch then
 		require("neoplane.terms.artifacts.auto").track(event, item)
@@ -230,7 +235,7 @@ local function announce(item, dispose)
 	attempt(apply_event, event, item)
 	if item.task_path then
 		attempt(function()
-			require("neoplane.terms.artifacts.active").rollback(item.task_path, item, report)
+			require("neoplane.terms.artifacts.active").remove(item.task_path, item, report)
 		end)
 		if item.auto_launch then
 			attempt(function()
@@ -387,8 +392,7 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 		report_failure(code, reason)
 	end
 	local on_failure = report_failure and failure or nil
-	local unattended = item.auto_launch and require("neoplane.terms.artifacts.auto").is_unattended()
-	if item.confirm == true and not unattended then
+	if item.confirm == true and not item.auto_launch then
 		return require("neoplane.helpers.confirm")(
 			"Run " .. (item.name or item.key) .. "?",
 			start_guard.wrap(forking, function(confirmed)

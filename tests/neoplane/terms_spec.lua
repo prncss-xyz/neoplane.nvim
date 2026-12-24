@@ -185,7 +185,7 @@ end
 
 T["task tracking"] = MiniTest.new_set()
 
-T["task tracking"]["marks a task active from terminal creation until it exits or detaches"] = function()
+T["task tracking"]["keeps a task active from terminal creation until it detaches, busy until its job ends"] = function()
 	child.lua([[
 		local send
 		local item = { key = "plan", display_name = "plan", dir = "/tmp", task_path = "/a/task.md", task_project = "alpha" }
@@ -208,18 +208,18 @@ T["task tracking"]["marks a task active from terminal creation until it exits or
 		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 		local active = require("neoplane.terms.artifacts.active")
 		require("neoplane.terms").focus({})
-		assert(active.has("/a/task.md") and active.projects().alpha == 1)
+		assert(active.is_busy("/a/task.md"))
 		send({ type = "status", value = "working" })
-		assert(active.has("/a/task.md"))
+		assert(active.is_busy("/a/task.md"))
 		item.auto_step = true
 		send({ type = "create" })
 		assert(active.auto_step_count() == 1)
 		send({ type = "status", value = "failure" })
-		assert(active.has("/a/task.md") and active.auto_step_count() == 0)
+		assert(active.is_busy("/a/task.md") and active.auto_step_count() == 0)
 		send({ type = "status", value = "success", ended = true })
-		assert(not active.has("/a/task.md"))
+		assert(active.has("/a/task.md") and not active.is_busy("/a/task.md"))
 		send({ type = "create" })
-		assert(active.has("/a/task.md"))
+		assert(active.is_busy("/a/task.md"))
 		send({ type = "detach" })
 		assert(not active.has("/a/task.md"))
 	]])
@@ -360,7 +360,7 @@ T["ending a term"]["a running job that is stopped ends as killed"]["whatever it 
 		assert(active.has("/a/task.md") and active.auto_step_count() == holds)
 		local released, inactive = 0, 0
 		active.subscribe_auto_steps(function() released = released + 1 end)
-		active.subscribe(function() inactive = inactive + 1 end)
+		active.subscribe(function() inactive = inactive + (active.has("/a/task.md") and 0 or 1) end)
 		item.term.status_changed_at = 0
 		local windows = case.shown and 1 or #vim.api.nvim_list_wins()
 		local instance_count, at_detach = item.instance_count, nil
@@ -1086,7 +1086,7 @@ T["ending a term"]["a job that exits while it starts keeps its outcome"]["and it
 			wait_for("create")
 		else
 			item = start({ cmd = "exit 3", hidden = false, task_path = "/a/task.md", task_project = "alpha" })
-			assert(not active.has("/a/task.md"))
+			assert(active.has("/a/task.md") and not active.is_busy("/a/task.md"))
 		end
 		wait_for("on_failure 3")
 		vim.wait(20)
@@ -1900,7 +1900,7 @@ T["failed create notification"]["rolls back a fork even when cleanup listeners r
 			name = "failed", cwd = "/tmp", task_path = "/task", task_project = "project", auto_step = true,
 		})
 		assert(not ok and err == "create failed")
-		assert(not active.has("/task") and active.projects().project == nil and active.auto_step_count() == 0)
+		assert(not active.has("/task") and active.auto_step_count() == 0)
 		assert(changes == 1 and #notices == 2)
 		assert(#history.filter(function(item) return item.key == "failed" end) == 0)
 		assert(vim.deep_equal(events, { "detach" }))

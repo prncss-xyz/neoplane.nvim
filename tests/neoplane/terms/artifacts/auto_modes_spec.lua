@@ -42,7 +42,7 @@ local T = MiniTest.new_set({
 							name = "plan",
 							source = "task.md",
 							target = "plan.md",
-							command = { cmd = "read -r code; exit $code # {source}" },
+							command = { cmd = "read -r code; exit $code # {source}", exit_policy = "close" },
 							on_success = function(vars) table.insert(succeeded, vars.name) end,
 						},
 					},
@@ -93,12 +93,14 @@ local T = MiniTest.new_set({
 				function set_status(path, status)
 					write(path, { "---", "status: " .. status, "---" })
 				end
-				function select_mode(mode)
+				local function answer_picker(pick, choice)
 					local select = vim.ui.select
-					vim.ui.select = function(_, _, callback) callback(mode) end
-					auto.auto_trigger_next()
+					vim.ui.select = function(_, _, callback) callback(choice) end
+					pick()
 					vim.ui.select = select
 				end
+				function select_mode(mode) answer_picker(auto.auto_trigger_next, mode) end
+				function select_term_killer(state) answer_picker(auto.select_term_killer, state) end
 				function term_buffers()
 					local result = {}
 					for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
@@ -154,6 +156,58 @@ local T = MiniTest.new_set({
 				function is_active(path)
 					return require("neoplane.terms.artifacts.active").has(vim.fs.joinpath(artifacts, path))
 				end
+				function is_busy(path)
+					return require("neoplane.terms.artifacts.active").is_busy(vim.fs.joinpath(artifacts, path))
+				end
+				function kill(path)
+					for _, term in ipairs(term_buffers()) do
+						if term.path == path then
+							vim.api.nvim_buf_delete(term.bufnr, { force = true })
+						end
+					end
+				end
+				function git(cwd, ...)
+					local output = vim.fn.system({ "git", "-C", cwd, ... })
+					assert(vim.v.shell_error == 0, output)
+					return vim.trim(output)
+				end
+				function init(project)
+					vim.fn.mkdir(checkout(project), "p")
+					git(checkout(project), "init", "-q", "-b", "main")
+					git(checkout(project), "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "x")
+				end
+				function worktree(path)
+					local paths = require("neoplane.terms.artifacts.paths")
+					local source = paths.source(vim.fs.joinpath(artifacts, path))
+					return paths.checkout(source.project, source.branch)
+				end
+				---Queue the task, which has no step left to run, for a merge from its own worktree.
+				function mergeable(path)
+					local folder, main = vim.fs.dirname(path), checkout(vim.split(path, "/")[1])
+					if vim.fn.isdirectory(worktree(path)) == 0 then
+						git(main, "worktree", "add", "-q", "-b", vim.fs.basename(worktree(path)), worktree(path))
+					end
+					write(folder .. "/plan.md")
+					write(folder .. "/mergeable.txt", { git(main, "rev-parse", "HEAD") })
+				end
+				function merge_state(path)
+					local state = require("neoplane.terms.artifacts.merge_queue").state({ path = vim.fs.joinpath(artifacts, path) })
+					return state and state.state
+				end
+				function expect_merge(path, state)
+					assert(vim.wait(3000, function() return merge_state(path) == state end, 5), vim.inspect({ path, merge_state(path), notifications }))
+				end
+				function merge_term(path)
+					local command = ": merge " .. vim.fs.basename(worktree(path)) .. ";"
+					return vim.iter(vim.api.nvim_list_bufs()):find(function(bufnr)
+						return vim.bo[bufnr].buftype == "terminal" and vim.api.nvim_buf_get_name(bufnr):find(command, 1, true)
+					end)
+				end
+				function end_merge(path, code)
+					vim.api.nvim_chan_send(vim.bo[merge_term(path)].channel, code .. "\n")
+				end
+				function occupied() return require("neoplane.terms.artifacts.active").occupancy().count end
+				merge_cmd = ": merge {branch}; read -r code; [ $code = 0 ] && git rev-parse HEAD"
 				replaced = {}
 				function replace(module, name, value)
 					local loaded = require(module)
@@ -206,10 +260,10 @@ T["the picker offers every mode, keeps the mode when cancelled and applies a def
 		end
 		expect_mode("off", false)
 		auto.auto_trigger_next()
-		assert(vim.deep_equal(offered, { "off", "series", "night", "max" }), vim.inspect(offered))
+		assert(vim.deep_equal(offered, { "off", "merge", "project", "scope", "max" }), vim.inspect(offered))
 		choose(nil)
 		expect_mode("off", false)
-		for _, mode in ipairs({ "series", "night", "max" }) do
+		for _, mode in ipairs({ "merge", "project", "scope", "max" }) do
 			local previous = auto.mode()
 			auto.auto_trigger_next()
 			assert(auto.mode() == previous)
@@ -226,24 +280,21 @@ T["the picker offers every mode, keeps the mode when cancelled and applies a def
 	]])
 end
 
-each("fills one slot per scope, unoccupied projects first, within the cap", { "series", "night" }, function(mode)
-	child.lua(
-		[[
+T["scope fills one place per scope of each project, idle projects first, within the cap"] = function()
+	child.lua([[
 		config.max_parallel_flows = 4
 		add("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/two/c/task.md", "beta/one/a/task.md", "gamma/one/a/task.md")
-		select_mode(...)
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md", "alpha/two/c/task.md", "beta/one/a/task.md", "gamma/one/a/task.md")
 		expect_launched("alpha/one/a/task.md", "beta/one/a/task.md", "gamma/one/a/task.md", "alpha/two/c/task.md")
 		add("alpha/three/d/task.md")
 		expect_running("alpha/one/a/task.md", "alpha/two/c/task.md", "beta/one/a/task.md", "gamma/one/a/task.md")
 		finish("alpha/one/a/task.md")
 		expect_running("alpha/one/b/task.md", "alpha/two/c/task.md", "beta/one/a/task.md", "gamma/one/a/task.md")
-	]],
-		{ mode }
-	)
-end)
+	]])
+end
 
-each("starts a new task even when its new scope was already scanned", { "series", "night", "max" }, function(mode)
+each("starts a new task even when its new scope was already scanned", { "scope", "max" }, function(mode)
 	child.lua(
 		[[
 		config.max_parallel_flows = 3
@@ -287,29 +338,29 @@ each("starts a new task even when its new scope was already scanned", { "series"
 	)
 end)
 
-T["leaves slots free when every scope is taken, stays on when idle and resumes with new work"] = function()
+T["leaves capacity free when every scope is taken, stays on when idle and resumes with new work"] = function()
 	child.lua([[
 		config.max_parallel_flows = 3
 		add("alpha/one/a/task.md", "alpha/one/b/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		assert(auto.auto_status() == "waiting for task alpha/one/a", auto.auto_status())
 		finish("alpha/one/a/task.md")
 		expect_running("alpha/one/b/task.md")
 		finish("alpha/one/b/task.md")
 		expect_running()
-		assert(auto.mode() == "series" and auto.auto_status() == "waiting for new tasks", auto.auto_status())
+		assert(auto.mode() == "scope" and auto.auto_status() == "waiting for new tasks", auto.auto_status())
 		add("alpha/one/c/task.md")
 		expect_running("alpha/one/c/task.md")
 	]])
 end
 
-T["series releases a completed task's slot when its live terminal is killed with the auto panel open"] = function()
+T["scope frees a completed task's place when its live terminal is killed with the auto panel open"] = function()
 	child.lua([[
 		add("alpha/one/a/task.md", "alpha/one/b/task.md")
 		require("neoplane.auto_panel").toggle()
 		local panel = vim.api.nvim_get_current_buf()
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		local function shows(expected)
 			local lines = vim.api.nvim_buf_get_lines(panel, 0, -1, false)
@@ -324,122 +375,54 @@ T["series releases a completed task's slot when its live terminal is killed with
 		assert(vim.v.errmsg == "", vim.v.errmsg)
 		expect_running("alpha/one/b/task.md")
 		expect_launched("alpha/one/a/task.md", "alpha/one/b/task.md")
-		assert(not is_active("alpha/one/a/task.md") and auto.mode() == "series")
+		assert(not is_active("alpha/one/a/task.md") and auto.mode() == "scope")
 		assert(vim.wait(1000, function() return shows("●   b  plan  → main") end))
 		assert(not shows("●   a  plan  → main"))
 		assert(vim.v.errmsg == "", vim.v.errmsg)
 	]])
 end
 
-T["misc and tasks stored without a scope share one slot of their project"] = function()
+T["misc and tasks stored without a scope count as one scope of their project"] = function()
 	child.lua([[
 		config.steps[1].target = nil
 		config.max_parallel_flows = 8
 		add("alpha/one.task.md", "alpha/three.task.md", "alpha/misc/a/task.md", "alpha/misc/b.task.md", "alpha/task.md", "alpha/one/c/task.md", "alpha/one/d.task.md", "beta/misc/a/task.md")
-		select_mode("series")
+		select_mode("scope")
 		assert(vim.wait(3000, function() return #running() == 3 end, 10), vim.inspect(running()))
 		refresh()
 		vim.wait(60)
-		local slots = {}
+		local scopes = {}
 		for _, path in ipairs(running()) do
-			local slot = vim.startswith(path, "alpha/one/") and "alpha one"
+			local scope = vim.startswith(path, "alpha/one/") and "alpha one"
 				or vim.startswith(path, "alpha/") and "alpha unscoped"
 				or "beta unscoped"
-			slots[slot] = (slots[slot] or 0) + 1
+			scopes[scope] = (scopes[scope] or 0) + 1
 		end
-		assert(vim.deep_equal(slots, { ["alpha one"] = 1, ["alpha unscoped"] = 1, ["beta unscoped"] = 1 }), vim.inspect(running()))
+		assert(vim.deep_equal(scopes, { ["alpha one"] = 1, ["alpha unscoped"] = 1, ["beta unscoped"] = 1 }), vim.inspect(running()))
 	]])
 end
 
-T["max fills the cap with several tasks of one scope, unoccupied projects first"] = function()
-	child.lua([[
-		config.max_parallel_flows = 3
-		add("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md", "beta/one/a/task.md")
-		select_mode("max")
-		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/a/task.md")
-		expect_launched("alpha/one/a/task.md", "beta/one/a/task.md", "alpha/one/b/task.md")
-	]])
-end
-
-each(
-	"manual tasks lower their project's priority without taking a slot, and never start twice",
-	{ "series", "max" },
-	function(mode)
-		child.lua(
-			[[
-		config.max_parallel_flows = 2
-		add("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/a/task.md")
-		start_manually("alpha/one/a/task.md")
-		expect_running("alpha/one/a/task.md")
-		select_mode(...)
-		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/a/task.md")
-		expect_launched("beta/one/a/task.md", "alpha/one/b/task.md")
-	]],
-			{ mode }
-		)
-	end
-)
-
-local pauses = {
-	review = {
-		pause = [[set_status("alpha/one/a/task.md", "review")]],
-		resume = [[set_status("alpha/one/a/task.md", "ready")]],
-	},
-	reason = {
-		pause = [[write("alpha/one/a/question.blocked.md")]],
-		resume = [[write("alpha/one/a/question.unblocked.md")]],
-	},
-	dependency = {
-		pause = [[write("alpha/one/a/task.md", { "---", "status: ongoing", "dependencies: alpha/zero/z/task.md", "---" })]],
-		resume = [[set_status("alpha/zero/z/task.md", "done")]],
-	},
-}
-
-each("series keeps the term and the slot of a paused task", { "review", "reason", "dependency" }, function(kind)
-	child.lua([[set_status("alpha/zero/z/task.md", "review")]])
-	child.lua([[
-		add("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/a/task.md")
-		select_mode("series")
-		expect_running("alpha/one/a/task.md")
-	]])
-	child.lua(pauses[kind].pause)
-	child.lua([[
-		refresh()
-		expect_running("alpha/one/a/task.md")
-		expect_launched("alpha/one/a/task.md")
-	]])
-end)
-
-T["night and max end the term of a paused task, refill its slot and take the task again once it clears"] =
-	MiniTest.new_set({
-		parametrize = {
-			{ "night", "review" },
-			{ "night", "reason" },
-			{ "night", "dependency" },
-			{ "max", "review" },
-		},
-	})
-
-T["night and max end the term of a paused task, refill its slot and take the task again once it clears"]["test"] = function(
-	mode,
-	kind
-)
+each("the term killer ends the term of a paused task, which frees its place until the task clears", {
+	"project",
+	"max",
+}, function(mode)
 	child.lua(
 		[[
 		config.steps[1].command = {
 			cmd = "printf '\\033]7501;state=working\\033\\\\'; read -r code; exit $code # {source}",
 			osc_status = true,
+			exit_policy = "close",
 		}
-		set_status("alpha/zero/z/task.md", "review")
 		add("alpha/one/a/task.md", "alpha/one/b/task.md")
+		select_term_killer("on")
 		select_mode(...)
 		expect_running("alpha/one/a/task.md")
 		assert(vim.wait(1000, terms.has_working), "The agent did not report working")
 	]],
 		{ mode }
 	)
-	child.lua(pauses[kind].pause)
 	child.lua([[
+		set_status("alpha/one/a/task.md", "review")
 		local before = contents("alpha/one/a")
 		expect_running("alpha/one/b/task.md")
 		assert(vim.deep_equal(contents("alpha/one/a"), before), vim.inspect(contents("alpha/one/a")))
@@ -454,64 +437,26 @@ T["night and max end the term of a paused task, refill its slot and take the tas
 		expect_running()
 		assert(auto.is_enabled() and not terms.has_working())
 	]])
-	child.lua(pauses[kind].resume)
 	child.lua([[
+		set_status("alpha/one/a/task.md", "ready")
 		expect_running("alpha/one/a/task.md")
 		expect_launched("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/a/task.md")
 	]])
-end
-
-T["night leaves manual and presence-triggered terms of paused tasks alone"] = function()
-	child.lua([[
-		config.task_commands = {
-			{ name = "watch", source = "task.md", auto = { "go.txt" }, command = { cmd = "read -r code; exit $code # {source}" } },
-		}
-		add("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md")
-		write("alpha/one/b/go.txt")
-		refresh()
-		start_manually("alpha/one/a/task.md")
-		auto.check(tasks.get())
-		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md")
-		select_mode("night")
-		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md")
-		set_status("alpha/one/a/task.md", "review")
-		set_status("alpha/one/b/task.md", "review")
-		refresh()
-		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md")
-	]])
-end
-
-each("entering night or max ends the terms series retained, including finished ones", { "night", "max" }, function(mode)
-	child.lua(
-		[[
-		config.max_parallel_flows = 2
-		add("alpha/one/a/task.md", "alpha/two/b/task.md")
-		select_mode("series")
-		expect_running("alpha/one/a/task.md", "alpha/two/b/task.md")
-		set_status("alpha/one/a/task.md", "review")
-		set_status("alpha/two/b/task.md", "review")
-		finish("alpha/two/b/task.md")
-		refresh()
-		expect_running("alpha/one/a/task.md")
-		assert(#term_buffers() == 2)
-		select_mode(...)
-		assert(vim.wait(2000, function() return #term_buffers() == 0 end), vim.inspect(term_buffers()))
-		assert(#notifications == 0, vim.inspect(notifications))
-	]],
-		{ mode }
-	)
 end)
 
-T["switching modes drains excess terms, and off keeps them counted"] = function()
+T["switching modes drains excess terms, and restrictive modes keep them counted"] = function()
 	child.lua([[
 		config.max_parallel_flows = 3
-		add("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md", "alpha/one/d/task.md", "beta/one/a/task.md", "beta/two/b/task.md")
+		add("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md", "alpha/one/d/task.md", "beta/one/a/task.md")
 		select_mode("max")
 		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/a/task.md")
-		select_mode("off")
-		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/a/task.md")
+		add("beta/two/b/task.md")
+		for _, mode in ipairs({ "off", "merge", "project", "scope" }) do
+			select_mode(mode)
+			expect_running("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/a/task.md")
+		end
 		config.max_parallel_flows = 2
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/a/task.md")
 		finish("beta/one/a/task.md")
 		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md")
@@ -525,27 +470,27 @@ T["switching modes drains excess terms, and off keeps them counted"] = function(
 end
 
 each(
-	"series keeps the slot and scope of an exited paused term until it is closed, killed or its task resumes",
+	"scope keeps the place of an exited paused term until it is closed, killed or its task resumes",
 	{ "closed", "killed", "resumed" },
 	function(release)
 		child.lua(
 			[[
-		config.max_parallel_flows = 2
+		config.max_parallel_flows = 4
 		config.steps[1].command = {
 			cmd = "read -r code; printf -- '---\\nstatus: review\\n---\\n' > {source}; exit $code # {source}",
 		}
 		add("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/c/task.md", "beta/two/d/task.md")
-		select_mode("series")
-		expect_running("alpha/one/a/task.md", "beta/one/c/task.md")
+		select_mode("scope")
+		expect_running("alpha/one/a/task.md", "beta/one/c/task.md", "beta/two/d/task.md")
 		answer("alpha/one/a/task.md", 0)
-		expect_running("beta/one/c/task.md")
-		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md")
+		expect_running("beta/one/c/task.md", "beta/two/d/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md", "beta/two/d/task.md")
 		assert(auto.auto_status():find("alpha/one/a", 1, true), auto.auto_status())
 		local release = ...
 		if release == "resumed" then
 			set_status("alpha/one/a/task.md", "ready")
-			expect_running("alpha/one/a/task.md", "beta/one/c/task.md")
-			expect_launched("alpha/one/a/task.md", "beta/one/c/task.md", "alpha/one/a/task.md")
+			expect_running("alpha/one/a/task.md", "beta/one/c/task.md", "beta/two/d/task.md")
+			expect_launched("alpha/one/a/task.md", "beta/one/c/task.md", "beta/two/d/task.md", "alpha/one/a/task.md")
 			return
 		end
 		if release == "killed" then
@@ -553,13 +498,16 @@ each(
 		else
 			vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
 		end
-		expect_running("alpha/one/b/task.md", "beta/one/c/task.md")
+		expect_running("alpha/one/b/task.md", "beta/one/c/task.md", "beta/two/d/task.md")
 		set_status("alpha/one/a/task.md", "ready")
 		finish("alpha/one/b/task.md")
-		expect_running("beta/one/c/task.md")
+		expect_running("beta/one/c/task.md", "beta/two/d/task.md")
 		terms.kill_in_dir(checkout("alpha"))
-		expect_running("alpha/one/a/task.md", "beta/one/c/task.md")
-		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md", "alpha/one/b/task.md", "alpha/one/a/task.md")
+		expect_running("alpha/one/a/task.md", "beta/one/c/task.md", "beta/two/d/task.md")
+		expect_launched(
+			"alpha/one/a/task.md", "beta/one/c/task.md", "beta/two/d/task.md", "alpha/one/b/task.md",
+			"alpha/one/a/task.md"
+		)
 	]],
 			{ release }
 		)
@@ -567,7 +515,7 @@ each(
 )
 
 local dismissals = {}
-for _, mode in ipairs({ "series", "night", "max" }) do
+for _, mode in ipairs({ "project", "scope", "max" }) do
 	for _, policy in ipairs({ "close", "keep", "keep_on_error", "restart" }) do
 		table.insert(dismissals, { mode, policy })
 	end
@@ -611,7 +559,7 @@ each(
 			[[
 		local action = ...
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		vim.v.errmsg = ""
 		if action == "kill_in_dir" then
@@ -620,7 +568,7 @@ each(
 			select_mode("off")
 			vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
 			expect_running()
-			select_mode("series")
+			select_mode("scope")
 		else
 			vim.cmd(action .. "! " .. term_buffers()[1].bufnr)
 		end
@@ -635,7 +583,7 @@ each(
 )
 
 local reconsidered = {}
-for _, mode in ipairs({ "series", "night", "max" }) do
+for _, mode in ipairs({ "project", "scope", "max" }) do
 	for _, action in ipairs({ "kill", "bdelete" }) do
 		table.insert(reconsidered, { mode, action })
 	end
@@ -682,7 +630,7 @@ each("a kill keeps its dismissal whatever kill follows it", { "user", "merge" },
 		local merging = ... == "merge"
 		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode("night")
+		select_mode("max")
 		expect_running("alpha/one/a/task.md")
 		local killed = false
 		config.on_status = function()
@@ -709,7 +657,7 @@ T["a restart that loses to a kill keeps its dismissal"] = function()
 			return item
 		end)
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		terms.kill_in_dir(checkout("alpha"))
 		expect_running("beta/one/b/task.md")
@@ -721,7 +669,7 @@ T["a restart after a kill starts the term again and dismisses nothing"] = functi
 	child.lua([[
 		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
 		add("alpha/one/a/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		local channel = vim.bo[term_buffers()[1].bufnr].channel
 		local killed = false
@@ -751,7 +699,7 @@ each(
 			[[
 			local stage = ...
 			add("alpha/one/a/task.md")
-			select_mode("series")
+			select_mode("scope")
 			expect_running("alpha/one/a/task.md")
 			select_mode("off")
 			local bufnr = term_buffers()[1].bufnr
@@ -781,14 +729,7 @@ each("only a user removing a worktree dismisses the task of a term in it", { "me
 	child.lua(
 		[[
 		local action = ...
-		local function git(cwd, ...)
-			local output = vim.fn.system({ "git", "-C", cwd, ... })
-			assert(vim.v.shell_error == 0, output)
-			return vim.trim(output)
-		end
-		vim.fn.mkdir(checkout("alpha"), "p")
-		git(checkout("alpha"), "init", "-q", "-b", "main")
-		git(checkout("alpha"), "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "x")
+		init("alpha")
 		config.steps[1].fork = "fork"
 		config.merge = { cmd = "exit 1" }
 		local failures = 0
@@ -799,14 +740,12 @@ each("only a user removing a worktree dismisses the task of a term in it", { "me
 			return item
 		end)
 		add("alpha/one/a/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
-		local paths = require("neoplane.terms.artifacts.paths")
-		local worktree = paths.checkout("alpha", paths.source(artifacts .. "/alpha/one/a/task.md").branch)
+		local worktree = worktree("alpha/one/a/task.md")
 		if action == "merge" then
 			write("alpha/one/a/mergeable.txt", { git(worktree, "rev-parse", "HEAD") })
 			refresh()
-			auto.check(tasks.get())
 			assert(vim.wait(3000, function()
 				return #notifications == 1 and notifications[1].message:find("the command exited with code 1", 1, true) ~= nil
 			end, 10), vim.inspect(notifications))
@@ -837,7 +776,7 @@ each("ending a term that waits for its automatic restart dismisses its task", { 
 		local action = ...
 		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		local ended = false
 		config.on_status = function()
@@ -863,8 +802,9 @@ each("a buffer closed once its job ended by itself dismisses nothing", { "TermCl
 	child.lua(
 		[[
 		local event = ...
+		config.steps[1].command.exit_policy = "keep"
 		add("alpha/one/a/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		local bufnr = term_buffers()[1].bufnr
 		local closed = false
@@ -892,7 +832,7 @@ T["a requested restart of an automatic term dismisses nothing"] = function()
 	child.lua([[
 		config.steps[1].command.exit_policy = "restart"
 		add("alpha/one/a/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		local channel = vim.bo[term_buffers()[1].bufnr].channel
 		terms.restart({ cwd = checkout("alpha") })
@@ -903,6 +843,7 @@ T["a requested restart of an automatic term dismisses nothing"] = function()
 		expect_running("alpha/one/a/task.md")
 		answer("alpha/one/a/task.md", 0)
 		assert(vim.wait(3000, function() return #launched == 2 end, 10), vim.inspect(launched))
+		expect_running("alpha/one/a/task.md")
 		expect_launched("alpha/one/a/task.md", "alpha/one/a/task.md")
 	]])
 end
@@ -913,7 +854,7 @@ T["a dismissed task can be started manually, but neither auto mode nor trigger_n
 		require("neoplane.auto_panel").toggle()
 		local panel = vim.api.nvim_get_current_buf()
 		vim.cmd.wincmd("p")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		vim.cmd("bdelete! " .. term_buffers()[1].bufnr)
 		expect_running()
@@ -938,25 +879,25 @@ T["trigger_task runs the upcoming step of the given task, not the first one, as 
 		assert(auto.trigger_task(vim.fs.joinpath(artifacts, "alpha/one/c/task.md")) == nil)
 		assert(notifications[#notifications].message == "No auto task", vim.inspect(notifications))
 		expect_launched("alpha/one/b/task.md")
+		config.max_parallel_flows = 2
 		select_mode("max")
 		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md")
 	]])
 end
 
-T["selecting a mode uses what the artifacts hold now"] = function()
+T["selecting a mode or the term killer uses what the artifacts hold now"] = function()
 	child.lua([[
 		add("alpha/one/a/task.md", "alpha/one/b/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
-		select_mode("off")
 		set_status("alpha/one/a/task.md", "review")
 		refresh()
 		set_status("alpha/one/a/task.md", "ready")
-		select_mode("night")
+		select_term_killer("on")
 		expect_running("alpha/one/a/task.md")
-		select_mode("off")
+		select_term_killer("off")
 		set_status("alpha/one/a/task.md", "review")
-		select_mode("night")
+		select_term_killer("on")
 		assert(vim.wait(1000, function() return not is_active("alpha/one/a/task.md") end), "The term was not ended")
 		expect_running("alpha/one/b/task.md")
 		select_mode("off")
@@ -969,7 +910,7 @@ T["selecting a mode uses what the artifacts hold now"] = function()
 	]])
 end
 
-T["a term keeps its slot while its job lives, whatever the agent reports, and through restarts"] = function()
+T["a term keeps its task active while its job lives, whatever the agent reports, and through restarts"] = function()
 	child.lua([[
 		config.steps[1].command = {
 			cmd = "printf '\\033]7501;state=error\\033\\\\'; read -r code; exit $code # {source}",
@@ -977,7 +918,7 @@ T["a term keeps its slot while its job lives, whatever the agent reports, and th
 			exit_policy = "restart",
 		}
 		add("alpha/one/a/task.md", "alpha/one/b/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		local function channel()
 			local term = term_buffers()[1]
@@ -995,12 +936,12 @@ T["a term keeps its slot while its job lives, whatever the agent reports, and th
 			assert(#term_buffers() == 1)
 		end
 		set_status("alpha/one/a/task.md", "review")
-		select_mode("night")
+		select_term_killer("on")
 		expect_running("alpha/one/b/task.md")
 	]])
 end
 
-T["a deferred start keeps its slot across mode changes and timeouts, and a paused one ends once it starts"] = function()
+T["a deferred start keeps its task active across mode changes and timeouts, and the term killer ends a paused one once it starts"] = function()
 	child.lua([[
 		local timeouts = {}
 		local defer_fn = vim.defer_fn
@@ -1017,13 +958,13 @@ T["a deferred start keeps its slot across mode changes and timeouts, and a pause
 			resume = function() ensure_project(project, callback) end
 		end
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode("series")
+		select_mode("scope")
 		assert(
 			vim.wait(3000, function() return resume ~= nil end, 10),
 			vim.inspect({ launched = launched, mode = auto.mode(), notifications = notifications })
 		)
 		expect_launched("alpha/one/a/task.md")
-		for _, mode in ipairs({ "off", "max", "night" }) do
+		for _, mode in ipairs({ "off", "merge", "project", "max" }) do
 			select_mode(mode)
 			for _, timeout in ipairs(timeouts) do timeout() end
 			expect_running()
@@ -1032,6 +973,7 @@ T["a deferred start keeps its slot across mode changes and timeouts, and a pause
 		set_status("alpha/one/a/task.md", "review")
 		refresh()
 		expect_launched("alpha/one/a/task.md")
+		select_term_killer("on")
 		git.ensure_project = ensure_project
 		resume()
 		expect_running("beta/one/b/task.md")
@@ -1040,7 +982,7 @@ T["a deferred start keeps its slot across mode changes and timeouts, and a pause
 	]])
 end
 
-T["a step without a terminal keeps its slot until the timeout"] = function()
+T["a step without a terminal keeps its task active until the timeout"] = function()
 	child.lua([[
 		local timeouts = {}
 		local defer_fn = vim.defer_fn
@@ -1062,11 +1004,12 @@ T["a step without a terminal keeps its slot until the timeout"] = function()
 		refresh()
 		expect_launched("alpha/one/a/task.md")
 		timeouts[1]()
+		assert(vim.wait(1000, function() return #launched == 2 end))
 		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
 	]])
 end
 
-each("a failed launch turns auto mode off and releases its slot", { "raised", "deferred" }, function(kind)
+each("a failed launch turns auto mode off and frees its place", { "raised", "deferred" }, function(kind)
 	child.lua(
 		[[
 		local kind = ...
@@ -1079,26 +1022,28 @@ each("a failed launch turns auto mode off and releases its slot", { "raised", "d
 			end
 			vim.schedule(function() callback(false) end)
 		end
-		select_mode("series")
+		select_term_killer("on")
+		select_mode("scope")
 		assert(vim.wait(1000, function() return not auto.is_enabled() end), "Auto mode stayed on")
+		assert(auto.term_killer() == "on")
 		vim.wait(200)
 		expect_launched("alpha/one/a/task.md")
 		assert(#notifications == 1 and notifications[1].level == vim.log.levels.ERROR, vim.inspect(notifications))
 		assert(notifications[1].message:find(kind == "raised" and "Auto mode stopped: .*boom" or "Auto mode stopped: step plan of .*: no worktree at "), notifications[1].message)
 		assert(auto.auto_status() == nil)
 		git.ensure_worktree = ensure_worktree
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 	]],
 		{ kind }
 	)
 end)
 
-T["an automatic restart that cannot start releases its slot, and closing its term dismisses nothing"] = function()
+T["an automatic restart that cannot start keeps its place until its term is closed, which dismisses nothing"] = function()
 	child.lua([[
 		config.steps[1].command = { cmd = "read -r code; exit $code # {source}", exit_policy = "restart" }
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		set_status("alpha/one/a/task.md", "done")
 		refresh()
@@ -1106,8 +1051,8 @@ T["an automatic restart that cannot start releases its slot, and closing its ter
 		vim.v.errmsg = ""
 		answer("alpha/one/a/task.md", 1)
 		assert(vim.wait(3000, function() return vim.v.errmsg:find("expected valid directory", 1, true) ~= nil end), vim.v.errmsg)
-		expect_running("beta/one/b/task.md")
-		assert(auto.is_enabled() and not is_active("alpha/one/a/task.md"))
+		expect_running()
+		assert(auto.is_enabled() and is_active("alpha/one/a/task.md") and not is_busy("alpha/one/a/task.md"))
 		local closed = 0
 		for _, term in ipairs(term_buffers()) do
 			if term.path == "alpha/one/a/task.md" then
@@ -1116,6 +1061,7 @@ T["an automatic restart that cannot start releases its slot, and closing its ter
 			end
 		end
 		assert(closed == 1, "The buffer of the ended term is gone")
+		expect_running("beta/one/b/task.md")
 		assert(vim.fn.mkdir(checkout("alpha"), "p") == 1)
 		set_status("alpha/one/a/task.md", "ready")
 		refresh()
@@ -1123,7 +1069,7 @@ T["an automatic restart that cannot start releases its slot, and closing its ter
 	]])
 end
 
-T["an automatic launch whose job cannot start reports why, calls on_failure and frees its slot"] = function()
+T["an automatic launch whose job cannot start reports why, calls on_failure and frees its place"] = function()
 	child.lua([[
 		local failures, broken = {}, true
 		middleware("report", function(item)
@@ -1132,14 +1078,14 @@ T["an automatic launch whose job cannot start reports why, calls on_failure and 
 			return item
 		end)
 		add("alpha/one/a/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_stopped("expected valid directory")
 		assert(#notifications == 1, vim.inspect(notifications))
 		assert(#failures == 1 and failures[1].code == nil, vim.inspect(failures))
 		assert(failures[1].reason:find("expected valid directory", 1, true), failures[1].reason)
 		assert(#term_buffers() == 0 and not is_active("alpha/one/a/task.md") and auto.auto_status() == nil)
 		broken = false
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		local reused = false
 		terms.read(2, { len = 1 }, function() reused = true end)
@@ -1169,7 +1115,7 @@ each("a manual term stays active while its job lives", { "error", "restart" }, f
 		expect_launched()
 		finish("alpha/one/a/task.md")
 		expect_running()
-		assert(not is_active("alpha/one/a/task.md"))
+		assert(is_active("alpha/one/a/task.md") and not is_busy("alpha/one/a/task.md"))
 	]],
 		{ kind }
 	)
@@ -1281,16 +1227,6 @@ local broken_starts = {
 		middleware("broken", function() error("boom") end)
 		reason = "boom"
 	]],
-	confirm = [[
-		config.steps[1].command.confirm = true
-		vim.ui.input = function(_, callback)
-			vim.schedule(function()
-				replace("neoplane.git", "ensure_worktree", function() error("boom") end)
-				callback("y")
-			end)
-		end
-		reason = "boom"
-	]],
 	job = [[
 		middleware("vanish", function(item, continue)
 			vim.schedule(function()
@@ -1321,14 +1257,14 @@ each("an error raised in a deferred start ends it and turns auto mode off", vim.
 	child.lua(broken_starts[kind])
 	child.lua([[
 		vim.v.errmsg = ""
-		select_mode("series")
+		select_mode("scope")
 		expect_stopped(reason)
 		assert(#notifications == 1 and vim.v.errmsg == "", vim.inspect({ notifications, vim.v.errmsg }))
 		assert(not is_active("alpha/one/a/task.md"))
 	]])
 	child.lua(repair)
 	child.lua([[
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		local reused = false
 		terms.read(2, { len = 1 }, function() reused = true end)
@@ -1338,23 +1274,30 @@ end)
 
 each(
 	"an error raised in a deferred start outside auto mode is raised once and releases its item",
-	{ "manual", "presence", "off" },
+	{ "manual", "confirmed", "presence", "off" },
 	function(kind)
 		child.lua(
 			[[
 		kind = ...
 		add("alpha/one/a/task.md")
-		middleware("slow", function(item, continue)
-			resume = function() continue(item) end
-		end)
+		if kind == "confirmed" then
+			config.steps[1].command.confirm = true
+			vim.ui.input = function(_, callback)
+				resume = function() callback("y") end
+			end
+		else
+			middleware("slow", function(item, continue)
+				resume = function() continue(item) end
+			end)
+		end
 		middleware("broken", function() error("boom") end)
-		if kind == "manual" then
+		if kind == "manual" or kind == "confirmed" then
 			start_manually("alpha/one/a/task.md")
 		elseif kind == "presence" then
 			config.steps[1].auto = {}
 			auto.check(tasks.get())
 		else
-			select_mode("series")
+			select_mode("scope")
 			assert(vim.wait(1000, function() return resume ~= nil end))
 			select_mode("off")
 		end
@@ -1370,7 +1313,7 @@ each(
 		child.lua(repair)
 		child.lua([[
 		config.steps[1].auto = nil
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 	]])
 	end
@@ -1392,7 +1335,7 @@ each(
 			replace("neoplane.git", "ensure_worktree", function(_, callback) callback(table.remove(results, 1)) end)
 		end
 		add("alpha/one/a/task.md")
-		select_mode("series")
+		select_mode("scope")
 		expect_stopped(problem == "missing project" and "no checkout of alpha" or "no worktree at ")
 		assert(#launched == 1 and #succeeded == 0 and not is_active("alpha/one/a/task.md"))
 	]],
@@ -1418,7 +1361,7 @@ each("a start goes on when a template's program is not installed", { "mise", "ma
 		end
 		config.templates = { template }
 		vim.v.errmsg = ""
-		select_mode("series")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		assert(missing and auto.is_enabled() and vim.v.errmsg == "", vim.v.errmsg)
 	]],
@@ -1440,14 +1383,14 @@ T["a project directory that cannot be created turns auto mode off"] = function()
 			return system(command[1] == "gh" and { "echo", "main" } or command, ...)
 		end
 		vim.v.errmsg = ""
-		select_mode("series")
+		select_mode("scope")
 		expect_stopped("no checkout of alpha")
 		assert(vim.v.errmsg == "" and not is_active("alpha/one/a/task.md"), vim.v.errmsg)
 	]])
 end
 
 each(
-	"a manual start that succeeds after a failed one is active again",
+	"a manual start that succeeds after a failed one is busy again",
 	{ "focus", "put", "toggle", "restart" },
 	function(retry)
 		child.lua(
@@ -1468,13 +1411,13 @@ each(
 			add_owner(path, project, owner)
 		end)
 		start_manually("alpha/one/a/task.md", false)
-		assert(failures == 1 and creates == 1 and not is_active("alpha/one/a/task.md"))
+		assert(failures == 1 and creates == 1 and not is_busy("alpha/one/a/task.md"))
 		started.term:focus()
-		assert(failures == 2 and creates == 1 and not is_active("alpha/one/a/task.md"))
+		assert(failures == 2 and creates == 1 and not is_busy("alpha/one/a/task.md"))
 		vim.fn.mkdir(checkout("alpha"), "p")
 		started.term[retry](started.term, "")
 		expect_running("alpha/one/a/task.md")
-		assert(creates == 2 and is_active("alpha/one/a/task.md"), creates)
+		assert(creates == 2 and is_busy("alpha/one/a/task.md"), creates)
 		select_mode("max")
 		expect_running("alpha/one/a/task.md")
 		expect_launched()
@@ -1488,28 +1431,12 @@ each(
 	end
 )
 
-T["a retained term whose job exited does not make its project count as running"] = function()
-	child.lua([[
-		add("alpha/one/a/task.md", "alpha/two/b/task.md", "beta/one/c/task.md")
-		select_mode("series")
-		expect_running("alpha/one/a/task.md")
-		set_status("alpha/one/a/task.md", "review")
-		refresh()
-		answer("alpha/one/a/task.md", 0)
-		expect_running()
-		config.max_parallel_flows = 2
-		select_mode("series")
-		expect_running("alpha/two/b/task.md")
-		expect_launched("alpha/one/a/task.md", "alpha/two/b/task.md")
-	]])
-end
-
-T["a step without a terminal counts for its project while it holds its slot"] = function()
+T["a step without a terminal counts for its project while it keeps its task active"] = function()
 	child.lua([[
 		config.max_parallel_flows = 2
 		config.steps[1].command = nil
 		add("alpha/one/a/task.md", "alpha/two/b/task.md", "beta/one/c/task.md")
-		select_mode("series")
+		select_mode("scope")
 		assert(vim.wait(1000, function() return #launched == 2 end))
 		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md")
 	]])
@@ -1524,86 +1451,538 @@ T["only retirement skips on_failure"] = function()
 			return item
 		end)
 		add("alpha/one/a/task.md", "alpha/one/b/task.md")
-		select_mode("night")
+		select_term_killer("on")
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
 		set_status("alpha/one/a/task.md", "review")
 		expect_running("alpha/one/b/task.md")
 		assert(#failures == 0 and vim.deep_equal(statuses, { "killed" }), vim.inspect({ failures, statuses }))
-		assert(auto.mode() == "night" and #notifications == 0, vim.inspect(notifications))
+		assert(auto.mode() == "scope" and #notifications == 0, vim.inspect(notifications))
 		write("alpha/one/b/plan.md")
 		terms.kill_in_dir(checkout("alpha"))
 		expect_running()
 		assert(#failures == 1 and vim.deep_equal(statuses, { "killed", "killed" }), vim.inspect({ failures, statuses }))
 		expect_launched("alpha/one/a/task.md", "alpha/one/b/task.md")
-		assert(auto.mode() == "night" and #notifications == 0, vim.inspect(notifications))
+		assert(auto.mode() == "scope" and #notifications == 0, vim.inspect(notifications))
 	]])
 end
 
-T["series asks before a step with confirm, and declining turns auto mode off with one message"] = function()
-	child.lua([[
-		local prompts = 0
-		vim.ui.input = function(_, callback)
-			prompts = prompts + 1
-			callback("n")
-		end
-		config.steps[1].command.confirm = true
-		add("alpha/one/a/task.md")
-		select_mode("series")
-		expect_stopped("the run was not confirmed")
-		assert(prompts == 1 and #notifications == 1, vim.inspect({ prompts, notifications }))
-	]])
+local stored_outside_projects = {}
+for _, mode in ipairs({ "project", "scope", "max" }) do
+	for _, file in ipairs({ "stray.task.md", "task.md" }) do
+		table.insert(stored_outside_projects, { mode, file })
+	end
 end
 
-each("night and max accept confirm prompts, and manual starts still ask", { "night", "max" }, function(mode)
+T["a task file directly in the artifacts directory is never started and stops no mode"] =
+	MiniTest.new_set({ parametrize = stored_outside_projects })
+
+T["a task file directly in the artifacts directory is never started and stops no mode"]["test"] = function(mode, file)
 	child.lua(
 		[[
-		local prompts = 0
-		vim.ui.input = function() prompts = prompts + 1 end
-		config.steps[1].command.confirm = true
-		add("alpha/one/a/task.md", "alpha/one/b/task.md")
+		local mode, file = ...
+		write(file)
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode(mode)
+		expect_running("alpha/one/a/task.md")
+		assert(auto.mode() == mode, vim.inspect(notifications))
+		finish("alpha/one/a/task.md")
+		expect_running("beta/one/b/task.md")
+		finish("beta/one/b/task.md")
+		expect_running()
+		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+		assert(auto.mode() == mode and #notifications == 0, vim.inspect(notifications))
+	]],
+		{ mode, file }
+	)
+end
+
+local every_mode = { "off", "merge", "project", "scope", "max" }
+
+T["project starts a task only in projects without any active task, in task order"] = function()
+	child.lua([[
+		config.max_parallel_flows = 5
+		add("alpha/one/a/task.md", "alpha/two/b/task.md", "beta/one/c/task.md", "beta/one/d/task.md")
+		select_mode("project")
+		expect_running("alpha/one/a/task.md", "beta/one/c/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md")
+		finish("alpha/one/a/task.md")
+		expect_running("alpha/two/b/task.md", "beta/one/c/task.md")
+		expect_launched("alpha/one/a/task.md", "beta/one/c/task.md", "alpha/two/b/task.md")
+	]])
+end
+
+T["max fills the cap with idle projects, then idle scopes, then any task"] = function()
+	child.lua([[
+		config.max_parallel_flows = 6
+		config.steps[1].target = nil
+		add(
+			"alpha/f.task.md", "alpha/misc/e/task.md", "alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/two/c/task.md",
+			"beta/one/d/task.md", "beta/one/g/task.md"
+		)
+		start_manually("alpha/one/a/task.md")
+		select_mode("max")
+		expect_running(
+			"alpha/one/a/task.md", "beta/one/d/task.md", "alpha/f.task.md", "alpha/two/c/task.md", "alpha/misc/e/task.md",
+			"alpha/one/b/task.md"
+		)
+		expect_launched("beta/one/d/task.md", "alpha/f.task.md", "alpha/two/c/task.md", "alpha/misc/e/task.md", "alpha/one/b/task.md")
+		set_status("alpha/two/c/task.md", "done")
+		answer("alpha/two/c/task.md", 0)
+		expect_running(
+			"alpha/one/a/task.md", "beta/one/d/task.md", "alpha/f.task.md", "alpha/misc/e/task.md", "alpha/one/b/task.md",
+			"beta/one/g/task.md"
+		)
+	]])
+end
+
+each("off and merge start no task and continue none", { "off", "merge" }, function(mode)
+	child.lua(
+		[[
+		table.insert(config.steps, { name = "implement", source = "plan.md", target = "done.md", command = { cmd = "read -r code; exit $code # {source}" } })
+		config.max_parallel_flows = 3
+		config.steps[1].command.exit_policy = "keep"
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		start_manually("alpha/one/a/task.md")
 		select_mode(...)
-		expect_running("alpha/one/a/task.md")
-		assert(prompts == 0)
-		start_manually("alpha/one/b/task.md")
-		assert(prompts == 1)
-		expect_running("alpha/one/a/task.md")
+		finish("alpha/one/a/task.md")
+		expect_running()
+		assert(is_active("alpha/one/a/task.md") and not is_busy("alpha/one/a/task.md"))
+		expect_launched()
+		select_mode("project")
+		expect_running("alpha/one/a/plan.md", "beta/one/b/task.md")
 	]],
 		{ mode }
 	)
 end)
 
 each(
-	"the mode in force when the prompt would show decides whether to ask",
-	{ "series", "off", "night" },
+	"an active task goes on with its next step at a full or exceeded cap, one step at a time",
+	{ "project", "scope", "max" },
+	function(mode)
+		child.lua(
+			[[
+		config.steps[1].command.exit_policy = "keep"
+		table.insert(config.steps, {
+			name = "implement", source = "plan.md", target = "done.md",
+			command = { cmd = "read -r code; exit $code # {source}" },
+		})
+		add("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/two/m/task.md", "beta/one/n/task.md")
+		select_mode(...)
+		expect_running("alpha/one/a/task.md")
+		start_manually("alpha/two/m/task.md")
+		start_manually("beta/one/n/task.md")
+		write("alpha/one/a/plan.md")
+		refresh()
+		expect_running("alpha/one/a/task.md", "alpha/two/m/task.md", "beta/one/n/task.md")
+		answer("alpha/one/a/task.md", 0)
+		expect_running("alpha/one/a/plan.md", "alpha/two/m/task.md", "beta/one/n/task.md")
+		finish("alpha/two/m/task.md")
+		expect_running("alpha/one/a/plan.md", "alpha/two/m/plan.md", "beta/one/n/task.md")
+		expect_launched("alpha/one/a/task.md", "alpha/one/a/task.md", "alpha/two/m/task.md")
+		write("alpha/one/a/done.md")
+		answer("alpha/one/a/plan.md", 0)
+		expect_running("alpha/two/m/plan.md", "beta/one/n/task.md")
+		assert(#term_buffers() == 5 and occupied() == 3, occupied())
+	]],
+			{ mode }
+		)
+	end
+)
+
+T["terms of every origin keep their task active, counted once, until they are removed, ended or not"] = function()
+	child.lua([[
+		config.merge = { cmd = merge_cmd }
+		config.max_parallel_flows = 4
+		config.steps[1].command.exit_policy = "keep"
+		config.task_commands = {
+			{ name = "watch", source = "task.md", auto = { "go.txt" }, command = { cmd = "read -r code; exit $code # {source}" } },
+		}
+		init("gamma")
+		add(
+			"alpha/one/manual/task.md", "alpha/two/x/task.md", "beta/one/presence/task.md", "beta/two/y/task.md",
+			"gamma/one/merge/task.md", "gamma/two/z/task.md", "zeta/one/a/task.md", "zeta/two/b/task.md"
+		)
+		start_manually("alpha/one/manual/task.md", false)
+		for _, task in ipairs({ "alpha/one/manual", "beta/one/presence" }) do
+			write(task .. "/plan.md")
+			write(task .. "/go.txt")
+		end
+		mergeable("gamma/one/merge/task.md")
+		auto.start()
+		select_mode("merge")
+		refresh()
+		expect_running("alpha/one/manual/task.md", "alpha/one/manual/task.md", "beta/one/presence/task.md")
+		expect_merge("gamma/one/merge/task.md", "running")
+		end_merge("gamma/one/merge/task.md", 1)
+		expect_merge("gamma/one/merge/task.md", "skipped")
+		assert(occupied() == 3, occupied())
+
+		launched = {}
+		select_mode("project")
+		expect_running("alpha/one/manual/task.md", "alpha/one/manual/task.md", "beta/one/presence/task.md", "zeta/one/a/task.md")
+		select_mode("max")
+		answer("alpha/one/manual/task.md", 0)
+		expect_running("beta/one/presence/task.md", "zeta/one/a/task.md")
+		local terms_of_manual = vim.tbl_filter(function(term) return term.path == "alpha/one/manual/task.md" end, term_buffers())
+		assert(#terms_of_manual == 2, vim.inspect(term_buffers()))
+		local hidden = 0
+		for _, term in ipairs(terms_of_manual) do
+			for _, win in ipairs(vim.fn.win_findbuf(term.bufnr)) do
+				vim.api.nvim_win_close(win, true)
+				hidden = hidden + 1
+			end
+		end
+		assert(hidden == 1)
+		expect_running("beta/one/presence/task.md", "zeta/one/a/task.md")
+		vim.api.nvim_buf_delete(terms_of_manual[1].bufnr, { force = true })
+		expect_running("beta/one/presence/task.md", "zeta/one/a/task.md")
+		expect_launched("zeta/one/a/task.md")
+		vim.api.nvim_buf_delete(terms_of_manual[2].bufnr, { force = true })
+		expect_running("alpha/two/x/task.md", "beta/one/presence/task.md", "zeta/one/a/task.md")
+		kill("beta/one/presence/task.md")
+		expect_running("alpha/two/x/task.md", "beta/two/y/task.md", "zeta/one/a/task.md")
+		vim.api.nvim_buf_delete(merge_term("gamma/one/merge/task.md"), { force = true })
+		expect_running("alpha/two/x/task.md", "beta/two/y/task.md", "gamma/two/z/task.md", "zeta/one/a/task.md")
+		expect_launched("zeta/one/a/task.md", "alpha/two/x/task.md", "beta/two/y/task.md", "gamma/two/z/task.md")
+	]])
+end
+
+each(
+	"a term closed while its restart is pending keeps its task active",
+	{ "restarted", "raised", "reported" },
+	function(outcome)
+		child.lua(
+			[[
+		local outcome = ...
+		config.steps[1].command.cmd = "trap 'sleep 0.3; exit 5' HUP; while :; do sleep 0.02; done # {source}"
+		if outcome == "reported" then
+			middleware("report", function(item)
+				item.on_failure = function() end
+				return item
+			end)
+		end
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("max")
+		expect_running("alpha/one/a/task.md")
+		vim.wait(100)
+		local bufnr = term_buffers()[1].bufnr
+		terms.restart({ cwd = checkout("alpha") })
+		vim.cmd("bdelete! " .. bufnr)
+		assert(#term_buffers() == 0)
+		refresh()
+		vim.wait(60)
+		assert(#term_buffers() == 0 and is_busy("alpha/one/a/task.md"))
+		expect_launched("alpha/one/a/task.md")
+		if outcome == "restarted" then
+			expect_running("alpha/one/a/task.md")
+			expect_launched("alpha/one/a/task.md")
+			return
+		end
+		write("alpha/one/a/plan.md")
+		assert(vim.fn.delete(checkout("alpha"), "rf") == 0)
+		expect_running("beta/one/b/task.md")
+		assert(not is_active("alpha/one/a/task.md"))
+	]],
+			{ outcome }
+		)
+	end
+)
+
+each("merges start at a full cap in every mode but off", { "merge", "project", "scope", "max" }, function(mode)
+	child.lua(
+		[[
+		config.merge = { cmd = merge_cmd }
+		init("alpha")
+		add("alpha/one/a/task.md", "beta/one/b/task.md", "gamma/one/c/task.md")
+		start_manually("beta/one/b/task.md")
+		mergeable("alpha/one/a/task.md")
+		select_mode(...)
+		expect_merge("alpha/one/a/task.md", "running")
+		expect_running("beta/one/b/task.md")
+		assert(occupied() == 2, occupied())
+		end_merge("alpha/one/a/task.md", 0)
+		expect_merge("alpha/one/a/task.md", nil)
+		assert(vim.fn.filereadable(artifacts .. "/alpha/one/a/merged.txt") == 1)
+		assert(vim.wait(1000, function() return occupied() == 1 end), occupied())
+		expect_running("beta/one/b/task.md")
+		expect_launched()
+	]],
+		{ mode }
+	)
+end)
+
+each("merges reserve their place before the tasks that compete with them", { "selected", "indexed" }, function(ready)
+	child.lua(
+		[[
+		local ready = ...
+		config.merge = { cmd = merge_cmd }
+		init("alpha")
+		local ensure_worktree = require("neoplane.git").ensure_worktree
+		replace("neoplane.git", "ensure_worktree", function(path, callback)
+			vim.defer_fn(function() ensure_worktree(path, callback) end, path:find("main$") and 0 or 200)
+		end)
+		if ready == "indexed" then
+			refresh()
+			select_mode("max")
+			vim.wait(100)
+		end
+		mergeable("alpha/one/a/task.md")
+		mergeable("alpha/one/b/task.md")
+		add("alpha/one/a/task.md", "alpha/one/b/task.md", "beta/one/c/task.md")
+		if ready == "selected" then
+			select_mode("max")
+		end
+		for _, path in ipairs({ "alpha/one/a/task.md", "alpha/one/b/task.md" }) do
+			expect_merge(path, "running")
+			assert(merge_term(path) == nil and occupied() == 1, occupied())
+			refresh()
+			expect_launched()
+			assert(vim.wait(1000, function() return merge_term(path) ~= nil end))
+			end_merge(path, 0)
+		end
+		expect_running("beta/one/c/task.md")
+		expect_launched("beta/one/c/task.md")
+	]],
+		{ ready }
+	)
+end)
+
+T["a merge takes the place its task already has, and its ended term keeps it"] = function()
+	child.lua([[
+		config.merge = { cmd = merge_cmd }
+		config.steps[1].command.exit_policy = "keep"
+		init("alpha")
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("max")
+		expect_running("alpha/one/a/task.md")
+		finish("alpha/one/a/task.md")
+		expect_running()
+		mergeable("alpha/one/a/task.md")
+		refresh()
+		expect_merge("alpha/one/a/task.md", "running")
+		assert(occupied() == 1, occupied())
+		end_merge("alpha/one/a/task.md", 1)
+		expect_merge("alpha/one/a/task.md", "skipped")
+		kill("alpha/one/a/task.md")
+		expect_running()
+		assert(is_active("alpha/one/a/task.md") and not is_busy("alpha/one/a/task.md"))
+		expect_launched("alpha/one/a/task.md")
+		vim.api.nvim_buf_delete(merge_term("alpha/one/a/task.md"), { force = true })
+		expect_running("beta/one/b/task.md")
+	]])
+end
+
+each(
+	"the term killer, in every mode, only ends the terms auto mode started for paused tasks",
+	every_mode,
+	function(mode)
+		child.lua(
+			[[
+		local mode = ...
+		local failures = 0
+		middleware("report", function(item)
+			item.on_failure = function() failures = failures + 1 end
+			return item
+		end)
+		config.max_parallel_flows = 20
+		config.steps[1].command.exit_policy = "keep"
+		config.task_commands = {
+			{ name = "watch", source = "task.md", auto = { "go.txt" }, command = { cmd = "read -r code; exit $code # {source}" } },
+		}
+		set_status("alpha/zero/z/task.md", "review")
+		write("alpha/two/presence/go.txt")
+		write("alpha/two/presence/plan.md")
+		local paused = { "alpha/one/dependency/task.md", "alpha/one/reason/task.md", "alpha/one/review/task.md", "alpha/one/status/task.md" }
+		local kept = { "alpha/one/working/task.md", "alpha/two/manual/task.md", "alpha/two/presence/task.md" }
+		add("alpha/one/ended/task.md", "alpha/two/finished/task.md", unpack(vim.list_extend(vim.list_slice(paused), kept)))
+		start_manually("alpha/two/manual/task.md")
+		auto.check(tasks.get())
+		select_mode("max")
+		local all = vim.list_extend(vim.list_slice(paused), kept)
+		expect_running("alpha/one/ended/task.md", "alpha/two/finished/task.md", unpack(all))
+		finish("alpha/one/ended/task.md")
+		finish("alpha/two/finished/task.md")
+		set_status("alpha/two/finished/task.md", "review")
+		write("alpha/one/dependency/task.md", { "---", "status: ongoing", "dependencies: alpha/zero/z/task.md", "---" })
+		write("alpha/one/reason/question.blocked.md")
+		set_status("alpha/one/status/task.md", "blocked")
+		for _, name in ipairs({ "alpha/one/review", "alpha/two/manual", "alpha/two/presence" }) do
+			set_status(name .. "/task.md", "review")
+		end
+		select_mode(mode)
+		expect_running(unpack(all))
+		select_term_killer(nil)
+		assert(auto.term_killer() == "off")
+		expect_running(unpack(all))
+		assert(#term_buffers() == 9 and occupied() == 9, occupied())
+
+		local count = #launched
+		select_term_killer("on")
+		assert(auto.term_killer() == "on" and auto.mode() == mode)
+		expect_running(unpack(kept))
+		local function remaining()
+			local paths = vim.tbl_map(function(term) return term.path end, term_buffers())
+			table.sort(paths)
+			return paths
+		end
+		assert(vim.deep_equal(remaining(), { "alpha/one/ended/task.md", unpack(kept) }), vim.inspect(remaining()))
+		assert(failures == 0 and #notifications == 0 and #launched == count, vim.inspect({ failures, notifications, launched }))
+		select_term_killer("off")
+		set_status("alpha/one/working/task.md", "review")
+		set_status("alpha/one/review/task.md", "ready")
+		set_status("alpha/zero/z/task.md", "done")
+		write("alpha/one/reason/question.unblocked.md")
+		set_status("alpha/one/status/task.md", "ready")
+		refresh()
+		assert(vim.tbl_contains(running(), "alpha/one/working/task.md"))
+		local upcoming = vim.tbl_map(function(item) return vim.fs.relpath(artifacts, item.task.path) end, auto.upcoming())
+		assert(vim.deep_equal(upcoming, paused), vim.inspect(upcoming))
+	]],
+			{ mode }
+		)
+	end
+)
+
+T["the term killer spares merge terms"] = function()
+	child.lua([[
+		config.merge = { cmd = merge_cmd }
+		init("alpha")
+		mergeable("alpha/one/a/task.md")
+		set_status("alpha/one/a/task.md", "review")
+		add()
+		select_term_killer("on")
+		select_mode("merge")
+		expect_merge("alpha/one/a/task.md", "running")
+		refresh()
+		vim.wait(100)
+		end_merge("alpha/one/a/task.md", 1)
+		expect_merge("alpha/one/a/task.md", "skipped")
+		refresh()
+		vim.wait(100)
+		assert(merge_term("alpha/one/a/task.md") ~= nil)
+	]])
+end
+
+T["another session holding the auto lock keeps merges, not the term killer"] = function()
+	child.lua([[
+		config.merge = { cmd = merge_cmd }
+		init("alpha")
+		mergeable("alpha/one/m/task.md")
+		add("alpha/one/m/task.md", "beta/one/b/task.md")
+		local lock = vim.fs.joinpath(vim.fn.stdpath("state"), "neoterm-auto.lock")
+		vim.fn.mkdir(vim.fs.dirname(lock), "p")
+		vim.fn.writefile({ tostring(vim.uv.os_getppid()) }, lock)
+		select_mode("max")
+		select_term_killer("on")
+		expect_running("beta/one/b/task.md")
+		assert(merge_state("alpha/one/m/task.md") == "waiting")
+		set_status("beta/one/b/task.md", "review")
+		expect_running()
+		assert(#term_buffers() == 0)
+	]])
+end
+
+T["the auto panel shows the term killer at once and keeps it when its picker is cancelled"] = function()
+	child.lua([[
+		config.auto_panel.keybindings = { a = "auto_mode", k = "term_killer" }
+		require("neoplane.auto_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		local function expect_header(...)
+			local expected = { ... }
+			assert(
+				vim.wait(1000, function() return vim.deep_equal(vim.api.nvim_buf_get_lines(panel, 0, 2, false), expected) end),
+				vim.inspect(vim.api.nvim_buf_get_lines(panel, 0, 2, false))
+			)
+		end
+		local offered, choice
+		vim.ui.select = function(items, _, callback)
+			offered = items
+			callback(choice)
+		end
+		local function press(key, value)
+			choice = value
+			vim.fn.maparg(key, "n", false, true).callback()
+		end
+		expect_header("auto mode: off", "term killer: off")
+		press("k", "on")
+		assert(vim.deep_equal(offered, { "off", "on" }), vim.inspect(offered))
+		expect_header("auto mode: off", "term killer: on")
+		press("k", nil)
+		press("a", "merge")
+		expect_header("auto mode: merge", "term killer: on")
+		press("k", "off")
+		expect_header("auto mode: merge", "term killer: off")
+	]])
+end
+
+local confirmations = {}
+for _, mode in ipairs({ "project", "scope", "max" }) do
+	for _, killer in ipairs({ "off", "on" }) do
+		table.insert(confirmations, { mode, killer })
+	end
+end
+
+T["auto mode never asks to confirm, manual starts do and presence triggers do not"] =
+	MiniTest.new_set({ parametrize = confirmations })
+
+T["auto mode never asks to confirm, manual starts do and presence triggers do not"]["test"] = function(mode, killer)
+	child.lua(
+		[[
+		local mode, killer = ...
+		local prompts = 0
+		vim.ui.input = function() prompts = prompts + 1 end
+		config.steps[1].command.confirm = true
+		config.task_commands = {
+			{ name = "watch", source = "task.md", auto = { "go.txt" }, command = { confirm = true, cmd = "cat # {source}" } },
+		}
+		add("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md", "alpha/one/d/task.md")
+		select_term_killer(killer)
+		select_mode(mode)
+		expect_running("alpha/one/a/task.md")
+		write("alpha/one/c/go.txt")
+		refresh()
+		auto.check(tasks.get())
+		expect_running("alpha/one/a/task.md", "alpha/one/c/task.md")
+		assert(prompts == 0)
+		write("alpha/one/a/plan.md")
+		refresh()
+		assert(auto.trigger_next().path:find("alpha/one/b/task.md", 1, true))
+		assert(prompts == 1)
+		auto.trigger_task(vim.fs.joinpath(artifacts, "alpha/one/d/task.md"))
+		assert(prompts == 2)
+		start_manually("alpha/one/c/task.md")
+		assert(prompts == 3)
+		expect_running("alpha/one/a/task.md", "alpha/one/c/task.md")
+	]],
+		{ mode, killer }
+	)
+end
+
+each(
+	"a deferred auto launch does not ask to confirm whatever the mode became",
+	{ "off", "merge", "max" },
 	function(final)
 		child.lua(
 			[[
-		local final = ...
-		local prompts = {}
-		vim.ui.input = function(_, callback) table.insert(prompts, callback) end
+		local prompts = 0
+		vim.ui.input = function() prompts = prompts + 1 end
 		config.steps[1].command.confirm = true
-		local git = require("neoplane.git")
-		local ensure_project = git.ensure_project
+		local ensure_project = require("neoplane.git").ensure_project
 		local resume
-		git.ensure_project = function(project, callback)
+		replace("neoplane.git", "ensure_project", function(project, callback)
 			resume = function() ensure_project(project, callback) end
-		end
+		end)
 		add("alpha/one/a/task.md")
-		select_mode(final == "night" and "series" or "night")
+		select_mode("scope")
 		assert(vim.wait(1000, function() return resume ~= nil end))
-		select_mode(final)
+		select_mode(...)
 		resume()
-		if final == "night" then
-			assert(#prompts == 0)
-		else
-			assert(#prompts == 1 and #running() == 0)
-			prompts[1]("y")
-		end
 		expect_running("alpha/one/a/task.md")
+		assert(prompts == 0)
 	]],
 			{ final }
 		)
 	end
 )
-
 return T

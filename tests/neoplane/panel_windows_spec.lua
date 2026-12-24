@@ -757,10 +757,10 @@ T["toggling a panel again after closing it as the last window opens one panel"] 
 		assert(#vim.api.nvim_list_wins() == 2 and #panel_wins(filetype) == 1)
 		if name == "auto" then
 			assert(vim.api.nvim_buf_get_lines(panel_buf, 0, 1, false)[1] == "auto mode: off")
-			vim.ui.select = function(_, _, callback) callback("series") end
+			vim.ui.select = function(_, _, callback) callback("scope") end
 			require("neoplane.terms.artifacts.auto").auto_trigger_next()
 			assert(vim.wait(1000, function()
-				return vim.api.nvim_buf_get_lines(panel_buf, 0, 1, false)[1] == "auto mode: series"
+				return vim.api.nvim_buf_get_lines(panel_buf, 0, 1, false)[1] == "auto mode: scope"
 			end))
 		end
 		toggles[name]()

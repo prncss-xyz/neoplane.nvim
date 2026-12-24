@@ -32,7 +32,7 @@ local function create_rows(upcoming, filter, active)
 				task = item.task,
 				status = item.task.logical_status,
 				ambiguous = item.cwd == nil,
-				working = active.has(item.task.path),
+				working = active.is_busy(item.task.path),
 			}
 		end, upcoming),
 		filter
@@ -123,13 +123,15 @@ local function draw()
 	end
 	local rows, count = create_rows(state.upcoming, state.filter, require("neoplane.terms.artifacts.active"))
 	local merge_rows, merge_count = create_merge_rows(state.merges, state.filter)
-	local header = "auto mode: " .. require("neoplane.terms.artifacts.auto").mode()
+	local auto = require("neoplane.terms.artifacts.auto")
+	local header = "auto mode: " .. auto.mode()
 	local agent = require("neoplane.agent_selection").default()
 	if agent then
 		header = header .. " (" .. agent .. ")"
 	end
 	table.insert(rows, 1, { text = header, header = true })
-	if #rows == 1 and merge_count == 0 then
+	table.insert(rows, 2, { text = "term killer: " .. auto.term_killer(), header = true })
+	if count == 0 and merge_count == 0 then
 		table.insert(rows, { text = "No upcoming auto steps" })
 	end
 	vim.list_extend(rows, merge_rows)
@@ -239,6 +241,9 @@ function M.toggle()
 		end,
 		auto_mode = function()
 			require("neoplane.terms.artifacts.auto").auto_trigger_next()
+		end,
+		term_killer = function()
+			require("neoplane.terms.artifacts.auto").select_term_killer()
 		end,
 		filter = filter_panel,
 		open = open_selected,
