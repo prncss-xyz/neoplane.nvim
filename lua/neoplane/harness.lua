@@ -56,6 +56,22 @@ function M.assert_query_command()
 	)
 end
 
+---`name` with its leading commit type replaced by `todo`, which is prepended when `name` starts with neither.
+---@param name string Trimmed, non-empty task name.
+---@return string todo
+---@return string? replaced The commit type taken out of `name`.
+local function todo_name(name)
+	local word, rest = name:match("^(%S+)(.*)$")
+	local lower = word:lower()
+	if paths.is_commit_type(lower) then
+		return "todo" .. rest, lower
+	end
+	if lower == "todo" then
+		return "todo" .. rest
+	end
+	return "todo " .. name
+end
+
 local function task_name(input, callback, root, on_failure)
 	root = root or vim.fs.root(0, ".git") or vim.uv.cwd()
 	local command = vim.split(M.assert_query_command(), "%s+", { trimempty = true })
@@ -182,6 +198,10 @@ function M.create_artifact(input, filename, root, directory, status, finish)
 				end
 				error(message)
 			end
+			local commit_type
+			if status == "todo" then
+				name, commit_type = todo_name(name)
+			end
 			local directory = vim.fs.joinpath(target, find_free_name(name, {}, target))
 			vim.fn.mkdir(directory, "p")
 			local path = vim.fs.joinpath(directory, filename)
@@ -190,6 +210,9 @@ function M.create_artifact(input, filename, root, directory, status, finish)
 				local yaml = require("neoplane.yaml")
 				local frontmatter = yaml.read_file(path)
 				frontmatter.status = status
+				if commit_type then
+					frontmatter.type = commit_type
+				end
 				yaml.write_file(path, frontmatter)
 			end
 			last_created_artifact = path

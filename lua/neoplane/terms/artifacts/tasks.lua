@@ -631,14 +631,26 @@ function M.auto_tasks(predicate)
 	return result
 end
 
+---The `name` frontmatter field of the task file `task`, read line by line so that malformed YAML elsewhere in the
+---block does not hide it. Nil without such a file, a terminated block or the field.
+---@param task string
+---@param name string
+---@return string?
+function M.field(task, name)
+	if vim.fn.filereadable(task) == 0 then
+		return nil
+	end
+	return explicit_field(table.concat(vim.fn.readfile(task), "\n") .. "\n", name)
+end
+
 --- Whether the task owning an artifact source runs its steps in a forked checkout.
 --- Reads the `fork` frontmatter field of the owner task.md; defaults to true.
 function M.fork(path)
 	local task = require("neoplane.terms.artifacts.paths").source(path).task
-	if not task or vim.fn.filereadable(task) == 0 then
+	if not task then
 		return true
 	end
-	local value = explicit_field(table.concat(vim.fn.readfile(task), "\n") .. "\n", "fork")
+	local value = M.field(task, "fork")
 	if value == nil then
 		return true
 	end

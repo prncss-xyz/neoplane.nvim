@@ -201,19 +201,31 @@ function M.source(path, name)
 	}
 end
 
+local commit_types = { "feat", "fix", "build", "chore", "ci", "docs", "style", "refactor", "perf", "test", "revert" }
+
+---@param word string?
+---@return boolean
+function M.is_commit_type(word)
+	return vim.tbl_contains(commit_types, word)
+end
+
+---Commit subject of the task owning `path`, followed by its `implementation.md` when there is one. A `todo` task takes
+---its type from its task file; a task without a commit type is a `feat`.
+---@param path string
+---@return string
 function M.commit_message(path)
 	local identity = M.source(path)
 	assert(not identity.default, "Commit messages require a task on a non-default branch")
 	local steps = identity.steps
 	local name = steps[#steps]:gsub("^[%d ]*%d+ ", "")
 	local prefix, change = name:match("^(%a+) (.+)$")
-	if
-		not vim.tbl_contains(
-			{ "feat", "fix", "build", "chore", "ci", "docs", "style", "refactor", "perf", "test", "revert" },
-			prefix
-		)
-	then
-		prefix, change = "feat", name
+	if prefix == "todo" or name == "todo" or name:match("^todo%-%d%d%d$") then
+		prefix, change = require("neoplane.terms.artifacts.tasks").field(identity.task, "type"), change or name
+	elseif not M.is_commit_type(prefix) then
+		change = name
+	end
+	if not M.is_commit_type(prefix) then
+		prefix = "feat"
 	end
 	local scope = steps[1] ~= "misc" and "(" .. steps[1] .. ")" or ""
 	local subject = prefix .. scope .. ": " .. change

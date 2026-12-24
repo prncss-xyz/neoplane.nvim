@@ -141,6 +141,58 @@ T["commit messages use the scope and the last step of the task"] = function()
 	]])
 end
 
+T["commit messages of todo tasks use the type stored in their task file"] = function()
+	child.lua([[
+		for _, case in ipairs({
+			{ "todo search", "fix", "fix(stores): search" },
+			{ "todo cleanup", nil, "feat(stores): cleanup" },
+			{ "todo", "fix", "fix(stores): todo" },
+			{ "todo lookup-001", "fix", "fix(stores): lookup-001" },
+			{ "01 todo parser", "refactor", "refactor(stores): parser" },
+			{ "todo typo", "fxi", "feat(stores): typo" },
+			{ "todo double", '"fix"', "fix(stores): double" },
+			{ "todo single", "'fix'", "fix(stores): single" },
+			{ "todo list", "[fix]", "feat(stores): list" },
+			{ "fix index", "docs", "fix(stores): index" },
+			{ "dark mode", "fix", "feat(stores): dark mode" },
+			{ "todo-list sync", "fix", "feat(stores): todo-list sync" },
+		}) do
+			local folder = "stores/" .. case[1]
+			local task = source(folder .. "/task.md")
+			if case[2] then
+				vim.fn.writefile({ "---", "type: " .. case[2], "---", "task" }, task)
+			end
+			for _, name in ipairs({ "task.md", "plan.md", "0.task.md" }) do
+				local path = vim.fs.joinpath(vim.fs.dirname(task), name)
+				local message = paths.commit_message(path)
+				assert(message == case[3], path .. ": " .. message)
+			end
+		end
+		assert(paths.commit_message(source("stores/todo orphan/plan.md")) == "feat(stores): orphan")
+	]])
+end
+
+for name, case in pairs({
+	["malformed elsewhere"] = { { "---", "title: a: b", "type: fix", "---", "task" }, "fix(stores): broken" },
+	["unterminated"] = { { "---", "type: fix", "task" }, "feat(stores): broken" },
+}) do
+	T["a todo task with " .. name .. " frontmatter lists its steps and has a commit message"] = function()
+		child.lua(
+			[[
+				local lines, expected = ...
+				local task = source("stores/todo broken/task.md")
+				vim.fn.writefile(lines, task)
+				assert(paths.commit_message(task) == expected)
+				local steps = { { name = "read", source = "task.md", command = "cat {source}" } }
+				local commands = require("neoplane.terms.artifacts.commands")
+				local cwd = projects .. "/utils-mono/main"
+				assert(#commands.for_file({ cwd = cwd, file = task, steps = steps, executables = false }) == 1)
+			]],
+			case
+		)
+	end
+end
+
 T["nested artifacts and existing forks resolve in both directions"] = function()
 	child.lua([[
 		local repo = checkout(branch_of("stores/fix provider store/task.md"))

@@ -124,6 +124,86 @@ T["orphan task naming uses its directory and preserves existing tasks"] = functi
 	]])
 end
 
+local function create_named(name, status, existing)
+	child.lua(
+		[[
+			local name, status, existing = ...
+			for _, taken in ipairs(existing) do
+				vim.fn.mkdir(target .. "/" .. taken, "p")
+			end
+			local system = vim.system
+			vim.system = function(command, opts, callback)
+				if command[1] ~= "name-task" then
+					return system(command, opts, callback)
+				end
+				callback({ code = 0, stdout = name .. "\n", stderr = "" })
+			end
+			vim.notify = function(message)
+				local relative = message:match("^Created (.*/task%.md)$")
+				created = relative and artifacts .. "/" .. relative or created
+			end
+			harness.create_artifact("new task", "task.md", nil, target, status)
+			assert(vim.wait(1000, function()
+				return created ~= nil
+			end))
+		]],
+		{ name, status, existing or {} }
+	)
+	return child.lua_get("vim.fs.basename(vim.fs.dirname(created))")
+end
+
+local function stored_type()
+	return child.lua_get([[require("neoplane.yaml").read_file(created).type]])
+end
+
+for _, case in ipairs({
+	{ "feat dark mode", "todo dark mode", "feat" },
+	{ "fix search", "todo search", "fix" },
+	{ "Fix provider store!", "todo provider store!", "fix" },
+	{ "todo meeting amanda", "todo meeting amanda" },
+	{ "feat", "todo", "feat" },
+	{ "cleanup", "todo cleanup" },
+	{ "dark mode toggle", "todo dark mode toggle" },
+	{ "fix-flaky test", "todo fix-flaky test" },
+}) do
+	T["todo status names '" .. case[1] .. "' as '" .. case[2] .. "'"] = function()
+		assert.same(case[2], create_named(case[1], "todo"))
+		assert.same(case[3] or vim.NIL, stored_type())
+	end
+end
+
+T["statuses other than todo keep the task name"] = function()
+	assert.same("feat dark mode", create_named("feat dark mode", "ready"))
+	assert.same(vim.NIL, stored_type())
+end
+
+T["todo tasks take a free name after the type is replaced"] = function()
+	assert.same("todo search-001", create_named("fix search", "todo", { "todo search", "todo search-000" }))
+end
+
+T["a bare todo task named with a free suffix keeps its commit type"] = function()
+	child.lua([[target = artifacts .. "/project/stores"]])
+	local name = create_named("fix", "todo", { "todo" })
+	local message = child.lua_get([[require("neoplane.terms.artifacts.paths").commit_message(created)]])
+	assert.same("fix(stores): " .. name, message)
+end
+
+T["a todo task keeps its commit type through status changes"] = function()
+	child.lua([[target = artifacts .. "/project/stores"]])
+	create_named("fix search", "todo")
+	child.lua([[
+		package.loaded["neoplane.config"].tasks.status = { { name = "ready", modes = { "present" } } }
+		vim.ui.select = function(_, _, callback)
+			callback("ready")
+		end
+		require("neoplane.helpers.frontmatter").update_status(created)
+		assert(require("neoplane.yaml").read_file(created).status == "ready")
+		local paths = require("neoplane.terms.artifacts.paths")
+		assert(paths.commit_message(created) == "fix(stores): search")
+		assert(paths.commit_message(vim.fs.joinpath(vim.fs.dirname(created), "plan.md")) == "fix(stores): search")
+	]])
+end
+
 T["task names preserve spaces and punctuation until branch derivation"] = function()
 	child.lua([[
 		target = artifacts .. "/project/scope"
