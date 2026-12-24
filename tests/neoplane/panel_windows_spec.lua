@@ -361,20 +361,67 @@ end
 
 local naming = "a file named from the empty buffer beside a panel is kept when hidden"
 
-T[naming] = MiniTest.new_set({ parametrize = { { "write" }, { "saveas" }, { "file" } } })
+local seen_namings = { { "write" }, { "saveas" }, { "file" } }
+local unseen_namings = { { "noautocmd write" }, { "noautocmd file" }, { "doautocmd User" } }
 
-T[naming]["by"] = function(panel, command)
+T[naming] = MiniTest.new_set()
+T[naming]["right after"] = MiniTest.new_set({ parametrize = vim.list_extend(seen_namings, unseen_namings) })
+T[naming]["once idle after"] = MiniTest.new_set({ parametrize = unseen_namings })
+
+local function open_nameable_split(panel)
 	open_empty_split(panel)
+	child.lua([[
+		vim.api.nvim_create_autocmd("User", { callback = function(args) vim.cmd.write(args.match) end })
+		vim.api.nvim_buf_set_lines(empty, 0, -1, false, { "typed" })
+		vim.cmd.undo()
+		named = vim.fs.joinpath(vim.uv.fs_realpath(root), "named")
+		function assert_named_kept()
+			assert(vim.api.nvim_buf_is_valid(empty), "wiped")
+			assert(vim.api.nvim_buf_get_name(empty) == named, vim.api.nvim_buf_get_name(empty))
+			assert(#vim.fn.undotree(empty).entries == 1, "undo history lost")
+		end
+	]])
+end
+
+T[naming]["right after"]["by"] = function(panel, command)
+	open_nameable_split(panel)
 	child.lua(
 		[[
-		local path = vim.fs.joinpath(vim.uv.fs_realpath(root), "named")
-		vim.cmd[...](path)
+		vim.cmd(... .. " " .. named)
 		vim.cmd.buffer(vim.fn.bufadd(readme))
-		assert(vim.api.nvim_buf_is_valid(empty), "wiped")
-		assert(vim.api.nvim_buf_get_name(empty) == path, vim.api.nvim_buf_get_name(empty))
+		assert_named_kept()
 	]],
 		{ command }
 	)
+end
+
+T[naming]["once idle after"]["by"] = function(panel, command)
+	open_nameable_split(panel)
+	child.lua(
+		[[
+		vim.o.eventignore = "OptionSet"
+		vim.cmd(... .. " " .. named)
+		vim.api.nvim_create_autocmd("SafeState", { once = true, callback = function() idle = true end })
+	]],
+		{ command }
+	)
+	assert(vim.wait(5000, function()
+		return child.lua_get("idle == true")
+	end))
+	child.lua([[
+		vim.cmd("noautocmd edit " .. readme)
+		assert_named_kept()
+	]])
+end
+
+T["a file named from the empty buffer beside a panel is kept when closed from the panel"] = function(panel)
+	open_empty_split(panel)
+	child.lua([[
+		vim.api.nvim_set_current_win(panel_win)
+		vim.api.nvim_buf_call(empty, function() vim.cmd("noautocmd write " .. vim.fs.joinpath(root, "named")) end)
+		vim.cmd.only()
+		assert(vim.api.nvim_buf_is_valid(empty), "wiped")
+	]])
 end
 
 T["the empty buffer beside a panel is wiped when writing it does not name it"] = function(panel)
@@ -395,6 +442,45 @@ T["naming the empty buffer beside a panel keeps a bufhidden set on it"] = functi
 		vim.cmd.write(vim.fs.joinpath(root, "named"))
 		assert(vim.bo[empty].bufhidden == "hide", vim.bo[empty].bufhidden)
 	]])
+end
+
+T["a file named from the empty buffer beside a panel is kept after the global bufhidden is set"] = function(panel)
+	open_empty_split(panel)
+	child.lua([[
+		vim.cmd.setglobal("bufhidden=hide")
+		vim.cmd.setglobal("bufhidden=")
+		vim.cmd.write(vim.fs.joinpath(root, "named"))
+		vim.cmd.buffer(vim.fn.bufadd(readme))
+		assert(vim.api.nvim_buf_is_valid(empty), "wiped")
+	]])
+end
+
+T["naming the empty buffer beside a panel without autocommands keeps a wipe set on it since"] = function(panel)
+	open_empty_split(panel)
+	child.lua([[
+		vim.cmd("noautocmd write " .. vim.fs.joinpath(root, "named"))
+		vim.bo.bufhidden = "wipe"
+		vim.cmd.buffer(vim.fn.bufadd(readme))
+		assert(not vim.api.nvim_buf_is_valid(empty))
+	]])
+end
+
+local filetype_wipe = "a wipe set by a filetype on the buffer beside a panel is kept"
+
+T[filetype_wipe] = MiniTest.new_set({ parametrize = { { "write" }, { "saveas" } } })
+
+T[filetype_wipe]["by"] = function(panel, command)
+	open_empty_split(panel)
+	child.lua(
+		[[
+		vim.cmd.filetype("on")
+		vim.api.nvim_create_autocmd("FileType", { callback = function() vim.bo.bufhidden = "wipe" end })
+		vim.cmd[...](vim.fs.joinpath(root, "named.lua"))
+		vim.cmd.buffer(vim.fn.bufadd(readme))
+		assert(not vim.api.nvim_buf_is_valid(empty))
+	]],
+		{ command }
+	)
 end
 
 local function type_filter()
