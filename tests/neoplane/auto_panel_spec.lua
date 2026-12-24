@@ -14,6 +14,7 @@ local T = MiniTest.new_set({
 				}
 				package.loaded["neoplane.terms.artifacts.tasks"] = {
 					precedes = require("neoplane.terms.artifacts.tasks").precedes,
+					latest = require("neoplane.terms.artifacts.tasks").latest,
 					get = function()
 						return {}
 					end,
@@ -68,18 +69,29 @@ local T = MiniTest.new_set({
 	},
 })
 
-T["lists upcoming auto steps in order and opens the step file"] = function()
+T["lists upcoming auto steps in order and opens the latest file of the task"] = function()
 	child.lua([[
+		local root = vim.fn.tempname()
+		vim.fn.mkdir(root, "p")
+		local older, newer = root .. "/implementation.md", root .. "/notes.md"
+		vim.fn.writefile({}, older)
+		vim.fn.writefile({}, newer)
+		assert(vim.uv.fs_utime(older, 1000, 1000))
 		upcoming = {
-			{ task = { parts = { "sample", "a" } }, step = { name = "plan" }, variant = "fast", file = "/a/task.md", checkouts = {}, cwd = "/p/main" },
-			{ task = { parts = { "sample", "b" } }, step = { name = "merge" }, file = "/b/implementation.md", checkouts = { "/p/x-b", "/p/y-b" } },
+			{ task = { parts = { "sample", "a" }, files = {} }, step = { name = "plan" }, variant = "fast", file = "/a/task.md", checkouts = {}, cwd = "/p/main" },
+			{ task = { parts = { "sample", "b" }, files = { [older] = true, [newer] = true } }, step = { name = "merge" }, file = older, checkouts = { "/p/x-b", "/p/y-b" } },
 		}
 		require("neoplane.auto_panel").toggle()
 		assert(vim.deep_equal(lines(), { "auto mode: off", "sample/", "  a  plan:fast  → main", "  b  merge  → ambiguous: x-b, y-b", "count: 2" }), vim.inspect(lines()))
 		assert(vim.api.nvim_win_get_cursor(0)[1] == 3)
 		vim.api.nvim_win_set_cursor(0, { 4, 0 })
 		vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
-		assert(vim.deep_equal(opened, { "/b/implementation.md" }), vim.inspect(opened))
+		assert(vim.deep_equal(opened, { newer }), vim.inspect(opened))
+		for _, line in ipairs({ 1, 2, 5 }) do
+			vim.api.nvim_win_set_cursor(0, { line, 0 })
+			vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+		end
+		assert(#opened == 1, vim.inspect(opened))
 		upcoming = {}
 		tasks_listener()
 		assert(vim.deep_equal(lines(), { "auto mode: off", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
@@ -157,7 +169,8 @@ end
 T["lists running and waiting merges by target and refreshes on merge queue changes"] = function()
 	child.lua([[
 		local function merge(parts, state, target, reason)
-			return { task = { project = parts[1], parts = parts, path = "/" .. table.concat(parts, "/") .. "/task.md" }, state = state, target = target, reason = reason }
+			local path = "/" .. table.concat(parts, "/")
+			return { task = { project = parts[1], parts = parts, path = path .. "/task.md", cwd = path, files = {} }, state = state, target = target, reason = reason }
 		end
 		merges = {
 			merge({ "sample", "b" }, "waiting", "main", "held: dirty /p/main"),
@@ -185,7 +198,7 @@ T["lists running and waiting merges by target and refreshes on merge queue chang
 		assert(vim.api.nvim_win_get_cursor(0)[1] == 4)
 		vim.api.nvim_win_set_cursor(0, { 10, 0 })
 		vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
-		assert(vim.deep_equal(opened, { "/sample/b/task.md" }), vim.inspect(opened))
+		assert(vim.deep_equal(opened, { "/sample/b/index.md" }), vim.inspect(opened))
 		upcoming = {
 			{ task = { parts = { "sample", "z" } }, step = { name = "plan" }, file = "/z/task.md", checkouts = {}, cwd = "/p/main" },
 		}
@@ -251,7 +264,8 @@ T["filters full paths and opens matching tasks with duplicate leaf names"] = fun
 	child.lua([[
 		upcoming = {}
 		for _, parts in ipairs({ { "alpha", "a" }, { "beta", "a" }, { "beta", "b" } }) do
-			table.insert(upcoming, { task = { parts = parts, path = "/" .. table.concat(parts, "/") .. "/task.md" }, step = { name = "plan" }, file = "/" .. table.concat(parts, "/") .. "/task.md", cwd = "/p/main" })
+			local dir = "/" .. table.concat(parts, "/")
+			table.insert(upcoming, { task = { parts = parts, path = dir .. "/task.md", cwd = dir, files = {} }, step = { name = "plan" }, file = dir .. "/task.md", cwd = "/p/main" })
 		end
 		require("neoplane.auto_panel").toggle()
 		local panel_buf = vim.api.nvim_get_current_buf()
@@ -268,8 +282,163 @@ T["filters full paths and opens matching tasks with duplicate leaf names"] = fun
 		assert(vim.fn.maparg("<C-n>", "i", false, true).callback)()
 		assert(vim.fn.maparg("<C-n>", "i", false, true).callback)()
 		assert(vim.fn.maparg("<CR>", "i", false, true).callback)()
-		assert(vim.deep_equal(opened, { "/beta/a/task.md" }), vim.inspect(opened))
+		assert(vim.deep_equal(opened, { "/beta/a/index.md" }), vim.inspect(opened))
 		assert(lines()[#lines()] == "count: 3")
+	]])
+end
+
+local task_actions_fixture = [[
+	artifacts = vim.fn.tempname()
+	local config = package.loaded["neoplane.config"]
+	config.dirs = { artifacts = artifacts }
+	config.auto_panel.keybindings = {
+		c = "create",
+		C = "cancel",
+		b = "block",
+		B = "unblock",
+		d = "add_dependency",
+		s = "update_status",
+		x = "delete",
+		t = "trigger",
+		a = "auto_mode",
+	}
+	local function task(name, status)
+		local cwd = vim.fs.joinpath(artifacts, "sample", "scope", name)
+		vim.fn.mkdir(cwd, "p")
+		vim.fn.writefile({}, cwd .. "/task.md")
+		return { project = "sample", parts = { "sample", "scope", name }, path = cwd .. "/task.md", cwd = cwd, files = {}, logical_status = status }
+	end
+	step_task, merge_task = task("step", "ready"), task("merged", "ERROR:UNKNOWN TAG")
+	upcoming = { { task = step_task, step = { name = "plan" }, file = step_task.path, cwd = "/p/main" } }
+	merges = { { task = merge_task, state = "waiting", target = "main" } }
+	calls = {}
+	local function record(...)
+		table.insert(calls, { ... })
+	end
+	local function name(selected)
+		return selected and selected.parts[3]
+	end
+	package.loaded["neoplane.helpers.prompt"] = {
+		create_artifact_file = function(filename, selected) record("cancel", filename, name(selected)) end,
+		create_task = function(remove, directory, project_root, status)
+			record("create", remove, vim.fs.relpath(artifacts, directory), project_root, status)
+		end,
+		block_task = name,
+		unblock_task = name,
+	}
+	package.loaded["neoplane.helpers.frontmatter"] = {
+		add_dependency = function(path) record("add_dependency", vim.fs.relpath(artifacts, path)) end,
+		update_status = function(path) record("update_status", vim.fs.relpath(artifacts, path)) end,
+	}
+	package.loaded["neoplane.prompts"] = {
+		run = function(arg, title) record("run", arg, title) end,
+	}
+	package.loaded["neoplane.terms.artifacts.statuses"] = {
+		order = function() return { ready = 1 } end,
+	}
+	package.loaded["neoplane.terms.artifacts.paths"] = {
+		task_directory = function(directory) return directory end,
+	}
+	package.loaded["neoplane.terms.artifacts.cwd"] = {
+		resolve = function() return "/checkout" end,
+		latest_file = function() end,
+	}
+	local auto = package.loaded["neoplane.terms.artifacts.auto"]
+	auto.trigger_task = function(path) record("trigger", vim.fs.relpath(artifacts, path)) end
+	auto.auto_trigger_next = function() record("auto_mode") end
+	messages = {}
+	vim.notify = function(message, level) table.insert(messages, { message, level }) end
+	require("neoplane.auto_panel").toggle()
+	function press(row, keys)
+		for index, line in ipairs(lines()) do
+			if line:find(row) then
+				vim.api.nvim_win_set_cursor(0, { index, 0 })
+				for _, key in ipairs(keys) do
+					vim.fn.maparg(key, "n", false, true).callback()
+				end
+				return
+			end
+		end
+		error("No row matching " .. row)
+	end
+]]
+
+T["task actions use the task of an upcoming step or of a queued merge"] = function()
+	child.lua(task_actions_fixture .. [[
+		press("  step  plan", { "C", "d", "s", "b", "B", "c", "t", "a" })
+		press("merged  waiting", { "C", "d", "s", "b", "B", "c", "t" })
+		assert(vim.deep_equal(calls, {
+			{ "cancel", "cancellation.md", "step" },
+			{ "add_dependency", "sample/scope/step/task.md" },
+			{ "update_status", "sample/scope/step/task.md" },
+			{ "run", "step", "Block" },
+			{ "run", "step", "Unblock" },
+			{ "create", false, "sample/scope/step", "/checkout", "ready" },
+			{ "run", nil, "task" },
+			{ "trigger", "sample/scope/step/task.md" },
+			{ "auto_mode" },
+			{ "cancel", "cancellation.md", "merged" },
+			{ "add_dependency", "sample/scope/merged/task.md" },
+			{ "update_status", "sample/scope/merged/task.md" },
+			{ "run", "merged", "Block" },
+			{ "run", "merged", "Unblock" },
+			{ "create", false, "sample/scope/merged", "/checkout", nil },
+			{ "run", nil, "task" },
+			{ "trigger", "sample/scope/merged/task.md" },
+		}), vim.inspect(calls))
+		assert(#messages == 0, vim.inspect(messages))
+	]])
+end
+
+T["rows without a task only allow creating in a directory and selecting a mode"] = function()
+	child.lua(task_actions_fixture .. [[
+		for _, row in ipairs({ "^auto mode", "^merge queue:", "sample → main", "^count:", "^  scope/" }) do
+			press(row, { "C", "d", "s", "t", "x" })
+		end
+		assert(#calls == 0, vim.inspect(calls))
+		assert(#messages == 20 and messages[1][1] == "No task under cursor", vim.inspect(messages))
+		for _, row in ipairs({ "^auto mode", "^merge queue:", "sample → main", "^count:", "^sample/", "^  scope/" }) do
+			press(row, { "c" })
+		end
+		press("^auto mode", { "a" })
+		assert(vim.deep_equal(calls, {
+			{ "create", false, "sample", "/checkout", nil },
+			{ "run", nil, "task" },
+			{ "create", false, "sample/scope", "/checkout", nil },
+			{ "run", nil, "task" },
+			{ "auto_mode" },
+		}), vim.inspect(calls))
+	]])
+end
+
+T["deletes the task under the cursor after confirmation and redraws"] = function()
+	child.lua(task_actions_fixture .. [[
+		package.loaded["neoplane.helpers.confirm"] = function(message, callback)
+			record_message = message
+			upcoming = {}
+			callback(true)
+		end
+		press("  step  plan", { "x" })
+		assert(record_message == "Delete task sample/scope/step?", record_message)
+		assert(not vim.uv.fs_stat(step_task.cwd) and vim.uv.fs_stat(merge_task.cwd))
+		assert(not vim.tbl_contains(lines(), "    step  plan  → main"), vim.inspect(lines()))
+	]])
+end
+
+T["refuses to delete a folder task that has subtasks"] = function()
+	child.lua(task_actions_fixture .. [[
+		local sub_cwd = vim.fs.joinpath(step_task.cwd, "sub")
+		vim.fn.mkdir(sub_cwd, "p")
+		vim.fn.writefile({}, sub_cwd .. "/task.md")
+		local sub = { parts = { "sample", "scope", "step", "sub" }, path = sub_cwd .. "/task.md", cwd = sub_cwd }
+		require("neoplane.terms.artifacts.tasks").get = function() return { step_task, sub } end
+		package.loaded["neoplane.helpers.confirm"] = function() record("confirm") end
+		vim.cmd.badd(sub.path)
+		press("  step  plan", { "x" })
+		assert(#calls == 0, vim.inspect(calls))
+		assert(vim.deep_equal(messages, { { "Cannot delete task sample/scope/step: it has subtasks", vim.log.levels.WARN } }), vim.inspect(messages))
+		assert(vim.uv.fs_stat(step_task.path) and vim.uv.fs_stat(sub.path))
+		assert(vim.fn.bufexists(sub.path) == 1)
 	]])
 end
 
@@ -289,10 +458,10 @@ local function setup_filter()
 		end
 		function item(name)
 			local path = "/sample/" .. name .. "/task.md"
-			return { task = { parts = { "sample", name }, path = path }, step = { name = "plan" }, file = path, cwd = "/p/main" }
+			return { task = { parts = { "sample", name }, path = path, cwd = "/sample/" .. name, files = {} }, step = { name = "plan" }, file = path, cwd = "/p/main" }
 		end
 		function merge(name, target)
-			return { task = { project = "sample", parts = { "sample", name }, path = "/sample/" .. name .. "/task.md" }, state = "waiting", target = target }
+			return { task = { project = "sample", parts = { "sample", name }, path = "/sample/" .. name .. "/task.md", cwd = "/sample/" .. name, files = {} }, state = "waiting", target = target }
 		end
 		function open_filter()
 			require("neoplane.auto_panel").toggle()
@@ -340,7 +509,7 @@ T["filtering reuses the computed rows from opening to leaving"] = function()
 		press("<C-n>")
 		shows(all)
 		press("<CR>")
-		assert(vim.deep_equal(opened, { "/sample/a/task.md" }), vim.inspect(opened))
+		assert(vim.deep_equal(opened, { "/sample/a/index.md" }), vim.inspect(opened))
 		shows(all)
 		vim.fn.maparg("/", "n", false, true).callback()
 		press("<Esc>")

@@ -349,16 +349,29 @@ local function run(item, launch)
 	commands.run(definition)
 end
 
----Run the first upcoming auto step once, in any mode. Its terminal counts as a manual one.
----@return table? task
-function M.trigger_next()
-	local item = M.upcoming()[1]
+---@param item? { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string } an entry of `M.upcoming()`
+local function run_once(item)
 	if not item then
 		vim.notify("No auto task")
 		return
 	end
 	run(item)
 	return item.task
+end
+
+---Run the first upcoming auto step once, in any mode. Its terminal counts as a manual one.
+---@return table? task
+function M.trigger_next()
+	return run_once(M.upcoming()[1])
+end
+
+---Run the upcoming auto step of the task file `path` once, as `trigger_next` does for the first one.
+---@param path string
+---@return table? task
+function M.trigger_task(path)
+	return run_once(vim.iter(M.upcoming()):find(function(item)
+		return item.task.path == path
+	end))
 end
 
 local function notify_auto(report)

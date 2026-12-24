@@ -911,6 +911,21 @@ T["a dismissed task can be started manually, but neither auto mode nor trigger_n
 	]])
 end
 
+T["trigger_task runs the upcoming step of the given task, not the first one, as a manual start"] = function()
+	child.lua([[
+		add("alpha/one/a/task.md", "alpha/one/b/task.md")
+		local ran = {}
+		commands.run = function(definition)
+			table.insert(ran, { vim.fs.relpath(artifacts, definition.task_path), definition.auto_launch })
+		end
+		local path = vim.fs.joinpath(artifacts, "alpha/one/b/task.md")
+		assert(auto.trigger_task(path).path == path)
+		assert(vim.deep_equal(ran, { { "alpha/one/b/task.md" } }), vim.inspect(ran))
+		assert(auto.trigger_task(vim.fs.joinpath(artifacts, "alpha/one/c/task.md")) == nil and #ran == 1)
+		assert(notifications[#notifications].message == "No auto task", vim.inspect(notifications))
+	]])
+end
+
 T["selecting a mode uses what the artifacts hold now"] = function()
 	child.lua([[
 		add("alpha/one/a/task.md", "alpha/one/b/task.md")

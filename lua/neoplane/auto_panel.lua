@@ -1,5 +1,6 @@
 local M = {}
 local panel_utils = require("neoplane.helpers.panel")
+local task_actions = require("neoplane.helpers.task_actions")
 
 local state
 local namespace = vim.api.nvim_create_namespace("neoplane-auto-panel")
@@ -28,7 +29,8 @@ local function create_rows(upcoming, filter, active)
 				text = table.concat(item.task.parts, "/") .. "  " .. step .. "  → " .. checkout,
 				parts = item.task.parts,
 				details = "  " .. step .. "  → " .. checkout,
-				file = item.file,
+				task = item.task,
+				status = item.task.logical_status,
 				ambiguous = item.cwd == nil,
 				working = active.has(item.task.path),
 			}
@@ -43,7 +45,11 @@ local function create_rows(upcoming, filter, active)
 			local part = task.parts[depth]
 			shared = shared and previous[depth] == part
 			if not shared then
-				table.insert(rows, { text = string.rep("  ", depth - 1) .. part .. "/", directory = true })
+				table.insert(rows, {
+					text = string.rep("  ", depth - 1) .. part .. "/",
+					parts = vim.list_slice(task.parts, 1, depth),
+					directory = true,
+				})
 			end
 		end
 		local indent = string.rep("  ", #task.parts - 1)
@@ -87,7 +93,8 @@ local function create_merge_rows(entries, filter)
 				name = table.concat(entry.task.parts, "/", 2),
 				details = details,
 				group = merge_group(entry),
-				file = entry.task.path,
+				task = entry.task,
+				status = entry.task.logical_status,
 				working = entry.state == "running",
 			}
 		end, entries),
@@ -144,7 +151,7 @@ local function draw()
 		vim.api.nvim_buf_set_extmark(state.buf, namespace, index - 1, 0, {
 			end_col = #row.text,
 			hl_group = row.ambiguous and "DiagnosticWarn"
-				or row.file and "DiagnosticInfo"
+				or row.task and "DiagnosticInfo"
 				or row.directory and "NeoTreeDirectoryName"
 				or "Comment",
 		})
@@ -162,10 +169,16 @@ local function render()
 	draw()
 end
 
+local function cursor_row()
+	return state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+end
+
 local function open_selected()
-	local selected = state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
-	if selected and selected.file then
-		require("neoplane.helpers.file_windows").open(selected.file)
+	local selected = cursor_row()
+	if selected and selected.task then
+		task_actions.open({ selected.task }, function()
+			return true
+		end, selected.task)
 	end
 end
 
@@ -183,7 +196,7 @@ local function filter_panel()
 			return state == panel
 		end,
 		same = function(row, selected)
-			return row.file == selected.file and row.text == selected.text
+			return (row.task and row.task.path) == (selected.task and selected.task.path) and row.text == selected.text
 		end,
 		accept = open_selected,
 	})
@@ -218,11 +231,20 @@ function M.toggle()
 		end,
 	}
 	local panel = state
-	panel_utils.bind(panel, config.auto_panel.keybindings, {
+	local operations = vim.tbl_extend("error", task_actions.operations(cursor_row, render), {
+		trigger = function()
+			task_actions.on_task(cursor_row(), function(task)
+				require("neoplane.terms.artifacts.auto").trigger_task(task.path)
+			end)
+		end,
+		auto_mode = function()
+			require("neoplane.terms.artifacts.auto").auto_trigger_next()
+		end,
 		filter = filter_panel,
 		open = open_selected,
 		close = close,
 	})
+	panel_utils.bind(panel, config.auto_panel.keybindings, operations)
 	vim.api.nvim_create_autocmd("BufWipeout", {
 		buffer = buf,
 		once = true,
@@ -235,7 +257,7 @@ function M.toggle()
 	})
 	render()
 	for line, row in ipairs(state.rows) do
-		if row.file then
+		if row.task then
 			vim.api.nvim_win_set_cursor(win, { line, #(row.text:match("^%s*") or "") })
 			break
 		end

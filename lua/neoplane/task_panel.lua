@@ -1,5 +1,6 @@
 local M = {}
 local panel_utils = require("neoplane.helpers.panel")
+local task_actions = require("neoplane.helpers.task_actions")
 
 local get_last_file_win = require("neoplane.helpers.win_history").get_last_file_win
 
@@ -155,6 +156,7 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 				status = group.name,
 				broken = group.broken,
 				parts = {},
+				folder = state.root,
 				status_heading = true,
 			})
 		end
@@ -202,7 +204,11 @@ local function render()
 	local statuses = assert(state.mode_statuses[state.mode], "Unknown task panel mode: " .. state.mode)
 	state.status_names = require("neoplane.terms.artifacts.statuses").order()
 	state.rows = create_rows(state.tasks, statuses, state.status_names, root_parts)
-	table.insert(state.rows, 1, { text = string.format("%s [%s]", relative_root, state.mode), root = true })
+	table.insert(state.rows, 1, {
+		text = string.format("%s [%s]", relative_root, state.mode),
+		root = true,
+		folder = state.root,
+	})
 	if #state.rows == 1 then
 		table.insert(state.rows, { text = "No artifact tasks" })
 	end
@@ -249,16 +255,12 @@ local function cursor_row()
 	return state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
 end
 
-local function selected_task(selected)
-	return selected.task
-end
-
 local function open_selected()
 	local selected = cursor_row()
 	if not selected then
 		return
 	end
-	local latest = require("neoplane.terms.artifacts.tasks").latest(state.tasks, function(task)
+	task_actions.open(state.tasks, function(task)
 		if logical_status(task, state.status_names) ~= selected.status then
 			return false
 		end
@@ -268,44 +270,7 @@ local function open_selected()
 			end
 		end
 		return true
-	end)
-	local file_windows = require("neoplane.helpers.file_windows")
-	if latest then
-		file_windows.open(latest.path, latest.bufnr)
-	elseif selected.task then
-		local task = assert(selected_task(selected), "Selected artifact task not found")
-		file_windows.open(vim.fs.joinpath(task.cwd, "index.md"))
-	end
-end
-
-local function create_task()
-	local selected = cursor_row()
-	if not selected then
-		return
-	end
-	local directory
-	if selected.root or selected.status_heading then
-		directory = state.root
-	elseif selected.task and selected.task.flat then
-		directory = vim.fs.dirname(selected.task.path)
-	elseif selected.task then
-		directory = selected.task.cwd
-	elseif selected.parts and #selected.parts > 0 then
-		directory = vim.fs.joinpath(state.artifacts, unpack(selected.parts))
-	end
-	if not directory then
-		return
-	end
-	if vim.fs.relpath(state.artifacts, directory) == "." then
-		return vim.notify("Cannot create a task outside a project", vim.log.levels.WARN)
-	end
-	directory = require("neoplane.terms.artifacts.paths").task_directory(directory)
-	local project_root = require("neoplane.terms.artifacts.cwd").resolve(directory)
-	local status = state.status_names[selected.status] and selected.status or nil
-	require("neoplane.prompts").run(
-		require("neoplane.helpers.prompt").create_task(false, directory, project_root, status),
-		"task"
-	)
+	end, selected.task)
 end
 
 local function set_root()
@@ -353,42 +318,6 @@ local function change_mode(delta)
 	assert(index >= 0, "Unknown task panel mode: " .. state.mode)
 	state.mode = state.modes[(index + delta) % #state.modes + 1]
 	render()
-end
-
-local function delete_task_buffers(task)
-	local delete_buffer = require("neoplane.helpers.delete_buffer")
-	local task_dir = vim.fs.normalize(task.cwd) .. "/"
-	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-		local path = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
-		local belongs_to_task = task.flat and task.files[path] or (path ~= "" and vim.startswith(path .. "/", task_dir))
-		if belongs_to_task then
-			delete_buffer(bufnr)
-		end
-	end
-end
-
-local function delete_selected()
-	local selected = cursor_row()
-	if not selected then
-		return
-	end
-	local task = selected_task(selected)
-	if not task then
-		return
-	end
-	require("neoplane.helpers.confirm")(
-		string.format("Delete task %s?", table.concat(task.parts, "/")),
-		function(confirmed)
-			if not confirmed then
-				return
-			end
-			delete_task_buffers(task)
-			local target = task.flat and task.path or task.cwd
-			local flags = task.flat and nil or "rf"
-			assert(vim.fn.delete(target, flags) == 0, "Failed to delete artifact task: " .. target)
-			render()
-		end
-	)
 end
 
 local function filter_panel()
@@ -443,48 +372,11 @@ function M.toggle()
 		unsubscribe_tasks()
 		unsubscribe_merges()
 	end
-	local function block_action(action)
-		local row = cursor_row()
-		local prompt = require("neoplane.helpers.prompt")
-		require("neoplane.prompts").run(
-			prompt[action](row and row.task),
-			action == "block_task" and "Block" or "Unblock"
-		)
-	end
-	local function task_action(action)
-		local row = cursor_row()
-		if not (row and row.task) then
-			return vim.notify("No task under cursor", vim.log.levels.WARN)
-		end
-		action(row.task)
-	end
-	local operations = {
-		cancel = function()
-			task_action(function(task)
-				require("neoplane.helpers.prompt").create_artifact_file("cancellation.md", task)
-			end)
-		end,
+	local operations = vim.tbl_extend("error", task_actions.operations(cursor_row, render), {
 		mergeable = function()
-			task_action(require("neoplane.helpers.prompt").mark_mergeable)
-		end,
-		add_dependency = function()
-			task_action(function(task)
-				require("neoplane.helpers.frontmatter").add_dependency(task.path)
-			end)
-		end,
-		update_status = function()
-			task_action(function(task)
-				require("neoplane.helpers.frontmatter").update_status(task.path)
-			end)
-		end,
-		block = function()
-			block_action("block_task")
-		end,
-		unblock = function()
-			block_action("unblock_task")
+			task_actions.on_task(cursor_row(), require("neoplane.helpers.prompt").mark_mergeable)
 		end,
 		filter = filter_panel,
-		create = create_task,
 		next_mode = function()
 			change_mode(1)
 		end,
@@ -495,9 +387,8 @@ function M.toggle()
 		project_root = project_root,
 		up_root = up_root,
 		open = open_selected,
-		delete = delete_selected,
 		close = close,
-	}
+	})
 	panel_utils.bind(panel, config.task_panel.keybindings, operations)
 	vim.api.nvim_create_autocmd("BufWipeout", {
 		group = events,
