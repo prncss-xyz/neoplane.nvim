@@ -586,6 +586,16 @@ local reentrant = {
 		expected = { "status failure ended", "on_status failure", "on_failure 3", "detach" }
 		status = "failure"
 	]],
+	["kill then raise from the status of a final failure"] = [[
+		on_status = function() on_status = nil; item.term:kill(); error("callback failed") end
+		finish(item, 3)
+		vim.wait(200)
+		assert(vim.v.errmsg:find("callback failed", 1, true))
+		vim.v.errmsg = ""
+		item.term:kill()
+		expected = { "status failure ended", "on_status failure", "on_failure 3", "detach" }
+		status = "failure"
+	]],
 	["kill from the status of a success"] = [[
 		on_status = function() on_status = nil; item.term:kill() end
 		finish(item, 0)
@@ -1315,6 +1325,61 @@ T["ending a term"]["a restart that cannot start is still notified after its buff
 		wait_for("on_failure nil")
 		expect(log, { "status idle", "status failure ended", "on_status failure", "on_failure nil" })
 		expect(item.status, "failure")
+	]==])
+end
+
+T["ending a term"]["a first start whose failure status kills then raises reports once"] = function()
+	child.lua([==[
+		local first_dir = vim.fn.tempname()
+		vim.fn.mkdir(first_dir, "p")
+		local failures = {}
+		package.loaded["neoplane.git"].ensure_worktree = function(_, callback)
+			vim.fn.delete(first_dir, "rf")
+			callback(true)
+		end
+		on_status = function(item)
+			if item.status == "failure" then
+				on_status = nil
+				item.term:kill()
+				error("callback failed")
+			end
+		end
+		terms.focus({ key = "first", cmd = "cat", cmd_expanded = true, cwd = first_dir,
+			on_failure = function(code, reason) table.insert(failures, { code = code, reason = reason }) end })
+		vim.wait(100)
+		assert(#failures == 1 and failures[1].code == nil and failures[1].reason:find("callback failed", 1, true))
+		last.term:kill()
+		vim.wait(50)
+		assert(#failures == 1)
+	]==])
+end
+
+T["ending a term"]["a failed restart keeps its failure when the status callback kills then raises"] = function()
+	child.lua([==[
+		local failures = {}
+		local item = start({ on_failure = function(code, reason)
+			table.insert(failures, { code = code, reason = reason })
+			table.insert(log, "on_failure")
+		end })
+		vim.fn.delete(dir, "rf")
+		log = {}
+		on_status = function(source)
+			if source.status == "failure" then
+				on_status = nil
+				source.term:kill()
+				error("callback failed")
+			end
+		end
+		item.term:restart()
+		vim.wait(300)
+		assert(vim.v.errmsg:find("callback failed", 1, true))
+		vim.v.errmsg = ""
+		expect(log, { "status idle", "detach", "status failure ended", "on_status failure", "on_failure" })
+		assert(#failures == 1 and failures[1].code == nil and failures[1].reason:find("expected valid directory", 1, true))
+		item.term:kill()
+		vim.wait(50)
+		assert(#failures == 1)
+		expect({ item.status, is_listed(item) }, { "failure", false })
 	]==])
 end
 

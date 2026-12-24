@@ -167,6 +167,8 @@ vim.api.nvim_create_autocmd("ExitPre", {
 ---@field closing? boolean whether its buffer closes, or closed, while it ran or was about to be restarted on request; `on_status` is not called then
 ---@field retired? boolean whether the kill skips `on_failure`
 ---@field outcome_claimed? boolean whether its `on_success` or `on_failure` was called, or its `on_failure` is about to be; a kill does not call `on_failure` then
+---@field failure_reporting? boolean whether its final failure is being reported
+---@field killed_during_failure_report? boolean whether a kill was accepted during that report
 ---@field dismissed? boolean whether a kill dismisses the term, until a requested restart goes ahead
 ---@field output? table the reader of its buffer for `on_success`, when the term has one
 
@@ -186,8 +188,13 @@ local function run_then(action, continue)
 	end
 end
 
+local function failed_first_start(term, terminal)
+	return term.start_failed and not term.attached_bufnr and not terminal.bufnr
+end
+
 ---Run `report`, which reports that `job` failed, then call `on_failure`, without letting a kill made meanwhile call it
----first. When `report` raises, `on_failure` is not called here, and a later kill still calls it unless a first start failed.
+---first. When `report` raises, call `on_failure` only if a kill was accepted during the report after a first start;
+---otherwise a later kill still calls it unless the first start failed.
 ---@param term table
 ---@param job neoplane.Job
 ---@param report fun()
@@ -195,13 +202,19 @@ end
 ---@param reason? string
 local function report_failure(term, job, report, exit_code, reason)
 	job.outcome_claimed = true
+	job.failure_reporting = true
 	local ok, err = pcall(report)
-	if not ok then
+	job.failure_reporting = nil
+	if not ok and not job.killed_during_failure_report then
 		job.outcome_claimed = false
 		error(err, 0)
 	end
+	job.killed_during_failure_report = nil
 	if term.on_failure then
 		term.on_failure(exit_code, reason)
+	end
+	if not ok then
+		error(err, 0)
 	end
 end
 
@@ -629,19 +642,19 @@ function Term:follow_request(terminal, job, exit_code)
 		end)
 		return
 	end
-	local failed_first_start = self.start_failed and not self.attached_bufnr and not terminal.bufnr
+	local first_start_failed = failed_first_start(self, terminal)
 	self:schedule_follow_up(function()
 		job.request = nil
 		terminal:shutdown()
 		self:abandon_restart(job)
-		if failed_first_start then
+		if first_start_failed then
 			self.send({ type = "detach" })
 		end
 	end)
 	run_then(function()
 		self:report_result(job, true)
 	end, function()
-		if not failed_first_start and not job.retired and not job.outcome_claimed and self.on_failure then
+		if not first_start_failed and not job.retired and not job.outcome_claimed and self.on_failure then
 			job.outcome_claimed = true
 			self.on_failure(exit_code)
 		end
@@ -806,6 +819,9 @@ function Term:kill(retired, merging)
 		return
 	end
 	job.request = "kill"
+	if job.failure_reporting and not failed_first_start(self, self.terminal) then
+		job.killed_during_failure_report = true
+	end
 	job.retired = retired
 	job.dismissed = job.dismissed or not retired and not merging and self:is_unfinished()
 	self:end_job()
