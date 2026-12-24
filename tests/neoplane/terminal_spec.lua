@@ -1164,6 +1164,53 @@ T["switching while visible re-hosts the same buffer, job and scrollback in both 
 	}, child.lua_get("result"))
 end
 
+T["put with insert on a focused term enters terminal mode"] = function()
+	child.lua([[
+		configure("split", "bottom")
+		term = Term:new({ cmd = "cat" }, function() end)
+		term:focus()
+	]])
+	child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "t" end)]])
+	child.lua([[vim.cmd.stopinsert()]])
+	child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "nt" end)]])
+	child.lua([[term:put("hello", true)]])
+	child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "t" end)]])
+end
+
+for _, shown in ipairs({ false, true }) do
+	local name = shown and "shown" or "new"
+
+	T["put with insert on a " .. name .. " term without focus leaves the focused buffer in normal mode"] = function()
+		child.lua("shown = ...", { shown })
+		child.lua([[
+			configure("split", "bottom")
+			vim.bo.modifiable = false
+			editing = vim.api.nvim_get_current_win()
+			term = Term:new({ cmd = "cat" }, function() end)
+			if shown then
+				term:focus()
+				vim.api.nvim_set_current_win(editing)
+			end
+		]])
+		child.lua([[
+			vim.wait(50)
+			vim.v.errmsg = ""
+			term:put("hello", true)
+			vim.api.nvim_set_current_win(editing)
+		]])
+		child.lua([[
+			vim.wait(200)
+			result = {
+				errmsg = vim.v.errmsg,
+				focused = vim.api.nvim_get_current_win() == editing,
+				mode = vim.api.nvim_get_mode().mode,
+			}
+		]])
+
+		assert.same({ errmsg = "", focused = true, mode = "n" }, child.lua_get("result"))
+	end
+end
+
 for _, from in ipairs({ "float", "split" }) do
 	T["switching from a focused " .. from .. " host keeps it focused in terminal mode"] = function()
 		child.lua(([[

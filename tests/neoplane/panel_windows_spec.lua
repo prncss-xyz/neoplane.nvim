@@ -582,6 +582,28 @@ T["the selected row of a panel filter stays above the popup"] = function(panel)
 	]])
 end
 
+T["a term started from a panel that takes focus back leaves it in normal mode"] = function(panel)
+	child.lua("open_panel(...)", { panel })
+	child.lua([[
+		require("neoplane.terms").start({
+			key = "named",
+			name = "named",
+			display_name = "named",
+			cmd = "cat",
+			cmd_expanded = true,
+			cwd = main,
+		})
+		assert(vim.api.nvim_get_current_win() ~= panel_win)
+		vim.api.nvim_set_current_win(panel_win)
+	]])
+	child.lua([[
+		vim.wait(50)
+		assert(vim.api.nvim_get_current_win() == panel_win)
+		assert(vim.api.nvim_get_mode().mode == "n", vim.api.nvim_get_mode().mode)
+		assert_panel_kept()
+	]])
+end
+
 T["a file opened from a panel filter splits beside its panel"] = function(panel)
 	child.lua([[
 		vim.cmd.new()

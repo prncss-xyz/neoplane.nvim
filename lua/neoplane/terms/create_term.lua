@@ -240,10 +240,18 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 	return instance
 end
 
+---Enter terminal mode only if the terminal's buffer is current.
+---@param terminal neoplane.Terminal
+local function start_insert_in(terminal)
+	if vim.api.nvim_get_current_buf() == terminal.bufnr then
+		vim.cmd.startinsert()
+	end
+end
+
 function Term:on_open()
 	self.send({ type = "focus" })
 	vim.schedule(function()
-		vim.cmd.startinsert()
+		start_insert_in(self.terminal)
 	end)
 end
 
@@ -509,7 +517,7 @@ function Term:put(str, start_insert)
 		vim.api.nvim_chan_send(self.terminal.job_id, "\27[200~" .. str .. "\27[201~")
 		if start_insert then
 			vim.schedule(function()
-				vim.cmd.startinsert()
+				start_insert_in(self.terminal)
 			end)
 		end
 	end)
