@@ -1059,6 +1059,77 @@ T["create_term"]["failed first start is removed from the public term list when k
 	assert(type(result.failures[1].reason) == "string")
 end
 
+for _, mode in ipairs({ "direct", "prompt" }) do
+	T["create_term"]["prepare starts a new job without changing windows: " .. mode] = function()
+		child.lua("mode = " .. vim.inspect(mode))
+		child.lua([[
+			local config = require("neoplane.config")
+			config.commands, config.templates, config.middlewares = {}, {}, {}
+			config.on_status = function() end
+			require("neoplane.git").ensure_worktree = function(_, callback) callback(true) end
+			local item = { key = "prepared", cmd = "cat", cmd_expanded = true, cwd = vim.fn.getcwd() }
+			package.loaded["neoplane.terms.get_commands"] = { get_commands = function(_, _, callback)
+				callback(mode == "prompt" and { prepared = item } or {})
+			end }
+			vim.ui.select = function(items, _, callback) callback(items[1]) end
+			local history
+			package.loaded["neoplane.terms.term_panel"] = { open = function(items) history = items end }
+			local terms = require("neoplane.terms")
+			local query = { key = "prepared", cmd = "cat", cmd_expanded = true, cwd = vim.fn.getcwd(),
+				instance_count = 7, prompt = mode == "prompt" and "Select" or nil }
+			local window, buffer = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+			terms.prepare(query)
+			terms.raise_panel()
+			local item = history.filter(function(candidate) return candidate.instance_count == 7 end)[1]
+			local instance = item and item.term
+			assert(instance and is_running(instance.terminal.job_id))
+			local job = instance.terminal.job_id
+			terms.prepare(query)
+			result = { running = is_running(job), same_job = instance.terminal.job_id == job,
+				same_window = window == vim.api.nvim_get_current_win(), same_buffer = buffer == vim.api.nvim_get_current_buf() }
+		]])
+		assert.same({ running = true, same_job = true, same_window = true, same_buffer = true }, child.lua_get("result"))
+	end
+end
+
+T["create_term"]["prepare abandons a failed configured job through the command callback"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		config.on_status = function() end
+		require("neoplane.git").ensure_worktree = function(_, callback) callback(true) end
+		local failures, notified = {}, {}
+		vim.notify = function(message) table.insert(notified, message) end
+		local cwd = vim.fs.joinpath(root, "missing")
+		local item = { key = "prepared", cmd = "cat", cmd_expanded = true, cwd = cwd,
+			on_failure = function(code, reason) table.insert(failures, { source = "command", code = code, reason = reason }) end }
+		package.loaded["neoplane.terms.get_commands"] = { get_commands = function(_, _, callback) callback({ prepared = item }) end }
+		local terms = require("neoplane.terms")
+		local query = { key = "prepared", cwd = cwd, instance_count = 7,
+			on_failure = function(code, reason) table.insert(failures, { source = "query", code = code, reason = reason }) end }
+		local windows, buffers = vim.api.nvim_list_wins(), vim.api.nvim_list_bufs()
+		local ok = pcall(terms.prepare, query)
+		local listed = false
+		terms.read(7, { len = 1 }, function() listed = true end)
+		local unchanged = vim.deep_equal(windows, vim.api.nvim_list_wins()) and vim.deep_equal(buffers, vim.api.nvim_list_bufs())
+		vim.fn.mkdir(cwd, "p")
+		terms.prepare(query)
+		local retried = false
+		terms.read(7, { len = 1 }, function() retried = true end)
+		result = { ok = ok, listed = listed, unchanged = unchanged, retried = retried, failures = failures, notified = notified }
+	]])
+	local result = child.lua_get("result")
+	assert.same(true, result.ok)
+	assert.same(false, result.listed)
+	assert.same(true, result.unchanged)
+	assert.same(true, result.retried)
+	assert.same({}, result.notified)
+	assert.same(1, #result.failures)
+	assert.same("command", result.failures[1].source)
+	assert.same(nil, result.failures[1].code)
+	assert(result.failures[1].reason:find("expected valid directory", 1, true), result.failures[1].reason)
+end
+
 T["create_term"]["a hidden start whose job cannot start reports the reason and leaves no term"] = function()
 	child.lua([[
 		local config = require("neoplane.config")

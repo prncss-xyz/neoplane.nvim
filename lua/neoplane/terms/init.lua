@@ -266,9 +266,7 @@ vim.api.nvim_create_autocmd("FocusGained", {
 	end,
 })
 
-local function prepare()
-	-- act as noop, but also used as a flag
-end
+local function prepare() end
 
 local function normalize_cmd(cmd)
 	if vim.islist(cmd) then
@@ -283,7 +281,7 @@ local function normalize_cmd(cmd)
 end
 
 ---@return string? reason why no term was created: its job, started at once for `prepare`, could not start
-local function create_and_notify(item, cb, forking)
+local function create_and_notify(item, cb, forking, preparing)
 	local ctx = require("neoplane.terms.window").get_ctx() or {}
 	ctx =
 		vim.tbl_extend("force", ctx, { cwd = item.cwd, path = ctx.path or item.cwd, artifact_dir = item.artifact_dir })
@@ -307,7 +305,7 @@ local function create_and_notify(item, cb, forking)
 			item.cwd = event.value
 		end
 		notify(event, item)
-	end, cb == prepare, config.min_runtime, config.notify)
+	end, preparing, config.min_runtime, config.notify)
 	if start_failure then
 		return start_failure
 	end
@@ -337,7 +335,7 @@ local function abandon_taken_instance(forking, on_failure, instance_count)
 	abandon(forking, on_failure, string.format("Terminal instance %d already exists", instance_count), true)
 end
 
-local function make_item(item, cb, requested_instance, query_on_failure, forking)
+local function make_item(item, cb, requested_instance, query_on_failure, forking, preparing)
 	local function refusal_handler()
 		return query_on_failure or item.on_failure
 	end
@@ -360,7 +358,7 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 					return
 				end
 				local confirmed_item = vim.tbl_extend("force", item, { confirm = false })
-				make_item(confirmed_item, cb, requested_instance, query_on_failure, forking)
+				make_item(confirmed_item, cb, requested_instance, query_on_failure, forking, preparing)
 			end, on_failure)
 		)
 	end
@@ -392,7 +390,7 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 							return abandon_taken_instance(nil, refusal_handler(), reservation.instance_count)
 						end
 					end
-					local start_failure = create_and_notify(item, cb, forking)
+					local start_failure = create_and_notify(item, cb, forking, preparing)
 					if start_failure then
 						release_instance(reservation)
 						abandon(forking, item.on_failure, start_failure)
@@ -521,7 +519,7 @@ local function get_query_commands(query, filter, callback, prefer_direct, forkin
 	get_commands(filter, cwd, callback, prefer_direct, forking, on_failure)
 end
 
-local function with_query(query, cb)
+local function with_query(query, cb, preparing)
 	query = normalize_query(query)
 	if query.instance_count then
 		local instance = history.find(get_filter({ instance_count = query.instance_count }))
@@ -553,7 +551,7 @@ local function with_query(query, cb)
 				if item then
 					make_item(item, function(instance)
 						cb(instance, true)
-					end, query.instance_count, query.on_failure)
+					end, query.instance_count, query.on_failure, nil, preparing)
 				end
 			end)
 		end)
@@ -568,13 +566,15 @@ local function with_query(query, cb)
 			cb(instance, true)
 		end
 		if item then
-			make_item(item, created, query.instance_count, query.on_failure)
+			make_item(item, created, query.instance_count, query.on_failure, nil, preparing)
 		else
 			make_item(
 				vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] }),
 				created,
 				query.instance_count,
-				query.on_failure
+				query.on_failure,
+				nil,
+				preparing
 			)
 		end
 	end, true)
@@ -741,7 +741,7 @@ function M.raise_panel()
 end
 
 function M.prepare(query)
-	with_query(query, prepare)
+	with_query(query, prepare, true)
 end
 
 local function prepare_put(arg)
@@ -845,7 +845,7 @@ function M.start(query, forking)
 					or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
 				make_item(item, query.hidden and prepare or function(instance)
 					instance.term:focus()
-				end, query.instance_count, query.on_failure, forking)
+				end, query.instance_count, query.on_failure, forking, not not query.hidden)
 			end, query.on_failure),
 			true,
 			forking,
