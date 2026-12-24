@@ -12,6 +12,8 @@ The lifecycle of a task can be understood as build system that creates target ar
 
 Configure `steps` for the ordered task lifecycle and `task_commands` for additional commands with the same schema. Both appear in the step menu, provide templates and artifact names, and can use step-level `auto` triggers. Running a task command does not update the source's `step` or `time` frontmatter. Names must be unique across both lists.
 
+A step's `command` table cannot define `on_failure`; validation rejects it before resolving the command.
+
 Auto mode queues unsettled tasks that are neither in review nor blocked and have at least one enabled entry in `steps`, and runs the first enabled entry in configuration order using its variant named after the default agent (see `select_agent` below), or its first variant when none is. It checks availability in the project's default checkout using the first present source or the task file. Entries in `task_commands` are never selected by auto mode. A step’s `status` requires an exact match with the task’s resolved status; use a list such as `status = { "ready", "active" }` to allow several statuses. An omitted `status` allows any status, and an empty list allows none. This condition also applies to manual commands.
 
 `require("neoplane.terms.artifacts.auto").auto_trigger_next()` selects the auto mode with `vim.ui.select`; cancelling keeps the current one. Every Neovim session starts with `off`.

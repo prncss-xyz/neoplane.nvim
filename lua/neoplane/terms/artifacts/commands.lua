@@ -180,6 +180,10 @@ local function validate_step(step)
 		string.format("Step %s command must be a string, table, function, or nil", step.name)
 	)
 	assert(
+		type(step.command) ~= "table" or step.command.on_failure == nil,
+		string.format("Step %s command cannot define on_failure", step.name)
+	)
+	assert(
 		step.variants == nil or type(step.variants) == "table",
 		string.format("Step %s variants must be a table", step.name)
 	)
