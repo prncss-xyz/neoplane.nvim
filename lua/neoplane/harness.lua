@@ -56,7 +56,7 @@ function M.assert_query_command()
 	)
 end
 
-local function task_name(input, callback, root)
+local function task_name(input, callback, root, on_failure)
 	root = root or vim.fs.root(0, ".git") or vim.uv.cwd()
 	local command = vim.split(M.assert_query_command(), "%s+", { trimempty = true })
 	vim.notify("Naming task...", vim.log.levels.INFO)
@@ -72,14 +72,30 @@ local function task_name(input, callback, root)
 			stdin = nil
 		end
 	end
-	vim.system(command, { cwd = root, text = true, stdin = stdin }, function(result)
+	local function on_result(result)
 		vim.schedule(function()
-			assert(result.code == 0, result.stderr)
+			local message = result.code ~= 0 and (result.stderr and result.stderr ~= "" and result.stderr or "Task naming query failed")
+				or (vim.trim(result.stdout) == "" and "create-task-name returned an empty name")
+			if message then
+				if on_failure then
+					vim.notify(message, vim.log.levels.ERROR)
+					return on_failure(false)
+				end
+				error(message)
+			end
 			local name = vim.trim(result.stdout)
-			assert(name ~= "", "create-task-name returned an empty name")
 			callback(name, root)
 		end)
-	end)
+	end
+	local opts = { cwd = root, text = true, stdin = stdin }
+	if not on_failure then
+		return vim.system(command, opts, on_result)
+	end
+	local ok, result = pcall(vim.system, command, opts, on_result)
+	if not ok then
+		vim.notify(result, vim.log.levels.ERROR)
+		on_failure(false)
+	end
 end
 
 local function branch_name(input, callback, root)
@@ -152,13 +168,20 @@ function M.select_artifact_directory(root, callback)
 	end)
 end
 
-function M.create_artifact(input, filename, root, directory, status)
+function M.create_artifact(input, filename, root, directory, status, finish)
 	local artifacts = config.dirs.artifacts
 
 	local function create(target, project_root)
 		vim.fn.mkdir(target, "p")
 		task_name(input, function(name)
-			assert(name ~= "." and name ~= ".." and not name:find("/"), "Task name must be a single directory name")
+			if name == "." or name == ".." or name:find("/") then
+				local message = "Task name must be a single directory name"
+				if finish then
+					vim.notify(message, vim.log.levels.ERROR)
+					return finish(false)
+				end
+				error(message)
+			end
 			local directory = vim.fs.joinpath(target, find_free_name(name, {}, target))
 			vim.fn.mkdir(directory, "p")
 			local path = vim.fs.joinpath(directory, filename)
@@ -171,7 +194,8 @@ function M.create_artifact(input, filename, root, directory, status)
 			end
 			last_created_artifact = path
 			vim.notify("Created " .. assert(vim.fs.relpath(artifacts, path)), vim.log.levels.INFO)
-		end, project_root)
+			if finish then finish(true) end
+		end, project_root, finish)
 	end
 
 	local function create_in(selected)

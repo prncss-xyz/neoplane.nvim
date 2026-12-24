@@ -206,6 +206,60 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 	}, child.lua_get("created"))
 end
 
+T["task naming failure preserves the input buffer for retry"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		target = artifacts .. "/project/scope"
+		local config = require("neoplane.config")
+		config.dirs = { artifacts = artifacts, projects = vim.fn.tempname() }
+		config.queries = { default = "name-task" }
+		config.tasks = { create_task_name = "{input}" }
+		config.default_branches = { "main" }
+		stub_cwd({ resolve = function() return target end })
+		local system = vim.system
+		vim.system = function(command, opts, callback)
+			if command[1] == "name-task" then
+				if not launch_failed then launch_failed = true; error("query launch failed") end
+				query = callback
+			else return system(command, opts, callback) end
+		end
+		vim.notify = function(message) notified = message end
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, target, "/root", "ready"))
+	]])
+	wait_input()
+	child.type_keys("first", "<CR>", "second", "<C-CR>")
+	eventually([[notified and notified:find("query launch failed", 1, true)]])
+	child.lua([[
+		buf = shown_input_view().bufnr
+		assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modifiable)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "first", "second" }))
+		vim.api.nvim_buf_set_lines(buf, 1, 2, false, { "edited" })
+		vim.api.nvim_buf_set_lines(buf, 1, 2, false, { "second" })
+		vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
+		wait_for(function() return query ~= nil end)
+		query({ code = 1, stderr = "query failed", stdout = "" })
+		next_tick()
+		assert(vim.api.nvim_buf_is_valid(buf))
+		assert(vim.bo[buf].modifiable)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "first", "second" }))
+		for _, result in ipairs({ { code = 0, stdout = "", stderr = "" }, { code = 0, stdout = "bad/name", stderr = "" } }) do
+			query = nil
+			vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
+			wait_for(function() return query ~= nil end)
+			query(result)
+			next_tick()
+			assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modifiable)
+			assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "first", "second" }))
+		end
+		query = nil
+		vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
+		wait_for(function() return query ~= nil end)
+		query({ code = 0, stdout = "Named task", stderr = "" })
+		wait_for(function() return not vim.api.nvim_buf_is_valid(buf) end)
+		assert(vim.deep_equal(vim.fn.readfile(target .. "/Named task/task.md"), { "---", "status: ready", "---", "", "first", "second" }))
+	]])
+end
+
 T["changes task scope from the input term"] = function()
 	child.lua([[
 		stub_cwd({})

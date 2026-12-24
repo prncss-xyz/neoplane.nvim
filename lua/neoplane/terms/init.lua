@@ -869,7 +869,8 @@ function M.start(query, forking)
 end
 
 ---Open an input term, focused in insert mode, holding a draft handed to `opts.on_submit` on Submit.
----It is listed and count-addressable like any term until Submit or Cancel ends it.
+---It remains listed and count-addressable until submission succeeds or Cancel ends it. A deferred submission may fail
+---and leave its draft available to retry.
 ---@param opts neoplane.InputTermOpts
 ---@return table item
 function M.input(opts)

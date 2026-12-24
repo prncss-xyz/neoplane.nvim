@@ -59,7 +59,7 @@ Running a step from a markdown source file sets its `step` frontmatter entry to 
 
 A new task that is not created from a task panel row first asks for its scope among the scopes of all projects, offering those of the current checkout first. A task folder of that checkout is offered as its scope, and a project itself as its `misc` scope.
 
-When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The scope is created when the task is submitted.
+When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The scope is created when the task is submitted. If the naming query fails, the input remains available for editing and retrying.
 
 Call `require("neoplane").select_agent()` to choose the default agent with `vim.ui.select`. The choice is saved globally in `stdpath("state")/neoplane/default-agent` and applies to subsequent default agent launches, including after restarting Neovim. Explicit agent choices take precedence. If the saved agent is no longer configured, the first configured agent is used. Cancelling the picker keeps the previous choice; existing terminals are unchanged. The first line of the auto panel shows the default agent in parentheses, after the current auto mode, as in `auto mode: off (claude)`, and follows a new choice while the panel is open, including one made in another Neovim instance; with no configured agent the parentheses are omitted. If the state directory cannot be created or watched, the line only updates when the panel redraws for another reason.
 

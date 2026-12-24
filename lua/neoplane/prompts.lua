@@ -20,9 +20,11 @@ local function input_for_current_mode()
 			continuation(selection, true)
 			return
 		end
-		(read or ui_input)(prompt, function(input)
+		(read or ui_input)(prompt, function(input, finish)
 			if input ~= nil and vim.trim(input) ~= "" then
-				continuation(input)
+				continuation(input, nil, finish)
+			elseif finish then
+				finish(false)
 			end
 		end)
 	end

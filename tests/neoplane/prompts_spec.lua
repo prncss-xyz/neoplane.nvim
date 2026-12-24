@@ -32,4 +32,22 @@ T["direct prompts run with input"] = function()
 	assert.same({ "new task", "task" }, child.lua_get("result"))
 end
 
+T["typed input preserves the nil selection argument and forwards completion"] = function()
+	child.lua([[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. package.path
+		package.loaded["neoplane.config"] = { prompts = {} }
+		local scheduled
+		vim.schedule = function(callback) scheduled = callback end
+		local finish = function() end
+		require("neoplane.prompts").run(function(input)
+			input("task", function(contents, selection, completion)
+				assert(contents == "draft" and selection == nil and completion == finish)
+				called = true
+			end, function(_, callback) callback("draft", finish) end)
+		end)
+		scheduled()
+		assert(called)
+	]])
+end
+
 return T

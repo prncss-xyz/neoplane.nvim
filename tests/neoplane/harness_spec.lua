@@ -281,6 +281,15 @@ T["direct worktree creation slugs names and avoids existing branches"] = functio
 	]])
 end
 
+T["branch naming propagates query launch errors"] = function()
+	setup_queries({ "codex" }, { default = "name-task" })
+	child.lua([[
+		vim.system = function() error("query launch failed") end
+		local ok, message = pcall(name_with.branch, "text")
+		assert(not ok and message:find("query launch failed", 1, true))
+	]])
+end
+
 T["worktree picker leaves out artifacts of a repository directly under projects"] = function()
 	child.lua([[
 		vim.fn.mkdir(root .. "/projects/direct/.git", "p")

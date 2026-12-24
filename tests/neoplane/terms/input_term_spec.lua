@@ -426,6 +426,35 @@ T["submit hands the draft to the caller once and ends the input term"] = functio
 	}, child.lua_get("result"))
 end
 
+T["deferred submission survives hiding and ignores completion after cancellation"] = function()
+	child.lua([[
+		item = open_input({ deferred_submit = true, on_submit = function(contents, callback)
+			table.insert(submitted, contents)
+			finish = callback
+		end })
+	]])
+	wait_insert()
+	child.type_keys("draft", "<C-CR>")
+	eventually([[finish ~= nil]])
+	child.lua([[
+		buf = host.current().bufnr
+		assert(not vim.bo[buf].modifiable)
+		item.term:toggle()
+		assert(not shown_input())
+		finish(false)
+		assert(vim.bo[buf].modifiable and vim.deep_equal(lines(buf), { "draft" }))
+		item.term:focus()
+		finish = nil
+		vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
+		wait_for(function() return finish ~= nil end)
+		item.term:kill()
+		finish(false)
+		finish(true)
+		assert(not vim.api.nvim_buf_is_valid(buf))
+		assert(vim.deep_equal(submitted, { "draft", "draft" }))
+	]])
+end
+
 T["submits with :w"] = function()
 	child.lua([[item = open_input()]])
 	wait_insert()

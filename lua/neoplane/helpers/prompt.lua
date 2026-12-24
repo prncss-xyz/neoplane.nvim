@@ -3,9 +3,9 @@ local M = {}
 ---A `read` for `prompts.run` inputs that opens an input term scoped to `cwd`.
 ---@param cwd string
 ---@return fun(prompt: string?, callback: fun(contents: string))
-local function input_term(cwd, actions)
+local function input_term(cwd, actions, deferred_submit)
 	return function(prompt, callback)
-		require("neoplane.terms").input({ prompt = prompt or "Task", cwd = cwd, on_submit = callback, actions = actions })
+		require("neoplane.terms").input({ prompt = prompt or "Task", cwd = cwd, on_submit = callback, actions = actions, deferred_submit = deferred_submit })
 	end
 end
 
@@ -41,13 +41,13 @@ function M.create_task(remove, directory, project_root, status)
 		local root = project_root or artifact_cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
 
 		local function get_task(target)
-			input(task_title(prompt, target), function(contents, using_selection)
+			input(task_title(prompt, target), function(contents, using_selection, finish)
 				local function create(selected_status)
 					if remove and using_selection then
 						harness.assert_query_command()
 						vim.cmd.normal({ 'gv"_d', bang = true })
 					end
-					harness.create_artifact(contents, "task.md", root, target, selected_status)
+					harness.create_artifact(contents, "task.md", root, target, selected_status, finish)
 				end
 				if status then
 					return create(status)
@@ -55,6 +55,7 @@ function M.create_task(remove, directory, project_root, status)
 				local frontmatter = require("neoplane.helpers.frontmatter")
 				vim.ui.select(frontmatter.statuses(), { prompt = "Select task status" }, function(selected_status)
 					if selected_status == nil then
+						if finish then finish(false) end
 						return
 					end
 					create(selected_status)
@@ -72,7 +73,7 @@ function M.create_task(remove, directory, project_root, status)
 						set_prompt(task_title(prompt, target))
 					end)
 				end,
-			}))
+			}, true))
 		end
 
 		if directory then

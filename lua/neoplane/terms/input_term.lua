@@ -11,7 +11,8 @@ local hide_keys = { "<Esc>", "q" }
 ---@field prompt string shown as the input term's display name and in its winbar
 ---@field cwd? string used for query matching and term_panel grouping; defaults to HOME
 ---@field actions? table<string, fun(set_prompt: fun(prompt: string))>
----@field on_submit fun(contents: string) receives the draft on Submit, at most once and never after Cancel
+---@field on_submit fun(contents: string, finish?: fun(success: boolean)) receives the draft on Submit, never after Cancel
+---@field deferred_submit? boolean wait for the submit callback to finish
 
 ---@param prompt string
 ---@return string
@@ -26,8 +27,8 @@ local function winbar(prompt)
 end
 
 ---Create an input term item; it is not displayed until its `term:focus()` is called.
----Submit and Cancel both wipe the buffer, which sends the `detach` event; an unloaded buffer is wiped
----on the next tick, while a buffer reloaded in place (`:edit!`) keeps the input term alive.
+---Submit wipes the buffer unless deferred submission is pending or fails; Cancel wipes it. Wiping sends the
+---`detach` event; an unloaded buffer is wiped on the next tick, while `:edit!` keeps the input term alive.
 ---@param opts neoplane.InputTermOpts
 ---@param send fun(event: table)
 ---@return table item
@@ -41,6 +42,7 @@ function M.create(opts, send)
 	vim.api.nvim_buf_set_name(bufnr, "neoplane://input/" .. bufnr)
 
 	local ended = false
+	local submitting = false
 	local cursor = { 1, 0 }
 
 	local view = setmetatable({
@@ -100,16 +102,32 @@ function M.create(opts, send)
 	end
 
 	local function submit()
-		if ended then
+		if ended or submitting then
 			return
 		end
 		local contents = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n")
-		ended = true
-		vim.bo[bufnr].modified = false
+		submitting = true
 		vim.cmd.stopinsert()
+		if opts.deferred_submit then
+			vim.bo[bufnr].modifiable = false
+		end
 		vim.schedule(function()
-			teardown()
-			opts.on_submit(contents)
+			if ended then return end
+			if not opts.deferred_submit then
+				ended = true
+				teardown()
+				return opts.on_submit(contents)
+			end
+			opts.on_submit(contents, function(success)
+				if ended then return end
+				if success then
+					ended = true
+					teardown()
+				else
+					submitting = false
+					vim.bo[bufnr].modifiable = true
+				end
+			end)
 		end)
 	end
 
