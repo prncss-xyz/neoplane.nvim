@@ -194,8 +194,8 @@ end
 function Terminal:close()
 	if self:is_open() then
 		host.hide()
+		vim.cmd.stopinsert()
 	end
-	vim.cmd.stopinsert()
 end
 
 function Terminal:toggle()

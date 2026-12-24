@@ -92,6 +92,27 @@ T["creates, shows, hides and exits terminals"] = function()
 	}, child.lua_get("result"))
 end
 
+for _, action in ipairs({ "close", "exit" }) do
+	T["a hidden terminal " .. action .. " leaves insert mode alone"] = function()
+		child.lua([[
+			terminal = Terminal.new({ cmd = "read line", close_on_exit = function() return true end })
+			terminal:spawn()
+			bufnr = terminal.bufnr
+			vim.cmd.startinsert()
+		]])
+		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "i" end)]])
+		if action == "close" then
+			child.lua([[terminal:close()]])
+		else
+			child.lua([[
+				vim.api.nvim_chan_send(terminal.job_id, "\n")
+				wait_for(function() return not vim.api.nvim_buf_is_valid(bufnr) end)
+			]])
+		end
+		assert.same("i", child.lua_get([[vim.api.nvim_get_mode().mode]]))
+	end
+end
+
 T["shutdown clears the buffer and allows reopening"] = function()
 	child.lua([[
 		local terminal = Terminal.new({ cmd = "cat" })
@@ -284,7 +305,7 @@ for _, case in ipairs(layouts) do
 		]])
 
 		assert.same({
-			mode = "n",
+			mode = case.layout == "float" and "i" or "n",
 			visible = 0,
 			same_buffer = true,
 			same_job = true,
