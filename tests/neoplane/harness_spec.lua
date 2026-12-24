@@ -6,13 +6,14 @@ local T = MiniTest.new_set({
 			child.lua([[
 				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. package.path
 				root = vim.fn.tempname()
+				vim.env.XDG_STATE_HOME = root .. "/state"
 				artifacts = root .. "/artifacts"
 				target = artifacts .. "/orphan"
 				vim.fn.mkdir(target, "p")
 				package.loaded["neoplane.config"] = {
 					dirs = { projects = root .. "/projects", artifacts = artifacts },
 					default_branches = { "main" },
-					llm_query = "name-task",
+					queries = { default = "name-task" },
 					tasks = { create_task_name = "{input}" },
 				}
 				harness = require("neoplane.harness")
@@ -139,6 +140,117 @@ T["task names preserve spaces and punctuation until branch derivation"] = functi
 		local identity = require("neoplane.terms.artifacts.paths").source(path)
 		assert(identity.branch == require("neoplane.helpers.hash")("scope") .. "-Fix-provider-store")
 	]])
+end
+
+local function setup_queries(agents, queries)
+	child.lua(
+		[[
+		local agents, queries = ...
+		config = package.loaded["neoplane.config"]
+		config.agents = vim.tbl_map(function(name) return { name = name } end, agents)
+		config.queries = queries
+		calls = {}
+		vim.system = function(command, opts, callback)
+			if command[1] == "git" then
+				return callback({ code = 0, stdout = "" })
+			end
+			table.insert(calls, { command = command, stdin = opts.stdin })
+			callback({ code = 0, stdout = "named", stderr = "" })
+		end
+		package.loaded["neoplane.git"] = { create_worktree = function() end }
+		name_with = {
+			task = function(input) harness.create_artifact(input, "task.md", nil, target) end,
+			branch = function(input) harness.input_to_worktree(input, "", { cmd = "" }) end,
+		}
+	]],
+		{ agents, queries }
+	)
+end
+
+for _, creation in ipairs({ "task", "branch" }) do
+	T[creation .. " creation is named by the default agent, or by queries.default without a command of its own"] = function()
+		setup_queries({ "claude", "codex" }, { claude = "name-claude  --flag", default = "name-default" })
+		child.lua(
+			[[
+			local creation = ...
+			name_with[creation]("first")
+			vim.ui.select = function(_, _, callback) callback("codex") end
+			require("neoplane.agent_selection").select()
+			name_with[creation]("second")
+		]],
+			{ creation }
+		)
+		assert.same({
+			{ command = { "name-claude", "--flag" }, stdin = "first" },
+			{ command = { "name-default" }, stdin = "second" },
+		}, child.lua_get("calls"))
+	end
+
+	T[creation .. " creation puts the whole prompt in the argument holding {prompt}"] = function()
+		setup_queries({ "agy" }, { agy = "name --ask={prompt} -q" })
+		local input = "two  words\n100% done, %1 and {prompt}"
+		child.lua(
+			[[
+			local creation, input = ...
+			name_with[creation](input)
+		]],
+			{ creation, input }
+		)
+		assert.same({ { command = { "name", "--ask=" .. input, "-q" } } }, child.lua_get("calls"))
+	end
+end
+
+for _, case in ipairs({
+	{ agents = { "codex" }, message = "No query command for agent codex" },
+	{ agents = {}, message = "No query command: no agent is configured" },
+}) do
+	local name = case.agents[1] or "no agent"
+
+	T["branch creation without a query command for " .. name .. " starts no process"] = function()
+		setup_queries(case.agents, { claude = "name-claude" })
+		local message = child.lua([[
+			local ok, message = pcall(name_with.branch, "text")
+			assert(not ok)
+			return message
+		]])
+		assert.same(true, message:find(case.message, 1, true) ~= nil)
+		assert.same({}, child.lua_get("calls"))
+	end
+end
+
+T["task creation without a query command fails before asking for text"] = function()
+	setup_queries({ "codex" }, { claude = "name-claude" })
+	child.lua([[
+		package.loaded["neoplane.terms"] = { input = function() asked = true end }
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, target))
+		assert(vim.wait(1000, function() return asked or vim.v.errmsg ~= "" end))
+	]])
+	assert.same(vim.NIL, child.lua_get("asked"))
+	assert.same(true, child.lua_get("vim.v.errmsg"):find("No query command for agent codex", 1, true) ~= nil)
+	assert.same({}, child.lua_get("calls"))
+end
+
+T["task creation keeps the selection when the default agent loses its command before the status is chosen"] = function()
+	setup_queries({ "claude", "codex" }, { claude = "name-claude" })
+	child.lua([[
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
+		vim.ui.select = function(items, opts, callback)
+			if opts.prompt == "Default agent:" then
+				return callback("codex")
+			end
+			require("neoplane.agent_selection").select()
+			vim.cmd.normal({ "\27", bang = true })
+			callback(items[1])
+		end
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected" })
+	]])
+	child.type_keys("V")
+	child.lua([[
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, target))
+		assert(vim.wait(1000, function() return vim.v.errmsg ~= "" end))
+	]])
+	assert.same(true, child.lua_get("vim.v.errmsg"):find("No query command for agent codex", 1, true) ~= nil)
+	assert.same({ "selected" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
 end
 
 T["direct worktree creation slugs names and avoids existing branches"] = function()

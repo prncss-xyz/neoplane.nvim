@@ -261,7 +261,7 @@ each("starts a new task even when its new scope was already scanned", { "series"
 				complete_scan = function() callback(err, handle) end
 			end)
 		end
-		config.llm_query = "name-task"
+		config.queries = { default = "name-task" }
 		config.tasks.create_task_name = "{input}"
 		local name_task
 		local system = vim.system

@@ -29,7 +29,7 @@ local T = MiniTest.new_set({
 					auto_panel = { width = 40, keybindings = {} },
 					filter = { keybindings = {} },
 					git_status_icons = { untracked = "?" },
-					llm_query = "echo named",
+					queries = { default = "echo named" },
 					tasks = {
 						create_task_name = "{input}",
 						default_status = "ready",

@@ -37,12 +37,14 @@ function M.create_task(remove, directory, project_root, status)
 	return function(input, prompt)
 		local artifact_cwd = require("neoplane.terms.artifacts.cwd")
 		local harness = require("neoplane.harness")
+		harness.assert_query_command()
 		local root = project_root or artifact_cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
 
 		local function get_task(target)
 			input(task_title(prompt, target), function(contents, using_selection)
 				local function create(selected_status)
 					if remove and using_selection then
+						harness.assert_query_command()
 						vim.cmd.normal({ 'gv"_d', bang = true })
 					end
 					harness.create_artifact(contents, "task.md", root, target, selected_status)

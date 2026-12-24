@@ -177,6 +177,7 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 		vim.fn.writefile({ "---", "remote: owner/repo", "---" }, artifacts .. "/project/index.md")
 		target = artifacts .. "/project/scope/sub"
 		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
 			create_artifact = function(contents, filename, root, target, status)
 				created = { contents = contents, filename = filename, root = root, target = target, status = status }
 			end,
@@ -212,6 +213,7 @@ T["changes task scope from the input term"] = function()
 		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.fn.mkdir(artifacts .. "/project/existing", "p")
 		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
 			create_artifact = function(_, _, _, target) created = target end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
@@ -243,6 +245,7 @@ T["submits a task to an existing scope named like the new scope option"] = funct
 		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.fn.mkdir(artifacts .. "/project/New scope…", "p")
 		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
 			create_artifact = function(_, _, _, target) created = target end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
@@ -262,6 +265,7 @@ T["cancelling scope selection creates no directory"] = function()
 		stub_cwd({})
 		artifacts = vim.fn.tempname()
 		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").queries = { default = "name-task" }
 		vim.ui.select = function(items, _, cb) cb(items[#items], #items) end
 		vim.ui.input = function(_, cb) cb(nil) end
 		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc", "/root"))
@@ -276,6 +280,7 @@ T["creates a task from a visual selection without an input term"] = function()
 	child.lua([[
 		stub_cwd({})
 		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
 			create_artifact = function(contents) created = contents end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready", "draft" } end }
@@ -300,6 +305,7 @@ T["create_task with a status does not ask for one"] = function()
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		vim.fn.writefile({ "---", "remote: owner/repo", "---" }, artifacts .. "/project/index.md")
 		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
 			create_artifact = function(contents, _, _, _, status)
 				created = { contents = contents, status = status }
 			end,

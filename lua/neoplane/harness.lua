@@ -45,14 +45,34 @@ local function find_free_name(name, seen, directory)
 	error("No available task name for " .. name)
 end
 
+---Assert that the default agent has a one-shot command, its own or else `queries.default`, and return it.
+---@return string
+function M.assert_query_command()
+	local agent = require("neoplane.agent_selection").default()
+	local queries = config.queries or {}
+	return assert(
+		queries[agent] or queries.default,
+		agent and "No query command for agent " .. agent or "No query command: no agent is configured"
+	)
+end
+
 local function task_name(input, callback, root)
 	root = root or vim.fs.root(0, ".git") or vim.uv.cwd()
+	local command = vim.split(M.assert_query_command(), "%s+", { trimempty = true })
 	vim.notify("Naming task...", vim.log.levels.INFO)
-	local command = vim.split(config.llm_query, "%s+", { trimempty = true })
 	local prompt = config.tasks.create_task_name:gsub("{input}", function()
 		return input
 	end)
-	vim.system(command, { cwd = root, text = true, stdin = prompt }, function(result)
+	local stdin = prompt
+	for index, argument in ipairs(command) do
+		if argument:find("{prompt}", 1, true) then
+			command[index] = argument:gsub("{prompt}", function()
+				return prompt
+			end)
+			stdin = nil
+		end
+	end
+	vim.system(command, { cwd = root, text = true, stdin = stdin }, function(result)
 		vim.schedule(function()
 			assert(result.code == 0, result.stderr)
 			local name = vim.trim(result.stdout)

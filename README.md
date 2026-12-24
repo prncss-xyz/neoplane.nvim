@@ -60,3 +60,21 @@ A new task that is not created from a task panel row first asks for its scope am
 When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The scope is created when the task is submitted.
 
 Call `require("neoplane").select_agent()` to choose the default agent with `vim.ui.select`. The choice is saved globally in `stdpath("state")/neoplane/default-agent` and applies to subsequent default agent launches, including after restarting Neovim. Explicit agent choices take precedence. If the saved agent is no longer configured, the first configured agent is used. Cancelling the picker keeps the previous choice; existing terminals are unchanged. The first line of the auto panel shows the default agent in parentheses, after the current auto mode, as in `auto mode: off (claude)`, and follows a new choice while the panel is open, including one made in another Neovim instance; with no configured agent the parentheses are omitted. If the state directory cannot be created or watched, the line only updates when the panel redraws for another reason.
+
+Naming a new task, or a new branch from input, runs a one-shot command of the default agent. `queries` maps agent names to these commands, with an optional `default` for agents without their own; the plugin ships none. Model names change, so treat these as examples:
+
+```lua
+queries = {
+  claude = "claude -p --model haiku --disable-slash-commands --no-session-persistence --tools=",
+  codex = "codex exec --model gpt-6-luna --sandbox read-only --skip-git-repo-check --ephemeral -",
+  pi = "pi -p --provider openai-codex --model gpt-6-luna --no-session --no-tools --no-extensions --no-skills --no-context-files",
+  fx = "fx ask --no-save --model gpt-6-luna",
+  agy = "agy --model gemini-helium-low --mode plan --sandbox --disable-slash-commands -p {prompt}",
+}
+```
+
+The command is `queries[agent]` for the current default agent, else `queries.default`, so to use one command for every agent set only `default`. With no agent configured, only `default` applies. The agent is looked up each time, so a new choice with `select_agent` applies to the next naming.
+
+A command is split on whitespace and run without a shell, so it cannot hold a quoted argument containing spaces. Every `{prompt}` in an argument is replaced with the prompt built from `tasks.create_task_name`, which stays within that argument and is then visible in the process list; without `{prompt}`, the prompt is written to stdin. The command's standard output is the name. It runs directly, not through the agent's sandbox, varlock or environment.
+
+With neither command, an error names the agent, or says that no agent is configured: creating a task raises it before asking for the task text, and naming a branch raises it before starting a process.
