@@ -205,7 +205,7 @@ function M.create_artifact(input, filename, root, directory, status, finish)
 			local directory = vim.fs.joinpath(target, find_free_name(name, {}, target))
 			vim.fn.mkdir(directory, "p")
 			local path = vim.fs.joinpath(directory, filename)
-			vim.fn.writefile(vim.split(input, "\n", { plain = true }), path)
+			assert(vim.fn.writefile(vim.split(input, "\n", { plain = true }), path) == 0, "Failed to write " .. path)
 			if status then
 				local yaml = require("neoplane.yaml")
 				local frontmatter = yaml.read_file(path)

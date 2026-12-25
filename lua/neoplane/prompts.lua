@@ -107,6 +107,15 @@ local function track_selection()
 	end
 end
 
+---Track the last visual selection of the current buffer, as `track_selection` does the active one.
+---@return fun() delete
+function M.track_last_selection()
+	normal("gv")
+	local delete = track_selection()
+	normal("\27")
+	return delete
+end
+
 ---The input a prompt reads from: the visual selection when there is one, else what `read` asks for.
 ---It calls `continuation(contents, delete_selection, finish)`; `delete_selection` is nil without a selection, and
 ---otherwise deletes the text of `contents` from its buffer.

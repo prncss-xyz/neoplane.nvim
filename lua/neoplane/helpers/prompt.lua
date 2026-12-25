@@ -29,7 +29,8 @@ local function task_title(prompt, target)
 	return string.format("%s  ·  %s  ·  %s", prompt or "Task", paths.github_repo(project), scope)
 end
 
----@param remove boolean? Delete the visual selection once it has been used as the task text.
+---The `input` passes its continuation a function that deletes the selection, or `true` for the last visual selection.
+---@param remove boolean? Delete the unchanged visual selection after the task has been created.
 ---@param directory string? Task directory; selected when absent.
 ---@param project_root string?
 ---@param status string? Status of the new task; selected when absent.
@@ -42,12 +43,20 @@ function M.create_task(remove, directory, project_root, status)
 
 		local function get_task(target)
 			input(task_title(prompt, target), function(contents, delete_selection, finish)
+				if remove and delete_selection == true then
+					delete_selection = require("neoplane.prompts").track_last_selection()
+				end
 				local function create(selected_status)
+					local on_finish = finish
 					if remove and delete_selection then
-						harness.assert_query_command()
-						delete_selection()
+						on_finish = function(success)
+							if success then
+								delete_selection()
+							end
+							if finish then finish(success) end
+						end
 					end
-					harness.create_artifact(contents, "task.md", root, target, selected_status, finish)
+					harness.create_artifact(contents, "task.md", root, target, selected_status, on_finish)
 				end
 				if status then
 					return create(status)

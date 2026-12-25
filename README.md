@@ -86,7 +86,7 @@ Running a step from a markdown source file sets its `step` frontmatter entry to 
 
 A new task that is not created from a task panel row first asks for its scope among the scopes of all projects, offering those of the current checkout first. A task folder of that checkout is offered as its scope, and a project itself as its `misc` scope.
 
-When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The scope is created when the task is submitted. If the naming query fails, the input remains available for editing and retrying.
+When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The scope is created when the task is submitted. If the naming query fails, the input remains available for editing and retrying. When `create_task(true)` uses a visual selection, it deletes that selection with the black-hole register only after the task is created. A failed naming query leaves the text in place. If the lines it is on change before creation succeeds, or its buffer is closed or is not modifiable, the selection is left alone and a warning is shown.
 
 ### Default agent
 
@@ -478,7 +478,7 @@ The task file of the current buffer is that buffer when it is a task file, else 
 
 | Function | Effect |
 | --- | --- |
-| `require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true))` | Creates a task after asking for its scope, text and status. In visual mode, the selection is the text. `true` also deletes it from its buffer once the status is chosen, without filling a register. If the lines it is on have changed by then, or its buffer was closed or is not modifiable, the task is still created, nothing is deleted and a warning is shown. The deletion comes before the task is named: if naming fails, no task is created and only undo restores the text. |
+| `require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true))` | Creates a task after asking for its scope, text and status. In visual mode, the selection is the text. `true` also deletes it from its buffer once the task is created, without filling a register. If the lines it is on have changed by then, or its buffer was closed or is not modifiable, the task is still created, nothing is deleted and a warning is shown. If naming fails, no task is created and the text stays in place. |
 | `require("neoplane.harness").focus_last_created_artifact()` | Opens the last task created in this session. |
 | `require("neoplane.helpers.frontmatter").update_status()` | Selects the status written in the task file of the current buffer. `REMOVE` deletes the field. |
 | `require("neoplane.helpers.frontmatter").add_dependency()` | Selects a task to add to `dependencies` in the task file of the current buffer. |

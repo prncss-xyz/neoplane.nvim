@@ -412,6 +412,207 @@ T["creates a task from a visual selection without an input term"] = function()
 	assert.same({ created = "selected text", input_buffers = 0 }, child.lua_get("result"))
 end
 
+T["deletes the original selection only after successful task creation"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		source = vim.api.nvim_get_current_buf()
+		vim.api.nvim_buf_set_lines(source, 0, -1, false, { "first", "selected", "last" })
+		vim.api.nvim_win_set_cursor(0, { 2, 0 })
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(contents, _, _, _, _, callback)
+				assert(contents == "selected")
+				complete = callback
+			end,
+		}
+	]])
+	child.type_keys("V")
+	child.lua([[
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root", "ready"))
+		wait_for(function() return complete ~= nil end)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(source, 0, -1, false), { "first", "selected", "last" }))
+		complete(false)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(source, 0, -1, false), { "first", "selected", "last" }))
+		vim.cmd.enew()
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "other" })
+		complete(true)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(source, 0, -1, false), { "first", "last" }))
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "other" }))
+	]])
+end
+
+T["preserves virtual columns when deleting a block selection"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.o.virtualedit = "all"
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(contents, _, _, _, _, callback)
+				created = contents
+				complete = callback
+			end,
+		}
+	]])
+	child.type_keys("g", "g", "0", "3l", "<C-v>", "j", "3l")
+	child.lua([[
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root", "ready"))
+		wait_for(function() return complete ~= nil end)
+		assert(created == "defg\n    ")
+		complete(true)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "abch", "ab" }))
+	]])
+end
+
+T["custom input preserves virtual columns from visual marks"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.o.virtualedit = "all"
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(_, _, _, _, _, callback) complete = callback end,
+		}
+	]])
+	child.type_keys("g", "g", "0", "3l", "<C-v>", "j", "3l", "<Esc>")
+	child.lua([[
+		local function input(_, callback) callback("defg\n    ", true) end
+		require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root", "ready")(input)
+		complete(true)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "abch", "ab" }))
+	]])
+end
+
+T["preserves swapped virtual block endpoints with block-only virtual editing"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.o.virtualedit = "block"
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(contents, _, _, _, _, callback)
+				created = contents
+				complete = callback
+			end,
+		}
+	]])
+	child.type_keys("g", "g", "0", "3l", "<C-v>", "j", "3l", "o")
+	child.lua([[
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root", "ready"))
+		wait_for(function() return complete ~= nil end)
+		assert(created == "defg\n    ")
+		complete(true)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "abch", "ab" }))
+	]])
+end
+
+T["keeps a changed source buffer after successful task creation"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected" })
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(_, _, _, _, _, callback) complete = callback end,
+		}
+		vim.notify = function(message) notified = message end
+	]])
+	child.type_keys("V")
+	child.lua([[
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root", "ready"))
+		wait_for(function() return complete ~= nil end)
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "changed" })
+		complete(true)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "changed" }))
+		assert(notified:find("selection was not deleted", 1, true))
+	]])
+end
+
+T["a naming failure preserves a selection and a successful retry deletes it after writing the task"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		target = artifacts .. "/project/misc"
+		local config = require("neoplane.config")
+		config.dirs = { artifacts = artifacts, projects = vim.fn.tempname() }
+		config.queries = { default = "name-task" }
+		config.tasks = { create_task_name = "{input}" }
+		config.default_branches = { "main" }
+		stub_cwd({ resolve = function() return target end })
+		local system = vim.system
+		vim.system = function(command, opts, callback)
+			if command[1] == "name-task" then query = callback else return system(command, opts, callback) end
+		end
+		vim.notify = function() end
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "before selected after" })
+		vim.api.nvim_win_set_cursor(0, { 1, 7 })
+		vim.fn.setreg('"', "kept")
+	]])
+	child.type_keys("v", "7l")
+	child.lua([[
+		local run = function()
+			require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, target, "/root", "ready"))
+		end
+		run()
+		wait_for(function() return query ~= nil end)
+		query({ code = 1, stderr = "failed", stdout = "" })
+		next_tick()
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "before selected after" }))
+		query = nil
+		run()
+		wait_for(function() return query ~= nil end)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "before selected after" }))
+		query({ code = 0, stderr = "", stdout = "Named task" })
+		wait_for(function() return vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "before  after" end)
+		assert(vim.deep_equal(vim.fn.readfile(target .. "/Named task/task.md"), { "---", "status: ready", "---", "", "selected" }), vim.inspect(vim.fn.readfile(target .. "/Named task/task.md")))
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "before  after" }))
+		assert(vim.fn.getreg('"') == "kept")
+	]])
+end
+
+T["warns when the source buffer is unloaded before task creation succeeds"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		source = vim.api.nvim_get_current_buf()
+		vim.api.nvim_buf_set_lines(source, 0, -1, false, { "selected" })
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(_, _, _, _, _, callback) complete = callback end,
+		}
+		vim.notify = function(message) notified = message end
+	]])
+	child.type_keys("V")
+	child.lua([[
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root", "ready"))
+		wait_for(function() return complete ~= nil end)
+		vim.api.nvim_buf_delete(source, { force = true })
+		complete(true)
+		assert(notified:find("selection was not deleted", 1, true))
+	]])
+end
+
+T["create_task accepts a custom input supplying a visual selection"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected", "other" })
+		vim.cmd.normal({ "V\27", bang = true })
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(_, _, _, _, _, callback) complete = callback end,
+		}
+		local function input(_, callback) callback("selected", true) end
+		require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root", "ready")(input)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "selected", "other" }))
+		complete(true)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "other" }))
+	]])
+end
+
 T["create_task with a status does not ask for one"] = function()
 	child.lua([[
 		stub_cwd({})
@@ -692,7 +893,10 @@ local function create_task_from_selection(select_implementation, ...)
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		package.loaded["neoplane.harness"] = {
 			assert_query_command = function() end,
-			create_artifact = function(contents) created = contents end,
+			create_artifact = function(contents, _, _, _, _, finish)
+				created = contents
+				finish(true)
+			end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
 		notified = {}
