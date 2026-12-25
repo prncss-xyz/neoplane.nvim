@@ -815,6 +815,82 @@ T["mark_mergeable asks again only when the head moved"] = function()
 	assert.same({ asked = 1, lines = { "new" } }, child.lua_get("result"))
 end
 
+for _, route in ipairs({ "panel row", "current checkout" }) do
+	for _, case in ipairs({
+		{ state = "a rebase of a branch", detach = false, rebase = true },
+		{ state = "a rebase of a detached HEAD", detach = true, rebase = true },
+		{ state = "a plain detached HEAD", detach = true, rebase = false },
+	}) do
+		local verb = case.rebase and " refuses " or " accepts "
+		T["mark_mergeable from the " .. route .. verb .. case.state] = function()
+			child.lua(
+				[[
+					local route, detach, rebase = ...
+					local root = vim.fn.tempname()
+					require("neoplane.config").dirs = { projects = root .. "/projects", artifacts = root .. "/artifacts" }
+					require("neoplane.config").default_branches = { "main" }
+					local task_file = root .. "/artifacts/project/misc/feature/task.md"
+					vim.fn.mkdir(vim.fs.dirname(task_file), "p")
+					vim.fn.writefile({ "body" }, task_file)
+					local branch = require("neoplane.terms.artifacts.paths").source(task_file).branch
+					local worktree = root .. "/projects/project/" .. branch
+					vim.fn.mkdir(worktree, "p")
+					local function git(...)
+						local command = { "git", "-C", worktree, "-c", "user.name=t", "-c", "user.email=t@t", ... }
+						local output = vim.fn.system(command)
+						return vim.v.shell_error, output
+					end
+					local function commit(line)
+						vim.fn.writefile({ line }, worktree .. "/file")
+						assert(git("add", "file") == 0)
+						assert(git("commit", "-m", line) == 0)
+					end
+					assert(git("init", "-b", "main") == 0)
+					commit("base")
+					assert(git("branch", branch) == 0)
+					commit("ours")
+					assert(git("switch", branch) == 0)
+					commit("theirs")
+					if detach then
+						assert(git("switch", "--detach") == 0)
+					end
+					if rebase then
+						local code, output = git("rebase", "main")
+						assert(code ~= 0, output)
+					end
+					local _, head = git("rev-parse", "HEAD")
+					local errors, asked = 0, 0
+					vim.notify = function(_, level)
+						errors = errors + (level == vim.log.levels.ERROR and 1 or 0)
+					end
+					vim.ui.input = function(_, cb)
+						asked = asked + 1
+						cb("y")
+					end
+					local task
+					if route == "panel row" then
+						task = { project = "project", path = task_file, cwd = vim.fs.dirname(task_file), flat = false }
+					else
+						vim.cmd.cd(worktree)
+					end
+					require("neoplane.helpers.prompt").mark_mergeable(task)
+					local written = vim.fs.find("mergeable.txt", { path = root .. "/artifacts", limit = math.huge })
+					result = {
+						errors = errors,
+						asked = asked,
+						written = #written,
+						head = written[1] and vim.fn.readfile(written[1])[1] == vim.trim(head) or nil,
+					}
+				]],
+				{ route, case.detach, case.rebase }
+			)
+			local expected = case.rebase and { errors = 1, asked = 0, written = 0 }
+				or { errors = 0, asked = 1, written = 1, head = true }
+			assert.same(expected, child.lua_get("result"))
+		end
+	end
+end
+
 T["block and unblock select a task and active reason"] = function()
 	child.lua([[
 		local dir = vim.fn.tempname()

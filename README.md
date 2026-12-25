@@ -70,7 +70,7 @@ Tasks can have multiple block reasons. A `{reason}.blocked.md` file marks an act
 
 ### Task operations of the panels
 
-Task panel operations for configurable keybindings act on the row under the cursor, never on the current buffer. `block`, `unblock`, `cancel` (prompts for `cancellation.md`), `mergeable` (both refuse a flat task; marks a folder task mergeable at the head of its own checkout), `add_dependency` and `update_status` act on that row's task; all but `block` and `unblock` warn when the row is not a task. `create` creates the task in the directory of the row, with the status of the row's status group, and prompts for a status on the root row and on rows of `ERROR:` groups. When the panel root is the artifacts directory itself (`.`), the root row and status heading rows belong to no project, so `create` warns and creates nothing there.
+Task panel operations for configurable keybindings act on the row under the cursor, never on the current buffer. `block`, `unblock`, `cancel` (prompts for `cancellation.md`), `mergeable` (both refuse a flat task; marks a folder task mergeable at the head of its own checkout, and refuses while that checkout is in a rebase), `add_dependency` and `update_status` act on that row's task; all but `block` and `unblock` warn when the row is not a task. `create` creates the task in the directory of the row, with the status of the row's status group, and prompts for a status on the root row and on rows of `ERROR:` groups. When the panel root is the artifacts directory itself (`.`), the root row and status heading rows belong to no project, so `create` warns and creates nothing there.
 
 The auto panel's configurable keybindings take the `open`, `block`, `unblock`, `cancel`, `create`, `add_dependency`, `update_status` and `delete` operations of the task panel, which act the same way on the task of the row under the cursor, whether it is an upcoming step or a queued merge. Unlike the task panel, the auto panel also lists tasks that have subtasks; `delete` warns and deletes nothing for such a folder task. `open` opens that task's most recently used file, not necessarily the source of its step, and does nothing on other rows. `create` also works on a directory row of the upcoming steps, where it prompts for a status, and does nothing on the other rows that are not tasks. Three more operations are specific to the auto panel. `trigger` runs the upcoming step of the task under the cursor as `require("neoplane.terms.artifacts.auto").trigger_next()` runs the first one: in any mode, whatever tasks are active, asking the step's confirmation and counting its terminal as a manual one. It warns on a row that is not a task and reports `No auto task` for a task with no upcoming step, such as one only in the merge queue. A row with an ambiguous checkout raises an error. `auto_mode` calls `auto_trigger_next()` to select the auto mode, and `stalled_term` calls `select_stalled_term()`. Neither depends on the row.
 
@@ -401,7 +401,7 @@ steps = {
 - `tag = "agent"` runs `agent`, or the default agent, with these optional fields: `prompt`; `skill`, the skill to invoke before the prompt, written in the syntax of the agent; `title`, the name of the session, which resuming a step uses to find it; and `alias`, `provider`, `model` and `effort`.
 - `tag = "open"` opens a file of the checkout, the one `get_project_file` returns (see [Files and windows](#files-and-windows)), or else a new `README.md`.
 
-Strings anywhere in `command` can use these placeholders, and a function in place of any value receives them as a table, except `branch`. `{target}` raises an error in a step without targets, `{branch}` on a detached HEAD, and `{source_branch}` when none of `default_branches` is a local branch; the error keeps the whole step menu from opening. Any other placeholder without a value is left as it is.
+Strings anywhere in `command` can use these placeholders, and a function in place of any value receives them as a table, except `branch`. `{target}` raises an error in a step without targets, `{branch}` on a detached HEAD outside the rebase of a branch, and `{source_branch}` when none of `default_branches` is a local branch; the error keeps the whole step menu from opening. Any other placeholder without a value is left as it is.
 
 | Placeholder | Value |
 | --- | --- |
@@ -409,7 +409,7 @@ Strings anywhere in `command` can use these placeholders, and a function in plac
 | `{step}`, `{variant}` | Name of the step, and the chosen variant. |
 | `{name}` | Name of the terminal: step, variant and task. |
 | `{message}` | Commit message of the task. |
-| `{branch}` | Branch of the checkout the step is started from. |
+| `{branch}` | Branch of the checkout the step is started from, or the one being rebased there. |
 | `{source_branch}` | Default branch of the repository. |
 
 `on_success` receives the same table, with the directory of the job as `vars.cwd`. For a terminal, `output.lines(count)` returns the last lines of its output and `output.last_line()` the last one; `output` is nil when the step runs no terminal. This entry asks before rebasing and reports the result:
@@ -430,7 +430,7 @@ These functions help in `on_success`:
 | Function | Effect |
 | --- | --- |
 | `require("neoplane.helpers.confirm")(prompt, callback)` | Asks a yes/no question and calls `callback(confirmed)`. |
-| `require("neoplane.terms.artifacts.paths").current_branch(cwd)` | Returns the branch checked out in `cwd`, or nil. |
+| `require("neoplane.terms.artifacts.paths").current_branch(cwd)` | Returns the branch checked out in `cwd`, or the one being rebased while a rebase has HEAD detached there. Returns nil for any other detached HEAD and outside a repository. |
 | `require("neoplane.helpers.project_file").get_diff_file(cwd, base)` | Returns the first readable file that differs from the branch `base`, or nil. |
 | `require("neoplane.helpers.file_windows").open(path)` | Opens `path` in the last file window and focuses it. Returns false when there is no such window, unlike `show`, which makes one. |
 | `require("neoplane.git").remove_worktree(path, on_success, force)` | Removes a worktree, its terminals and its buffers without asking. `force` also discards uncommitted changes. |
@@ -483,7 +483,7 @@ The task file of the current buffer is that buffer when it is a task file, else 
 | `require("neoplane.helpers.frontmatter").update_status()` | Selects the status written in the task file of the current buffer. `REMOVE` deletes the field. |
 | `require("neoplane.helpers.frontmatter").add_dependency()` | Selects a task to add to `dependencies` in the task file of the current buffer. |
 | `require("neoplane.helpers.prompt").create_artifact_file("cancellation.md")` | Asks for a text and saves it under that name in the artifact directory of the current checkout. `cancellation.md` cancels the task when a status lists it in `files`. |
-| `require("neoplane.helpers.prompt").mark_mergeable()` | After confirmation, puts the task of the current checkout in the merge queue at its current commit. |
+| `require("neoplane.helpers.prompt").mark_mergeable()` | After confirmation, puts the task of the current checkout in the merge queue at its current commit. While that checkout is in a rebase, it notifies an error and writes nothing. |
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").block_task(), "Block")` | Selects any task and asks for a block reason, named after its first line. |
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").unblock_task(), "Unblock")` | Selects any task and one of its block reasons, then asks for the text of the unblock marker. |
 

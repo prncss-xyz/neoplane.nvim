@@ -127,11 +127,46 @@ function M.checkout(project, branch)
 	return vim.fs.joinpath(dirs.projects, project, branch)
 end
 
+---What the rebase in progress in `checkout` started from: `refs/heads/<branch>`, or `detached HEAD`. Nil when no
+---rebase is in progress, including outside a repository.
+---@param checkout string
+---@return string?
+function M.rebase_head(checkout)
+	local head_names = vim.fn.systemlist({
+		"git",
+		"-C",
+		checkout,
+		"rev-parse",
+		"--path-format=absolute",
+		"--git-path",
+		"rebase-merge/head-name",
+		"--git-path",
+		"rebase-apply/head-name",
+	})
+	if vim.v.shell_error ~= 0 then
+		return nil
+	end
+	for _, head_name in ipairs(head_names) do
+		if vim.fn.filereadable(head_name) == 1 then
+			return vim.fn.readfile(head_name)[1]
+		end
+	end
+end
+
+---Branch checked out in `checkout`, or the one being rebased while a rebase has HEAD detached. Nil for any other
+---detached HEAD and outside a repository.
+---@param checkout string
+---@return string?
 function M.current_branch(checkout)
 	local branch = vim.trim(vim.fn.system({ "git", "-C", checkout, "branch", "--show-current" }))
-	if vim.v.shell_error == 0 and branch ~= "" then
+	if vim.v.shell_error ~= 0 then
+		return nil
+	end
+	if branch ~= "" then
 		return branch
 	end
+	local head = M.rebase_head(checkout)
+	return head and head:match("^refs/heads/(.+)$")
 end
 
 function M.is_default(branch)

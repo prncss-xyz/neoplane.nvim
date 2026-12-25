@@ -33,6 +33,31 @@ local T = MiniTest.new_set({
 					assert(vim.v.shell_error == 0)
 					return path
 				end
+				function git(repo, ...)
+					local output = vim.fn.system({ "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ... })
+					return vim.v.shell_error, output
+				end
+				function commit(repo, line)
+					vim.fn.writefile({ line }, vim.fs.joinpath(repo, "file"))
+					assert(git(repo, "add", "file") == 0)
+					assert(git(repo, "commit", "-m", line) == 0)
+				end
+				function conflicting(branch)
+					local repo = checkout("main")
+					commit(repo, "base")
+					assert(git(repo, "branch", branch) == 0)
+					commit(repo, "ours")
+					assert(git(repo, "switch", branch) == 0)
+					commit(repo, "theirs")
+					return repo
+				end
+				function pause_rebase(repo, backend)
+					local code, output = git(repo, "rebase", "--" .. backend, "main")
+					assert(code ~= 0, output)
+					local state = backend == "apply" and "rebase-apply" or "rebase-merge"
+					local _, path = git(repo, "rev-parse", "--path-format=absolute", "--git-path", state)
+					assert(vim.fn.isdirectory(vim.trim(path)) == 1, output)
+				end
 			]])
 		end,
 		post_case = function()
@@ -41,6 +66,81 @@ local T = MiniTest.new_set({
 		post_once = child.stop,
 	},
 })
+
+for _, backend in ipairs({ "merge", "apply" }) do
+	T["a paused " .. backend .. " rebase keeps the branch of a checkout"] = function()
+		child.lua(
+			[[
+				local backend = ...
+				local repo = conflicting("feature")
+				pause_rebase(repo, backend)
+				assert(paths.current_branch(repo) == "feature")
+			]],
+			{ backend }
+		)
+	end
+
+	T["a paused " .. backend .. " rebase keeps the branch of a linked worktree"] = function()
+		child.lua(
+			[[
+				local backend = ...
+				local repo = conflicting("nested/feature")
+				assert(git(repo, "switch", "main") == 0)
+				local worktree = vim.fs.joinpath(projects, "utils-mono", "linked")
+				assert(git(repo, "worktree", "add", worktree, "nested/feature") == 0)
+				pause_rebase(worktree, backend)
+				assert(paths.current_branch(worktree) == "nested/feature")
+				assert(paths.current_branch(repo) == "main")
+			]],
+			{ backend }
+		)
+	end
+
+	T["a paused " .. backend .. " rebase of a detached HEAD has no branch"] = function()
+		child.lua(
+			[[
+				local backend = ...
+				local repo = conflicting("feature")
+				assert(git(repo, "switch", "--detach") == 0)
+				pause_rebase(repo, backend)
+				assert(paths.current_branch(repo) == nil)
+			]],
+			{ backend }
+		)
+	end
+end
+
+T["a detached HEAD outside a rebase and a plain directory have no branch"] = function()
+	child.lua([[
+		local repo = conflicting("feature")
+		assert(paths.current_branch(repo) == "feature")
+		assert(git(repo, "switch", "--detach") == 0)
+		assert(paths.current_branch(repo) == nil)
+		assert(paths.current_branch(root) == nil)
+	]])
+end
+
+T["a step without a fork reads the branch of a rebasing default checkout on success"] = function()
+	child.lua([[
+		local repo = conflicting("feature")
+		assert(git(repo, "switch", "main") == 0)
+		local code = git(repo, "rebase", "feature")
+		assert(code ~= 0)
+		package.loaded["neoplane.terms"] = { fork = function() return {} end, finish_fork = function() end }
+		local commands = require("neoplane.terms.artifacts.commands")
+		local branch
+		local definitions = commands.for_file({
+			cwd = repo,
+			file = source("stores/feature/task.md"),
+			steps = { { name = "info", source = "task.md", on_success = function(vars)
+				branch = paths.current_branch(vars.cwd)
+			end } },
+			executables = false,
+		})
+		commands.run(definitions[1])
+		assert(branch == "main")
+	]])
+end
 
 T["projects root has no project artifacts or available steps"] = function()
 	child.lua([[
