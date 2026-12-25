@@ -891,6 +891,61 @@ for _, route in ipairs({ "panel row", "current checkout" }) do
 	end
 end
 
+for _, route in ipairs({ "panel row", "current checkout" }) do
+	T["mark_mergeable from the " .. route .. " refuses a running apply rebase"] = function()
+		child.lua([[
+			local route = ...
+			local root = vim.fn.tempname()
+			require("neoplane.config").dirs = { projects = root .. "/projects", artifacts = root .. "/artifacts" }
+			local task_file = root .. "/artifacts/project/misc/feature/task.md"
+			vim.fn.mkdir(vim.fs.dirname(task_file), "p")
+			vim.fn.writefile({ "body" }, task_file)
+			local paths = require("neoplane.terms.artifacts.paths")
+			local worktree = root .. "/projects/project/" .. paths.source(task_file).branch
+			vim.fn.mkdir(worktree, "p")
+			local function git(...)
+				local output = vim.fn.system({ "git", "-C", worktree, "-c", "user.name=t", "-c", "user.email=t@t", ... })
+				assert(vim.v.shell_error == 0, output)
+			end
+			git("init", "-b", "main")
+			for _, line in ipairs({ "base", "change" }) do
+				vim.fn.writefile({ line }, worktree .. "/file")
+				git("add", "file")
+				git("commit", "-m", line)
+			end
+			local control = root .. "/hooks"
+			vim.fn.mkdir(control, "p")
+			local hook = control .. "/pre-applypatch"
+			vim.fn.writefile({
+				"#!/bin/sh",
+				"touch '" .. control .. "/running'",
+				"for _ in $(seq 200); do [ -e '" .. control .. "/finish' ] && exit 0; sleep 0.05; done",
+				"exit 1",
+			}, hook)
+			vim.fn.setfperm(hook, "rwx------")
+			git("config", "core.hooksPath", control)
+			local job = vim.system({ "git", "-C", worktree, "-c", "user.name=t", "-c", "user.email=t@t", "rebase", "--apply", "--force-rebase", "HEAD~1" })
+			assert(vim.wait(5000, function() return vim.uv.fs_stat(control .. "/running") ~= nil end))
+			assert(paths.rebase_head(worktree) == nil and paths.in_apply_rebase(worktree))
+			local errors, asked = 0, 0
+			vim.notify = function(_, level) errors = errors + (level == vim.log.levels.ERROR and 1 or 0) end
+			vim.ui.input = function(_, cb) asked = asked + 1; cb("y") end
+			local task
+			if route == "panel row" then
+				task = { project = "project", path = task_file, cwd = vim.fs.dirname(task_file), flat = false }
+			else
+				vim.cmd.cd(worktree)
+			end
+			require("neoplane.helpers.prompt").mark_mergeable(task)
+			result = { errors = errors, asked = asked, written = #vim.fs.find("mergeable.txt", { path = root .. "/artifacts", limit = math.huge }) }
+			vim.fn.writefile({}, control .. "/finish")
+			local finished = job:wait(5000)
+			assert(finished.code == 0, finished.stderr)
+		]], { route })
+		assert.same({ errors = 1, asked = 0, written = 0 }, child.lua_get("result"))
+	end
+end
+
 T["block and unblock select a task and active reason"] = function()
 	child.lua([[
 		local dir = vim.fn.tempname()

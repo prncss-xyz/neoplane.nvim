@@ -213,7 +213,7 @@ function M.mark_mergeable(task)
 	if not checkout then
 		return
 	end
-	if paths.rebase_head(checkout) then
+	if paths.rebase_head(checkout) or paths.in_apply_rebase(checkout) then
 		vim.notify("Cannot mark mergeable during a rebase of " .. checkout, vim.log.levels.ERROR)
 		return
 	end
