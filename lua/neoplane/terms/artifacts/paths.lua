@@ -247,6 +247,15 @@ function M.source(path, name)
 	}
 end
 
+---Task file that the artifact described by `identity` (see `source`) belongs to, whether or not it exists: the
+---`task.md` beside it, or `<name>.task.md` for a `<name>.<source>` artifact.
+function M.task_file(identity)
+	if vim.fs.basename(identity.file) == identity.source then
+		return vim.fs.joinpath(identity.folder, "task.md")
+	end
+	return vim.fs.joinpath(identity.folder, identity.identifier .. ".task.md")
+end
+
 local commit_types = { "feat", "fix", "build", "chore", "ci", "docs", "style", "refactor", "perf", "test", "revert" }
 
 ---@param word string?

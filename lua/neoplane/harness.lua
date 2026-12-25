@@ -291,15 +291,32 @@ local function with_worktree(path)
 		return
 	end
 	local checkout = paths.checkout(identity.project, paths.branch(identity))
-	require("neoplane.git").ensure_worktree(checkout, function(ok)
-		if ok then
-			paths.link(checkout, identity.folder, identity.file)
-			local command = prompts[task](path, checkout)
-			command.artifact_dir = identity.folder
-			command.artifact_source = identity.file
-			require("neoplane.terms").focus(command)
-		end
-	end)
+	local command = prompts[task](path, checkout)
+	command.artifact_dir = identity.folder
+	command.artifact_source = identity.file
+	command.task_path = paths.task_file(identity)
+	command.task_project = identity.project
+	local terms = require("neoplane.terms")
+	local placeholder = vim.tbl_extend("force", command, { name = command.key })
+	placeholder.cwd = nil
+	local forking = terms.fork(placeholder, vim.v.count > 0 and vim.v.count or nil)
+	if not forking then
+		return
+	end
+	local start_guard = require("neoplane.terms.start_guard")
+	start_guard.wrap(forking, function()
+		require("neoplane.git").ensure_worktree(
+			checkout,
+			start_guard.wrap(forking, function(ok)
+				if not ok then
+					return start_guard.fail(forking, "no worktree at " .. checkout)
+				end
+				forking.cwd = checkout
+				paths.link(checkout, identity.folder, identity.file)
+				terms.focus(command, forking)
+			end)
+		)
+	end)()
 end
 
 function M.with_worktree()

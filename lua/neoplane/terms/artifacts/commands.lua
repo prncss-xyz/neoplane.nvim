@@ -75,13 +75,6 @@ local function resolve_command(command, source, target, step, name, variant, cwd
 	return resolve(command), vars
 end
 
-local function task_file(identity)
-	if vim.fs.basename(identity.file) == identity.source then
-		return vim.fs.joinpath(identity.folder, "task.md")
-	end
-	return vim.fs.joinpath(identity.folder, identity.identifier .. ".task.md")
-end
-
 ---Whether `step` runs in the forked checkout of the task owning `source`.
 ---@param step table
 ---@param source string
@@ -122,7 +115,7 @@ local function build_step(step, source, target, current_cwd, name, variant)
 	end
 	result.cwd = result.cwd or cwd
 	result.checkout_project = identity.project
-	result.task_path = task_file(identity)
+	result.task_path = paths.task_file(identity)
 	result.task_project = identity.project
 	result.checkout_branch = fork and identity.branch or nil
 	if step.on_success then
@@ -242,7 +235,7 @@ local function status_matches(step, identity)
 		return true
 	end
 	local statuses = type(step.status) == "table" and step.status or { step.status }
-	local status = require("neoplane.terms.artifacts.tasks").status(task_file(identity))
+	local status = require("neoplane.terms.artifacts.tasks").status(paths.task_file(identity))
 	return vim.tbl_contains(statuses, status)
 end
 

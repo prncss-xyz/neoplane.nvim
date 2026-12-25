@@ -396,7 +396,11 @@ T["with_worktree refuses a repository directly under projects"] = function()
 			assert(command[1] ~= "git" and command[1] ~= "gh", table.concat(command, " "))
 			return system(command, opts, callback)
 		end
-		package.loaded["neoplane.terms"] = { focus = function() error("Unexpected term") end }
+		package.loaded["neoplane.terms"] = {
+			fork = function() return {} end,
+			finish_fork = function() end,
+			focus = function() error("Unexpected term") end,
+		}
 		notified = {}
 		vim.notify = function(message) table.insert(notified, message) end
 		vim.cmd.edit(vim.fn.fnameescape(path))

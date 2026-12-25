@@ -250,7 +250,8 @@ local function announce(item, dispose)
 	error(err, 0)
 end
 
-function M.fork(definition)
+---@param requested_instance? integer number the item takes unless another holds it
+function M.fork(definition, requested_instance)
 	local existing = history.find(function(item)
 		return item.status == "preparing"
 			and item.key == definition.name
@@ -279,7 +280,7 @@ function M.fork(definition)
 			end,
 		},
 	})
-	reserve_instance(item)
+	reserve_instance(item, not instance_owners[requested_instance] and requested_instance or nil)
 	announce(item)
 	return item
 end
@@ -684,10 +685,29 @@ function M.run_or_raise(raise, query)
 	end)
 end
 
-function M.focus(query)
-	with_query(query, function(instance)
-		instance.term:focus()
-	end)
+---Focus the terminal matching `query`, starting it when there is none.
+---@param forking? table item from `fork` standing for this start: removed when a terminal already matches, and otherwise
+---replaced by the one `start` creates
+function M.focus(query, forking)
+	if not forking then
+		return with_query(query, function(instance)
+			instance.term:focus()
+		end)
+	end
+	query = normalize_query(query)
+	local filter = get_filter(query)
+	local function find(matches)
+		return history.find(function(item)
+			return item ~= forking and matches(item)
+		end)
+	end
+	local instance = query.instance_count and find(get_filter({ instance_count = query.instance_count }))
+		or find(filter)
+	if instance then
+		M.finish_fork(forking)
+		return instance.term:focus()
+	end
+	M.start(query, forking)
 end
 
 function M.toggle(query)

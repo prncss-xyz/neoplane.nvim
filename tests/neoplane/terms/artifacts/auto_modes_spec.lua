@@ -1998,6 +1998,121 @@ T["terms of every origin keep their task active, counted once, until they are re
 end
 
 each(
+	"a worktree command keeps its task active from the call and focuses its term when repeated",
+	{ "alpha/one/a/", "alpha/one/x." },
+	function(prefix)
+		child.lua(
+			[[
+			local prefix = ...
+			local bin = vim.fs.joinpath(root, "bin")
+			vim.fn.mkdir(bin, "p")
+			vim.fn.writefile({ "#!/bin/sh", "read -r code", "exit $code" }, vim.fs.joinpath(bin, "p"))
+			vim.fn.setfperm(vim.fs.joinpath(bin, "p"), "rwxr-xr-x")
+			vim.env.PATH = bin .. ":" .. vim.env.PATH
+			table.insert(config.steps, {
+				name = "implement",
+				source = "plan.md",
+				command = { cmd = "read -r code; exit $code # {source}" },
+			})
+			init("alpha")
+			local task, plan = prefix .. "task.md", prefix .. "plan.md"
+			add(task, "alpha/two/b/task.md", "beta/one/c/task.md")
+			write(plan)
+			refresh()
+			local resume
+			if vim.endswith(prefix, ".") then
+				middleware("defer", function(item, continue)
+					if item.key ~= "pi" then
+						return item
+					end
+					resume = function() continue(item) end
+				end)
+			end
+			local function agents()
+				return vim.tbl_filter(function(bufnr)
+					return vim.bo[bufnr].buftype == "terminal"
+						and vim.api.nvim_buf_get_name(bufnr):find("p /implement", 1, true) ~= nil
+				end, vim.api.nvim_list_bufs())
+			end
+			vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(artifacts, plan)))
+			local window = vim.api.nvim_get_current_win()
+			local harness = require("neoplane.harness")
+			harness.with_worktree()
+			harness.with_worktree()
+			assert(#agents() == 0 and is_active(task) and is_busy(task))
+			local occupancy = require("neoplane.terms.artifacts.active").occupancy()
+			assert(occupancy.count == 1 and occupancy.projects.alpha and occupancy.scopes["alpha\0one"], vim.inspect(occupancy))
+			select_mode("max")
+			expect_launched()
+			if resume then
+				resume()
+			end
+			assert(vim.wait(3000, function() return #agents() > 0 end), vim.inspect(notifications))
+			expect_running()
+			expect_launched()
+			assert(#agents() == 1 and is_busy(task))
+			local listed
+			local select = vim.ui.select
+			vim.ui.select = function(items) listed = items end
+			terms.focus({ key = "pi", prompt = "Term", cwd = require("neoplane.terms.get_query_fn").any })
+			vim.ui.select = select
+			assert(#listed == 1 and listed[1].instance_count > 0, listed[1].instance_count)
+			vim.api.nvim_set_current_win(window)
+			harness.with_worktree()
+			assert(#agents() == 1 and vim.api.nvim_get_current_buf() == agents()[1])
+			local agent = agents()[1]
+			vim.api.nvim_chan_send(vim.bo[agent].channel, "0\n")
+			expect_running(plan)
+			expect_launched(task)
+		]],
+			{ prefix }
+		)
+	end
+)
+
+each("a worktree command that gets no term releases its task", { "refused", "raised" }, function(outcome)
+	child.lua(
+		[[
+		local outcome = ...
+		init("alpha")
+		add("alpha/one/a/task.md")
+		write("alpha/one/a/plan.md")
+		local resume
+		replace("neoplane.git", "ensure_worktree", function(_, callback) resume = callback end)
+		if outcome == "raised" then
+			replace("neoplane.terms.artifacts.paths", "link", function() error("link failed") end)
+		end
+		local reserved = {}
+		local fork = terms.fork
+		replace("neoplane.terms", "fork", function(...)
+			local item = fork(...)
+			table.insert(reserved, item)
+			return item
+		end)
+		vim.cmd.edit(vim.fn.fnameescape(vim.fs.joinpath(artifacts, "alpha/one/a/plan.md")))
+		vim.keymap.set("n", "Z", require("neoplane.harness").with_worktree)
+		for attempt = 1, 2 do
+			vim.cmd("normal 3Z")
+			assert(#reserved == attempt and reserved[attempt].instance_count == 3)
+			assert(reserved[attempt].cwd == nil, reserved[attempt].cwd)
+			assert(is_busy("alpha/one/a/task.md"))
+			local ok, message = pcall(resume, outcome == "raised")
+			if outcome == "raised" then
+				assert(not ok and message:find("link failed", 1, true), tostring(message))
+			else
+				assert(ok, message)
+			end
+			assert(not is_active("alpha/one/a/task.md") and occupied() == 0)
+			local ready = outcome == "raised" and worktree("alpha/one/a/task.md") or nil
+			assert(reserved[attempt].cwd == ready, reserved[attempt].cwd)
+		end
+		assert(#term_buffers() == 0)
+	]],
+		{ outcome }
+	)
+end)
+
+each(
 	"a term closed while its restart is pending keeps its task active",
 	{ "restarted", "raised", "reported" },
 	function(outcome)
