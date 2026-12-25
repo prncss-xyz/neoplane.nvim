@@ -870,6 +870,10 @@ function M.browse()
 			table.insert(choices, { item = item, url = url })
 		end
 	end
+	if #choices == 0 then
+		vim.notify("No terminal URLs found", vim.log.levels.INFO)
+		return
+	end
 	table.sort(choices, function(a, b)
 		return lt_item(a.item, b.item)
 	end)

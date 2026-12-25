@@ -2600,6 +2600,42 @@ end
 
 T["browse"] = MiniTest.new_set()
 
+for _, scenario in ipairs({ "no terminals", "no URLs", "detection disabled" }) do
+	T["browse"]["notifies when there are no URLs: " .. scenario] = function()
+		child.lua("scenario = " .. vim.inspect(scenario))
+		child.lua([[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+			package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
+			local root = vim.fn.tempname()
+			vim.fn.mkdir(root, "p")
+			require("neoplane").setup({
+				dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = vim.fs.joinpath(root, "artifacts") },
+				commands = {},
+				middlewares = {},
+				detect_urls = scenario ~= "detection disabled",
+			})
+			local terms = require("neoplane.terms")
+			if scenario ~= "no terminals" then
+				local line = scenario == "no URLs" and "ready" or "http://localhost:3000/output"
+				terms.start({ key = "test", cmd = "echo " .. line .. "; cat", cwd = root, hidden = true })
+				assert(vim.wait(60000, function()
+					for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+						if vim.bo[buf].buftype == "terminal" and vim.tbl_contains(vim.api.nvim_buf_get_lines(buf, 0, -1, false), line) then
+							return true
+						end
+					end
+				end, 10), "Timed out waiting for terminal output")
+			end
+			local notices, selections = {}, 0
+			vim.notify = function(message, level) table.insert(notices, { message, level }) end
+			vim.ui.select = function() selections = selections + 1 end
+			terms.browse()
+			result = { notices = notices, selections = selections }
+			vim.fn.delete(root, "rf")
+		]])
+		assert.same({ notices = { { "No terminal URLs found", vim.log.levels.INFO } }, selections = 0 }, child.lua_get("result"))
+	end
+end
+
 T["browse"]["lists the URLs of terminals in every directory and opens the chosen one"] = function()
 	child.lua([[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
