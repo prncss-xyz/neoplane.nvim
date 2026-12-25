@@ -15,7 +15,8 @@ local M = {}
 ---@field mtime { sec: integer, nsec: integer }
 ---@field status? "running"|"skipped"
 ---@field cwd? string task worktree, not read by `schedule`
----@field target_cwd? string worktree with the target checked out, not read by `schedule`
+---@field target_cwd? string worktree with the target checked out or being rebased, else one whose running apply-backend rebase has yet to record its branch, not read by `schedule`
+---@field rebasing? string `cwd` or `target_cwd` when the rebase of that worktree holds the entry, not read by `schedule`
 
 ---@class neoplane.MergeState
 ---@field task table
@@ -209,12 +210,17 @@ local function is_hash(text)
 	return (#text == 40 or #text == 64) and not text:find("%X")
 end
 
----Whether a merge into `target` is running in `project`. Its command may rebase the target, which Git then lists as
----checked out in no worktree.
+---Whether a merge into `target` is running in `project`. Its command may leave the target checked out in no worktree
+---meanwhile.
 local function is_merging_into(project, target)
 	return vim.iter(running):any(function(_, entry)
 		return entry.project == project and entry.target == target
 	end)
+end
+
+local function in_rebase(checkout)
+	local paths = require("neoplane.terms.artifacts.paths")
+	return paths.rebase_head(checkout) ~= nil or paths.in_apply_rebase(checkout)
 end
 
 ---Queue entry of a queued `task`, with the problem that prevents merging it, if any, or the reason this machine
@@ -241,16 +247,24 @@ local function resolve_target(task)
 	if not paths.is_directory(entry.cwd) then
 		return entry, nil, "no worktree " .. entry.cwd
 	end
-	if git.head(entry.cwd) ~= wanted then
-		return entry, nil, entry.cwd .. " is not at " .. wanted
+	entry.rebasing = in_rebase(entry.cwd) and entry.cwd or nil
+	if not entry.rebasing and git.head(entry.cwd) ~= wanted then
+		if not in_rebase(entry.cwd) then
+			return entry, nil, entry.cwd .. " is not at " .. wanted
+		end
+		entry.rebasing = entry.cwd
 	end
 	local target = git.default_branch_ref(entry.cwd)
 	if not target then
 		return entry, "no default branch in " .. entry.cwd
 	end
 	entry.target = target
-	entry.target_cwd = git.worktree(entry.cwd, target)
-	if not entry.target_cwd and not is_merging_into(entry.project, target) then
+	local target_rebasing
+	entry.target_cwd, target_rebasing = git.worktree(entry.cwd, target)
+	if not entry.rebasing and entry.target_cwd and (target_rebasing or in_rebase(entry.target_cwd)) then
+		entry.rebasing = entry.target_cwd
+	end
+	if not entry.rebasing and not entry.target_cwd and not is_merging_into(entry.project, target) then
 		return entry, "no worktree has " .. target .. " checked out"
 	end
 	return entry
@@ -379,8 +393,8 @@ local function poll(interval)
 end
 
 ---Update the queue for `tasks` and, when `processing`, start every merge the scheduler allows. Call it only in the
----instance holding the auto lock. While a merge is held by a dirty worktree, the queue is re-evaluated every
----`merge.poll_interval`.
+---instance holding the auto lock. While a merge is held by a rebase or a dirty worktree, the queue is re-evaluated
+---every `merge.poll_interval`.
 ---@param tasks table[] indexed tasks
 ---@param processing boolean
 function M.evaluate(tasks, processing)
@@ -395,6 +409,9 @@ function M.evaluate(tasks, processing)
 	end
 	local previous = elsewhere
 	local result = M.schedule(entries_for(tasks), settings.max_parallel, function(entry)
+		if entry.rebasing then
+			return "rebasing " .. entry.rebasing
+		end
 		for _, path in ipairs({ entry.target_cwd, entry.cwd }) do
 			if is_dirty(path) then
 				return "dirty " .. path

@@ -120,7 +120,7 @@ function M.checkout(project, branch)
 end
 
 ---What the rebase in progress in `checkout` started from: `refs/heads/<branch>`, or `detached HEAD`. Nil when no
----rebase is in progress, including outside a repository.
+---rebase is in progress, including outside a repository, and while a running apply-backend rebase has yet to record it.
 ---@param checkout string
 ---@return string?
 function M.rebase_head(checkout)
@@ -145,8 +145,24 @@ function M.rebase_head(checkout)
 	end
 end
 
+---Whether `checkout` has an apply-backend rebase in progress, which Git records no `head-name` for until it stops.
+---@param checkout string
+---@return boolean
+function M.in_apply_rebase(checkout)
+	local marker = vim.fn.system({
+		"git",
+		"-C",
+		checkout,
+		"rev-parse",
+		"--path-format=absolute",
+		"--git-path",
+		"rebase-apply/rebasing",
+	})
+	return vim.v.shell_error == 0 and vim.fn.filereadable(vim.trim(marker)) == 1
+end
+
 ---Branch checked out in `checkout`, or the one being rebased while a rebase has HEAD detached. Nil for any other
----detached HEAD and outside a repository.
+---detached HEAD, including while `rebase_head` has yet to name the branch, and outside a repository.
 ---@param checkout string
 ---@return string?
 function M.current_branch(checkout)

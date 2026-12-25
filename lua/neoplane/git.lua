@@ -867,19 +867,52 @@ function M.default_branch_ref(cwd)
 	end
 end
 
----Worktree of the repository of `cwd` that has `branch` checked out, or nil when none has.
+---The worktree of the repository of `cwd` that has `branch` checked out, if any, and the detached ones.
 ---@param cwd string
 ---@param branch string
----@return string|nil
-function M.worktree(cwd, branch)
+---@return string? path
+---@return string[] detached
+local function checked_out(cwd, branch)
 	local output = vim.fn.systemlist({ "git", "-C", cwd, "worktree", "list", "--porcelain" })
 	assert(vim.v.shell_error == 0, "Cannot list worktrees of " .. cwd)
-	local path
+	local path, worktree
+	local detached = {}
 	for _, line in ipairs(output) do
-		path = line:match("^worktree (.+)$") or path
+		worktree = line:match("^worktree (.+)$") or worktree
 		if line == "branch refs/heads/" .. branch then
-			return path
+			path = path or worktree
+		elseif line == "detached" then
+			table.insert(detached, worktree)
 		end
+	end
+	return path, detached
+end
+
+---Worktree of the repository of `cwd` that has `branch` checked out or is rebasing it. Failing that, one in a running
+---apply-backend rebase, whose branch Git does not record yet. Nil when there is neither.
+---@param cwd string
+---@param branch string
+---@return string? path
+---@return boolean? rebasing whether `path` was in a rebase when found, which may have ended since
+function M.worktree(cwd, branch)
+	local path, detached = checked_out(cwd, branch)
+	if path then
+		return path
+	end
+	local unnamed
+	for _, worktree in ipairs(detached) do
+		local head = paths.rebase_head(worktree)
+		if head == "refs/heads/" .. branch then
+			return worktree, true
+		elseif not head and paths.in_apply_rebase(worktree) then
+			unnamed = worktree
+		end
+	end
+	if unnamed then
+		return unnamed, true
+	end
+	if #detached > 0 then
+		return (checked_out(cwd, branch))
 	end
 end
 

@@ -762,6 +762,362 @@ T["queue"]["a task waits quietly while a running merge has its target or its own
 	]])
 end
 
+local function real_git()
+	child.lua([[
+		package.loaded["neoplane.git"] = nil
+		local real = require("neoplane.git")
+		real.unsaved_buffers = function() return {} end
+		real.vacate_worktree = function() end
+		function git(cwd, ...)
+			local result = vim.fn.system({ "git", "-C", cwd, "-c", "user.name=Test", "-c", "user.email=test@example.com", ... })
+			assert(vim.v.shell_error == 0, result)
+			return vim.trim(result)
+		end
+		function main_of(project)
+			return vim.fs.joinpath(projects, project, "main")
+		end
+		function commit(cwd, message)
+			vim.fn.writefile({ message }, vim.fs.joinpath(cwd, message))
+			git(cwd, "add", message)
+			git(cwd, "commit", "-m", message)
+		end
+		function marked(project, name, sec)
+			local main = main_of(project)
+			if not vim.uv.fs_stat(vim.fs.joinpath(main, ".git")) then
+				vim.fn.mkdir(main, "p")
+				git(main, "init", "-b", "main")
+				commit(main, "root")
+				commit(main, "tip")
+			end
+			local task = folder_task(project, name, { worktree = false })
+			local worktree = vim.fs.joinpath(projects, project, task.branch)
+			git(main, "worktree", "add", "-b", task.branch, worktree)
+			commit(worktree, name)
+			hash = git(worktree, "rev-parse", "HEAD")
+			mark(task, nil, sec)
+			return task, worktree
+		end
+		function pause_rebase(cwd, onto)
+			vim.fn.system({ "git", "-C", cwd, "rebase", "--exec", "false", onto or "HEAD~1" })
+			assert(vim.v.shell_error ~= 0)
+			assert(require("neoplane.terms.artifacts.paths").rebase_head(cwd))
+		end
+		function run_until_blocked(cwd, ...)
+			local control = vim.fn.tempname()
+			vim.fn.mkdir(control, "p")
+			local blocker = vim.fs.joinpath(control, "pre-applypatch")
+			local running, status = vim.fs.joinpath(control, "running"), vim.fs.joinpath(control, "status")
+			vim.fn.writefile({
+				"#!/bin/sh",
+				"touch '" .. running .. "'",
+				"for _ in $(seq 200); do [ -e '" .. status .. "' ] && exit $(cat '" .. status .. "'); sleep 0.05; done",
+				"exit 1",
+			}, blocker)
+			vim.fn.setfperm(blocker, "rwx------")
+			git(cwd, "config", "core.hooksPath", control)
+			local job = vim.system(
+				{ "git", "-C", cwd, "-c", "user.name=Test", "-c", "user.email=test@example.com", ... },
+				{ env = { GIT_SEQUENCE_EDITOR = blocker } }
+			)
+			assert(vim.wait(5000, function() return vim.uv.fs_stat(running) ~= nil end), "the command did not block")
+			return function(code)
+				vim.fn.writefile({ tostring(code) }, status .. ".new")
+				assert(vim.uv.fs_rename(status .. ".new", status))
+				local result = job:wait(5000)
+				assert((result.code == 0) == (code == 0), result.stderr)
+			end
+		end
+		function held(task, cwd)
+			local state = queue.state(indexed(task))
+			assert(state.state == "waiting" and state.reason == "held: rebasing " .. cwd, vim.inspect({ state, notifications }))
+			assert(timers[#timers].running, vim.inspect(timers))
+		end
+		function poll_until(count)
+			timers[#timers].callback()
+			assert(vim.wait(1000, function() return #started == count end), vim.inspect({ started, notifications }))
+		end
+	]])
+end
+
+T["queue"]["a rebase of the target in its checkout holds its tasks until the rebase ends"] = function()
+	real_git()
+	child.lua([[
+		local feature, worktree = marked("sample", "feature", 100)
+		local other = marked("other", "feature", 200)
+		local main = vim.uv.fs_realpath(main_of("sample"))
+		index = { feature, other }
+		pause_rebase(main)
+		check()
+		assert(#started == 1 and started[1].task_path == other.path, vim.inspect({ started, notifications }))
+		held(feature, main)
+		git(main, "rebase", "--continue")
+		poll_until(2)
+		assert(started[2].cwd == worktree, started[2].cwd)
+		assert(not timers[#timers].running and #errors() == 0, vim.inspect(notifications))
+	]])
+end
+
+T["queue"]["a target that no checkout has or is rebasing skips its task, after any rebase of its worktree"] = function()
+	real_git()
+	child.lua([[
+		local feature, worktree = marked("sample", "feature")
+		local main = main_of("sample")
+		git(main, "switch", "--detach")
+		local other = vim.fs.joinpath(projects, "sample", "unrelated")
+		git(main, "worktree", "add", "-b", "unrelated", other, "main")
+		pause_rebase(other)
+		pause_rebase(worktree)
+		index = { feature }
+		check()
+		held(feature, worktree)
+		git(worktree, "rebase", "--continue")
+		timers[#timers].callback()
+		assert(vim.wait(1000, function() return queue.state(indexed(feature)).state == "skipped" end))
+		assert(#started == 0, vim.inspect(started))
+		assert(#errors() == 1 and errors()[1].message:find("no worktree has main checked out", 1, true), vim.inspect(notifications))
+	]])
+end
+
+T["queue"]["a rebase of a task worktree holds only that task, then merges it at the marked commit"] = function()
+	real_git()
+	child.lua([[
+		local feature, worktree = marked("sample", "feature", 100)
+		local wanted = hash
+		local other = marked("sample", "other", 200)
+		index = { feature, other }
+		pause_rebase(worktree)
+		assert(git(worktree, "rev-parse", "HEAD") == wanted and git(worktree, "status", "--porcelain") == "")
+		check()
+		assert(#started == 1 and started[1].task_path == other.path, vim.inspect({ started, notifications }))
+		started[1].on_success(output(hash))
+		vim.wait(50)
+		assert(#started == 1, vim.inspect(started))
+		held(feature, worktree)
+		git(worktree, "rebase", "--continue")
+		poll_until(2)
+		assert(started[2].task_path == feature.path and #errors() == 0, vim.inspect(notifications))
+	]])
+end
+
+T["queue"]["a rebase that moved a task worktree holds it until the rebase ends"] = MiniTest.new_set({
+	parametrize = { { "--continue" }, { "--abort" } },
+})
+
+T["queue"]["a rebase that moved a task worktree holds it until the rebase ends"]["then applies the commit rule"] = function(
+	ending
+)
+	real_git()
+	child.lua(
+		[[
+			local ending = ...
+			local feature, worktree = marked("sample", "feature")
+			local wanted = hash
+			commit(main_of("sample"), "ahead")
+			index = { feature }
+			pause_rebase(worktree, "main")
+			assert(git(worktree, "rev-parse", "HEAD") ~= wanted)
+			check()
+			assert(#started == 0, vim.inspect(started))
+			held(feature, worktree)
+			git(worktree, "rebase", ending)
+			if ending == "--abort" then
+				poll_until(1)
+			else
+				timers[#timers].callback()
+				assert(vim.wait(1000, function() return not timers[#timers].running end), vim.inspect(timers))
+				local state = queue.state(indexed(feature))
+				assert(state.reason == "elsewhere: " .. worktree .. " is not at " .. wanted, vim.inspect(state))
+				assert(#started == 0, vim.inspect(started))
+			end
+			assert(#errors() == 0, vim.inspect(notifications))
+		]],
+		{ ending }
+	)
+end
+
+T["queue"]["a running merge is not held by its own rebases, and stays skipped when it fails mid-rebase"] = function()
+	real_git()
+	child.lua([[
+		local first, worktree = marked("sample", "first", 100)
+		local second = marked("sample", "second", 200)
+		local main = main_of("sample")
+		index = { first, second }
+		check()
+		assert(#started == 1 and started[1].task_path == first.path, vim.inspect({ started, notifications }))
+		pause_rebase(worktree)
+		pause_rebase(main)
+		check()
+		assert(queue.state(indexed(first)).state == "running")
+		local state = queue.state(indexed(second))
+		assert(state.state == "waiting" and state.reason == nil and #started == 1, vim.inspect(state))
+		assert(#timers == 0 and #notifications == 0, vim.inspect({ timers, notifications }))
+		git(main, "rebase", "--continue")
+		started[1].on_failure(1)
+		assert(vim.wait(1000, function() return #started == 2 end), vim.inspect({ started, notifications }))
+		assert(started[2].task_path == second.path)
+		check()
+		assert(queue.state(indexed(first)).state == "skipped" and #started == 2, vim.inspect(started))
+		assert(#timers == 0 and #errors() == 1, vim.inspect({ timers, notifications }))
+	]])
+end
+
+T["queue"]["a rebase of the target whose todo list is being edited holds its tasks until it ends"] = function()
+	real_git()
+	child.lua([[
+		local feature = marked("sample", "feature")
+		local main = vim.uv.fs_realpath(main_of("sample"))
+		local finish = run_until_blocked(main, "rebase", "-i", "HEAD~1")
+		assert(git(main, "symbolic-ref", "HEAD") == "refs/heads/main")
+		index = { feature }
+		check()
+		assert(#started == 0, vim.inspect(started))
+		held(feature, main)
+		finish(0)
+		poll_until(1)
+		assert(#errors() == 0, vim.inspect(notifications))
+	]])
+end
+
+T["queue"]["a running apply rebase of the target holds its tasks until it ends"] = function()
+	real_git()
+	child.lua([[
+		local feature = marked("sample", "feature")
+		local main = vim.uv.fs_realpath(main_of("sample"))
+		local finish = run_until_blocked(main, "rebase", "--apply", "--force-rebase", "HEAD~1")
+		index = { feature }
+		check()
+		assert(#started == 0, vim.inspect(started))
+		held(feature, main)
+		finish(0)
+		poll_until(1)
+		assert(#errors() == 0, vim.inspect(notifications))
+	]])
+end
+
+T["queue"]["a running apply rebase of a task worktree holds its task, which merges once it is aborted"] = function()
+	real_git()
+	child.lua([[
+		local feature, worktree = marked("sample", "feature")
+		local finish = run_until_blocked(worktree, "rebase", "--apply", "--force-rebase", "HEAD~1")
+		assert(git(worktree, "rev-parse", "HEAD") ~= hash)
+		index = { feature }
+		check()
+		assert(#started == 0, vim.inspect(started))
+		held(feature, worktree)
+		finish(1)
+		git(worktree, "rebase", "--abort")
+		poll_until(1)
+		assert(#errors() == 0, vim.inspect(notifications))
+	]])
+end
+
+T["queue"]["a running apply rebase stands in for an absent target until it names another branch"] = function()
+	real_git()
+	child.lua([[
+		local feature = marked("sample", "feature")
+		local main = main_of("sample")
+		git(main, "switch", "--detach")
+		local other = vim.fs.joinpath(vim.uv.fs_realpath(projects), "sample", "unrelated")
+		git(main, "worktree", "add", "-b", "unrelated", other, "main")
+		local finish = run_until_blocked(other, "rebase", "--apply", "--force-rebase", "HEAD~1")
+		index = { feature }
+		check()
+		held(feature, other)
+		finish(1)
+		assert(require("neoplane.terms.artifacts.paths").rebase_head(other) == "refs/heads/unrelated")
+		timers[#timers].callback()
+		assert(vim.wait(1000, function() return queue.state(indexed(feature)).state == "skipped" end))
+		assert(#started == 0, vim.inspect(started))
+	]])
+end
+
+T["queue"]["an unrelated apply rebase that ends during the lookup does not start a merge without its target"] = function()
+	real_git()
+	child.lua([[
+		local feature = marked("sample", "feature")
+		local main = main_of("sample")
+		git(main, "switch", "--detach")
+		local other = vim.fs.joinpath(vim.uv.fs_realpath(projects), "sample", "unrelated")
+		git(main, "worktree", "add", "-b", "unrelated", other, "main")
+		local finish = run_until_blocked(other, "rebase", "--apply", "--force-rebase", "HEAD~1")
+		local paths = require("neoplane.terms.artifacts.paths")
+		local in_apply_rebase = paths.in_apply_rebase
+		paths.in_apply_rebase = function(checkout)
+			local result = in_apply_rebase(checkout)
+			if result then
+				paths.in_apply_rebase = in_apply_rebase
+				finish(0)
+			end
+			return result
+		end
+		index = { feature }
+		check()
+		assert(paths.in_apply_rebase == in_apply_rebase and #started == 0, vim.inspect(started))
+		held(feature, other)
+		timers[#timers].callback()
+		assert(vim.wait(1000, function() return queue.state(indexed(feature)).state == "skipped" end))
+		assert(#started == 0, vim.inspect(started))
+	]])
+end
+
+T["queue"]["a running git am does not stand in for an absent target"] = function()
+	real_git()
+	child.lua([[
+		local feature = marked("sample", "feature")
+		local main = main_of("sample")
+		local patch = git(main, "format-patch", "-1", "-o", vim.fn.tempname())
+		git(main, "switch", "--detach")
+		local other = vim.fs.joinpath(projects, "sample", "unrelated")
+		git(main, "worktree", "add", "--detach", other, "main~1")
+		local finish = run_until_blocked(other, "am", patch)
+		index = { feature }
+		check()
+		assert(#started == 0 and queue.state(indexed(feature)).state == "skipped", vim.inspect(started))
+		finish(0)
+	]])
+end
+
+T["queue"]["a rebase of the target that ends during the lookup does not skip its task"] = function()
+	real_git()
+	child.lua([[
+		local feature = marked("sample", "feature")
+		local main = vim.uv.fs_realpath(main_of("sample"))
+		pause_rebase(main)
+		local paths = require("neoplane.terms.artifacts.paths")
+		local rebase_head = paths.rebase_head
+		paths.rebase_head = function(checkout)
+			if checkout == main then
+				paths.rebase_head = rebase_head
+				git(main, "rebase", "--continue")
+			end
+			return rebase_head(checkout)
+		end
+		index = { feature }
+		check()
+		assert(paths.rebase_head == rebase_head)
+		assert(#started == 1 and #errors() == 0, vim.inspect({ started, notifications }))
+	]])
+end
+
+T["queue"]["a rebase of a task worktree that starts before its HEAD is read holds the task"] = function()
+	real_git()
+	child.lua([[
+		local feature, worktree = marked("sample", "feature")
+		commit(main_of("sample"), "ahead")
+		local real = require("neoplane.git")
+		local head = real.head
+		real.head = function(path)
+			real.head = head
+			pause_rebase(worktree, "main")
+			return head(path)
+		end
+		index = { feature }
+		check()
+		assert(real.head == head and #started == 0, vim.inspect(started))
+		held(feature, worktree)
+	]])
+end
+
 T["queue"]["a merge that cannot start is skipped and frees its target"] = function()
 	child.lua([[
 		local one = folder_task("sample", "one")

@@ -432,7 +432,7 @@ These functions help in `on_success`:
 | Function | Effect |
 | --- | --- |
 | `require("neoplane.helpers.confirm")(prompt, callback)` | Asks a yes/no question and calls `callback(confirmed)`. |
-| `require("neoplane.terms.artifacts.paths").current_branch(cwd)` | Returns the branch checked out in `cwd`, or the one being rebased while a rebase has HEAD detached there. Returns nil for any other detached HEAD and outside a repository. |
+| `require("neoplane.terms.artifacts.paths").current_branch(cwd)` | Returns the branch checked out in `cwd`, or the one being rebased while a rebase has HEAD detached there. Returns nil for any other detached HEAD, including while an apply-backend rebase runs without having stopped, and outside a repository. |
 | `require("neoplane.helpers.project_file").get_diff_file(cwd, base)` | Returns the first readable file that differs from the branch `base`, or nil. |
 | `require("neoplane.helpers.file_windows").open(path)` | Opens `path` in the last file window and focuses it. Returns false when there is no such window, unlike `show`, which makes one. |
 | `require("neoplane.git").remove_worktree(path, on_success, force)` | Removes a worktree, its terminals and its buffers without asking. `force` also discards uncommitted changes. |
@@ -506,7 +506,7 @@ merge = {
 }
 ```
 
-`cmd` is your own command. It runs in the worktree of the task, merges it into the target branch, and must print the full hash of the resulting commit as its last line; neoplane then writes it to `merged.txt`. A failure or any other last line skips the merge. `{target_branch}`, `{branch}`, `{message}` and `{cwd}` are replaced in `cmd`, and `on_success(vars, output)` receives them as `vars`. `max_parallel` limits the merges running at once (default `4`), with at most one per target branch. While uncommitted changes hold a merge, the queue is checked again every `poll_interval` milliseconds (default `30000`).
+`cmd` is your own command. It runs in the worktree of the task, merges it into the target branch, and must print the full hash of the resulting commit as its last line; neoplane then writes it to `merged.txt`. A failure or any other last line skips the merge. `{target_branch}`, `{branch}`, `{message}` and `{cwd}` are replaced in `cmd`, and `on_success(vars, output)` receives them as `vars`. `max_parallel` limits the merges running at once (default `4`), with at most one per target branch. A merge is held while the worktree of its task or the one with the target branch is in a rebase or has uncommitted changes. A running apply-backend rebase does not record its branch until it stops, so meanwhile it also holds merges into a target that no worktree has checked out. A held merge stays queued, and the queue is checked again every `poll_interval` milliseconds (default `30000`).
 
 ## Terminals
 

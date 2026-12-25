@@ -669,6 +669,8 @@ T["default_branch_ref, worktree and dirty read the local repository"] = function
 		assert(git.default_branch_ref(feature) == "main")
 		assert(vim.uv.fs_realpath(git.worktree(feature, "master")) == vim.uv.fs_realpath(repo))
 		assert(vim.uv.fs_realpath(git.worktree(repo, "feature")) == vim.uv.fs_realpath(feature))
+		git_run("-C", repo, "worktree", "add", "-f", vim.fs.joinpath(projects, "sample", "zdup"), "master")
+		assert(vim.uv.fs_realpath(git.worktree(feature, "master")) == vim.uv.fs_realpath(repo))
 		assert(git.worktree(repo, "main") == nil)
 		assert(not git.dirty(repo) and not git.dirty(feature))
 		vim.fn.writefile({ "new" }, vim.fs.joinpath(feature, "untracked.txt"))
