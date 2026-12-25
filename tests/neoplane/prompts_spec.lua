@@ -50,4 +50,63 @@ T["typed input preserves the nil selection argument and forwards completion"] = 
 	]])
 end
 
+local lines = { "abcdefgh", "abcdefghijklmnop", "a", "abcde", "", "abcdefghijk" }
+local pad = string.rep(" ", 15)
+local full = { "cdefgh", "cdefghijklmnop", pad, "cde", pad, "cdefghijk" }
+
+local function capture(buffer, cursor, keys)
+	child.lua(
+		[[
+		local buffer, cursor = ...
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. package.path
+		package.loaded["neoplane.config"] = { prompts = {} }
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, buffer)
+		vim.api.nvim_win_set_cursor(0, cursor)
+		vim.keymap.set("x", "Z", function()
+			require("neoplane.prompts").run(function(input)
+				input("task", function(contents) captured = contents end)
+			end)
+		end)
+	]],
+		{ buffer, cursor }
+	)
+	child.type_keys(keys, "Z")
+	assert(child.lua_get("vim.wait(1000, function() return captured ~= nil end)"))
+	return vim.split(child.lua_get("captured"), "\n", { plain = true })
+end
+
+T["a blockwise $ selection is captured to the end of every line"] = function()
+	assert.same(full, capture(lines, { 1, 2 }, "<C-v>5j$"))
+end
+
+T["a blockwise $ selection made upwards is captured to the end of every line"] = function()
+	assert.same(full, capture(lines, { 6, 2 }, "<C-v>5k$"))
+end
+
+T["a blockwise $ selection anchored right of the cursor line starts at the cursor column"] = function()
+	assert.same({ "defgh", "defghijkl", "" }, capture({ "abcdefgh", "abcdefghijkl", "abc" }, { 1, 6 }, "<C-v>2j$"))
+end
+
+T["a blockwise $ selection measures tabs and wide characters in screen columns"] = function()
+	assert.same(
+		{ "defghijklmnopqrst", "     \tx", " 語テキストです", "lo" },
+		capture({ "abcdefghijklmnopqrst", "\t\tx", "日本語テキストです", "héllo" }, { 1, 3 }, "<C-v>3j$")
+	)
+end
+
+T["a blockwise $ selection anchored past a linebreak wrap is captured to the end of every line"] = function()
+	child.lua([[
+		vim.o.columns = 20
+		vim.wo.linebreak = true
+	]])
+	local buffer = { "aaaaaaaaaaaaaaa bbbbbbbbbb end", string.rep("c", 35) }
+
+	assert.same({ "end", "cccccccc" }, capture(buffer, { 1, 27 }, "<C-v>j$"))
+	assert.same(true, child.lua_get("vim.wo.linebreak"))
+end
+
+T["a blockwise selection that left $ keeps its width"] = function()
+	assert.same({ "cde", "cde", "   ", "cde" }, capture(lines, { 1, 2 }, "<C-v>3j$h"))
+end
+
 return T

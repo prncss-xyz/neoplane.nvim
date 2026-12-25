@@ -206,6 +206,67 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 	}, child.lua_get("created"))
 end
 
+---Creates a task with removal from the selection made by `keys`, after an unrelated linewise selection of the last two
+---lines. Without a `status`, the status picker leaves Visual mode; with one, no picker opens and Visual mode stays active.
+local function create_from_selection(keys, status)
+	child.lua(
+		[[
+		local status = ...
+		stub_cwd({})
+		artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.fn.mkdir(artifacts .. "/project", "p")
+		package.loaded["neoplane.harness"] = {
+			assert_query_command = function() end,
+			create_artifact = function(contents) created = contents end,
+		}
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
+		vim.ui.select = function(items, _, cb)
+			assert(not status, "Unexpected picker")
+			vim.cmd.normal({ vim.keycode("<Esc>"), bang = true })
+			cb(items[1])
+		end
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "abcdefghijklmnop", "abcde", "keep one", "keep two" })
+		vim.api.nvim_win_set_cursor(0, { 4, 0 })
+		vim.keymap.set("x", "Z", function()
+			require("neoplane.prompts").run(
+				require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/scope", "/root", status)
+			)
+		end)
+	]],
+		{ status }
+	)
+	child.type_keys("Vj<Esc>")
+	child.api.nvim_win_set_cursor(0, { 1, 2 })
+	child.type_keys(keys, "Z")
+	eventually([[created ~= nil]])
+	return child.lua_get("created"), child.lua_get("vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+end
+
+local blockwise_dollar =
+	{ "<C-v>2j$", "cdefgh\ncdefghijklmnop\ncde", { "ab", "ab", "ab", "keep one", "keep two" } }
+
+T["creating a task from a blockwise $ selection deletes exactly the captured text"] = function()
+	local created, buffer = create_from_selection(blockwise_dollar[1])
+
+	assert.same(blockwise_dollar[2], created)
+	assert.same(blockwise_dollar[3], buffer)
+end
+
+for name, case in pairs({
+	charwise = { "v2l", "cde", { "abfgh", "abcdefghijklmnop", "abcde", "keep one", "keep two" } },
+	linewise = { "Vj", "abcdefgh\nabcdefghijklmnop", { "abcde", "keep one", "keep two" } },
+	blockwise = { "<C-v>2j2l", "cde\ncde\ncde", { "abfgh", "abfghijklmnop", "ab", "keep one", "keep two" } },
+	["blockwise $"] = blockwise_dollar,
+}) do
+	T["creating a task with Visual mode still active deletes the " .. name .. " selection"] = function()
+		local created, buffer = create_from_selection(case[1], "ready")
+
+		assert.same(case[2], created)
+		assert.same(case[3], buffer)
+	end
+end
+
 T["task naming failure preserves the input buffer for retry"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
@@ -714,8 +775,13 @@ for name, case in pairs({
 	},
 	["blockwise ending with $"] = {
 		keys = { "2G0l", "<C-v>", "2j$" },
-		text = "ne t\nhree\nive",
-		left = { "earlier", "owo", "t four", "f", "later" },
+		text = "ne two\nhree four\nive",
+		left = { "earlier", "o", "t", "f", "later" },
+	},
+	["blockwise upwards ending with $"] = {
+		keys = { "4G0l", "<C-v>", "2k$" },
+		text = "ne two\nhree four\nive",
+		left = { "earlier", "o", "t", "f", "later" },
 	},
 	["blockwise from past the end of a line with virtualedit"] = {
 		keys = { ":set virtualedit=block<CR>", "GA longer<Esc>", "04l", "<C-v>", "k2l" },

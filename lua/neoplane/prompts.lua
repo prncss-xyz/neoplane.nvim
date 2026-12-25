@@ -5,13 +5,45 @@ local function ui_input(prompt, callback)
 	vim.ui.input({ prompt = prompt }, callback)
 end
 
+---@param mode string
+---@return boolean
+local function is_blockwise_dollar(mode)
+	return mode == "\22" and vim.fn.getcurpos()[5] == vim.v.maxcol
+end
+
+---Type of the active visual region. A blockwise `$` selection gets the width that reaches the end of its longest line,
+---measured with 'linebreak' off as the visual operators do.
+---@param mode string
+---@param anchor integer[]
+---@param cursor integer[]
+---@return string
+local function region_type(mode, anchor, cursor)
+	if not is_blockwise_dollar(mode) then
+		return mode
+	end
+	local linebreak = vim.wo.linebreak
+	vim.wo[0][0].linebreak = false
+	local left = math.huge
+	for _, position in ipairs({ anchor, cursor }) do
+		left = math.min(left, vim.fn.virtcol({ position[2], position[3], position[4] }, true)[1])
+	end
+	local right = 0
+	for lnum = math.min(anchor[2], cursor[2]), math.max(anchor[2], cursor[2]) do
+		right = math.max(right, vim.fn.virtcol({ lnum, "$" }))
+	end
+	vim.wo[0][0].linebreak = linebreak
+	return mode .. (right - left + 1)
+end
+
 local selection_namespace = vim.api.nvim_create_namespace("neoplane-prompt-selection")
 
 ---@return string? text nil outside visual mode
 local function selected_text()
 	local mode = vim.fn.mode()
 	if mode:match("[vV\22]") then
-		return table.concat(vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = mode }), "\n")
+		local anchor, cursor = vim.fn.getpos("v"), vim.fn.getpos(".")
+		local lines = vim.fn.getregion(anchor, cursor, { type = region_type(mode, anchor, cursor) })
+		return table.concat(lines, "\n")
 	end
 end
 
@@ -26,9 +58,11 @@ end
 local function track_selection()
 	local bufnr = vim.api.nvim_get_current_buf()
 	local mode = vim.fn.mode()
+	local extend = is_blockwise_dollar(mode) and "$" or ""
 	local from, to = vim.fn.getpos("v"), vim.fn.getpos(".")
 	if from[2] > to[2] or from[2] == to[2] and from[3] > to[3] then
 		from, to = to, from
+		extend = "o" .. extend
 	end
 	local lines = vim.api.nvim_buf_get_lines(bufnr, from[2] - 1, to[2], true)
 	local mark = vim.api.nvim_buf_set_extmark(bufnr, selection_namespace, from[2] - 1, 0, {
@@ -55,7 +89,7 @@ local function track_selection()
 		vim.api.nvim_buf_call(bufnr, function()
 			vim.fn.setpos("'[", { 0, row + 1, from[3], from[4] })
 			vim.fn.setpos("']", { 0, range.end_row + 1, to[3], to[4] })
-			normal(mode .. '`[o`]"_d')
+			normal(mode .. '`[o`]' .. extend .. '"_d')
 		end)
 		return true
 	end
