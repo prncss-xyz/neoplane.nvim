@@ -2657,7 +2657,8 @@ T["browse"]["lists the URLs of terminals in every directory and opens the chosen
 		for _, key in ipairs({ "one", "two" }) do
 			local cwd = vim.fs.joinpath(root, key)
 			vim.fn.mkdir(cwd, "p")
-			local cmd = "echo http://localhost:3000/" .. key .. "; cat"
+			local cmd = key == "one" and "printf 'http://localhost:3000/one-a\nhttp://localhost:3000/one-b\nhttp://localhost:3000/one-c\nhttp://localhost:3000/one-d\n'; cat"
+				or "echo http://localhost:3000/two; cat"
 			terms.start({ key = key, display_name = key, cmd = cmd, cwd = cwd, hidden = true })
 		end
 
@@ -2668,7 +2669,7 @@ T["browse"]["lists the URLs of terminals in every directory and opens the chosen
 		end
 		assert(vim.wait(60000, function()
 			terms.browse()
-			return #entries == 2
+			return #entries == 5
 		end, 100), "Timed out")
 
 		result = { entries = entries, opened = opened[#opened], root = root }
@@ -2677,7 +2678,10 @@ T["browse"]["lists the URLs of terminals in every directory and opens the chosen
 
 	local result = child.lua_get("result")
 	assert.same({
-		"○ one:2" .. string.rep(" ", 15) .. " (" .. result.root .. "/one)  —  http://localhost:3000/one",
+		"○ one:2" .. string.rep(" ", 15) .. " (" .. result.root .. "/one)  —  http://localhost:3000/one-a",
+		"○ one:2" .. string.rep(" ", 15) .. " (" .. result.root .. "/one)  —  http://localhost:3000/one-b",
+		"○ one:2" .. string.rep(" ", 15) .. " (" .. result.root .. "/one)  —  http://localhost:3000/one-c",
+		"○ one:2" .. string.rep(" ", 15) .. " (" .. result.root .. "/one)  —  http://localhost:3000/one-d",
 		"○ two:3" .. string.rep(" ", 15) .. " (" .. result.root .. "/two)  —  http://localhost:3000/two",
 	}, result.entries)
 	assert.same("http://localhost:3000/two", result.opened)

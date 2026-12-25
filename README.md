@@ -542,7 +542,7 @@ Each terminal has a number, shown after its name. A count typed before a mapping
 | `toggle_unseen_or_latest(query)` | Shows the terminal whose status changed out of view the longest ago, or toggles the last used one. |
 | `put(query, text, options)` | Sends text, see below. |
 | `toggle_panel(query)`, `raise_panel()` | Toggles the terminal panel for the matching terminals; opens or focuses it with its last query. |
-| `browse()` | Lists the URLs printed by terminals in every directory with `vim.ui.select`, each after its terminal and directory, and opens the chosen one with `browser`. URLs are collected only when `detect_urls` is true. If there are no URLs, sends an informational notification instead. |
+| `browse()` | Lists the URLs printed by terminals in every directory with `vim.ui.select`, each after its terminal and directory, and opens the chosen one with `browser`. Each terminal’s URLs appear in the order collected. URLs are collected only when `detect_urls` is true. If there are no URLs, sends an informational notification instead. |
 | `has_changed()`, `has_working()` | Whether a terminal has an unseen status change, and whether one is working. |
 
 The last two suit a status line. This function works as a component without loading neoplane:

@@ -866,8 +866,8 @@ function M.browse()
 			return candidate.term and type(candidate.term.url) == "table"
 		end))
 	do
-		for _, url in ipairs(item.term.url) do
-			table.insert(choices, { item = item, url = url })
+		for position, url in ipairs(item.term.url) do
+			table.insert(choices, { item = item, url = url, position = position })
 		end
 	end
 	if #choices == 0 then
@@ -875,6 +875,9 @@ function M.browse()
 		return
 	end
 	table.sort(choices, function(a, b)
+		if a.item == b.item then
+			return a.position < b.position
+		end
 		return lt_item(a.item, b.item)
 	end)
 	vim.ui.select(choices, {
