@@ -1,4 +1,5 @@
 local M = {}
+local region = require("neoplane.helpers.region")
 
 local visual_types = {
 	v = "v",
@@ -34,7 +35,12 @@ function M.capture()
 		start, end_ = cursor, anchor
 	end
 
-	local lines = vim.fn.getregion(anchor, cursor, { type = type_ })
+	local region_type, block_start, block_end = region.type(type_, anchor, cursor)
+	if block_start then
+		start, end_ = block_start, block_end
+	end
+
+	local lines = vim.fn.getregion(anchor, cursor, { type = region_type })
 	local path = require("neoplane.put.path").display(vim.api.nvim_buf_get_name(0))
 	return selection(path, type_, start, end_, lines)
 end

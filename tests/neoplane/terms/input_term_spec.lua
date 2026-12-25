@@ -363,6 +363,136 @@ T["put inserts the expanded text at the last cursor position by count and as lat
 	}, child.lua_get("result"))
 end
 
+local blockwise_dollar_lines = { "abcdefgh", "abcdefghijklmnop", "abcde" }
+
+---@param source string[]
+---@param cursor integer[]
+---@param keys string
+---@return string[] inserted lines of the input term, the span first
+local function put_selection(source, cursor, keys)
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("<Esc>", "q")
+	eventually([[not shown_input()]])
+	child.lua(
+		[[
+		local source, cursor = ...
+		vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, source)
+		vim.api.nvim_win_set_cursor(0, cursor)
+		vim.keymap.set({ "x", "s" }, "Z", function()
+			terms.put({ instance_count = item.instance_count }, "{selection_span}\n{selection_contents}")
+			put_done = true
+		end)
+	]],
+		{ source, cursor }
+	)
+	child.type_keys(keys, "Z")
+	eventually([[put_done]])
+	return child.lua_get("lines(host.current().bufnr)")
+end
+
+for name, case in pairs({
+	downwards = { { 1, 2 }, "<C-v>2j$" },
+	upwards = { { 3, 2 }, "<C-v>2k$" },
+	["in Select mode"] = { { 1, 2 }, "<C-v>2j$<C-g>" },
+	["extended in Select mode"] = { { 1, 2 }, "g<C-h><C-o>2j<C-o>$" },
+}) do
+	T["put sends a blockwise $ selection to the end of every line: " .. name] = function()
+		assert.same(
+			{ "@source.txt:L1C:3-L3C:5", "cdefgh", "cdefghijklmnop", "cde", "" },
+			put_selection(blockwise_dollar_lines, case[1], case[2])
+		)
+	end
+end
+
+for name, case in pairs({
+	["a short first line"] = {
+		source = { "ab", "abcdefgh", "abcde" },
+		cursor = { 3, 4 },
+		keys = "<C-v>2k$",
+		span = "L1C:2-L3C:5",
+		contents = { "", "cdefgh", "cde" },
+	},
+	["an empty first line"] = {
+		source = { "", "abcdefgh" },
+		cursor = { 2, 3 },
+		keys = "<C-v>k$",
+		span = "L1C:1-L2C:8",
+		contents = { "", "abcdefgh" },
+	},
+	["a short last line"] = {
+		source = { "abcdefgh", "ab" },
+		cursor = { 1, 4 },
+		keys = "<C-v>j$",
+		span = "L1C:3-L2C:2",
+		contents = { "cdefgh", "" },
+	},
+	["an empty last line"] = {
+		source = { "abcdefgh", "" },
+		cursor = { 1, 4 },
+		keys = "<C-v>j$",
+		span = "L1C:1-L2C:1",
+		contents = { "abcdefgh", "" },
+	},
+	["tabs"] = {
+		source = { "\tabc", "0123456789abcdef", "x\ty" },
+		cursor = { 3, 2 },
+		keys = "<C-v>2k$",
+		span = "L1C:2-L3C:3",
+		contents = { "abc", "89abcdef", "y" },
+	},
+	["a left column inside a tab"] = {
+		source = { "\tabc", "0123456789" },
+		cursor = { 2, 3 },
+		keys = "<C-v>k$",
+		span = "L1C:1-L2C:10",
+		contents = { "     abc", "3456789" },
+	},
+	["multibyte characters"] = {
+		source = { "éééé", "a語語語" },
+		cursor = { 1, 4 },
+		keys = "<C-v>j$",
+		span = "L1C:5-L2C:8",
+		contents = { "éé", " 語語" },
+	},
+}) do
+	T["put reports byte columns for a blockwise $ selection with " .. name] = function()
+		local expected = vim.list_extend({ "@source.txt:" .. case.span }, case.contents)
+		table.insert(expected, "")
+		assert.same(expected, put_selection(case.source, case.cursor, case.keys))
+	end
+end
+
+T["put sends a blockwise $ selection anchored past a linebreak wrap"] = function()
+	child.lua([[
+		vim.o.columns = 20
+		vim.api.nvim_create_autocmd("BufEnter", {
+			pattern = "*source.txt",
+			callback = function() vim.wo.linebreak = true end,
+		})
+	]])
+
+	assert.same(
+		{ "@source.txt:L1C:28-L2C:35", "end", "cccccccc", "" },
+		put_selection({ "aaaaaaaaaaaaaaa bbbbbbbbbb end", string.rep("c", 35) }, { 1, 27 }, "<C-v>j$")
+	)
+	assert.same(true, child.lua_get([[vim.wo[vim.fn.bufwinid("source.txt")].linebreak]]))
+end
+
+for name, case in pairs({
+	charwise = { "v2j", "L1C:3-L3C:3", { "cdefgh", "abcdefghijklmnop", "abc" } },
+	linewise = { "Vj", "L1-L2", { "abcdefgh", "abcdefghijklmnop" } },
+	blockwise = { "<C-v>2j2l", "L1C:3-L3C:5", { "cde", "cde", "cde" } },
+	["blockwise that left $"] = { "<C-v>2j$h", "L1C:3-L3C:5", { "cde", "cde", "cde" } },
+}) do
+	T["put keeps the contents and span of a " .. name .. " selection"] = function()
+		local expected = vim.list_extend({ "@source.txt:" .. case[2] }, case[3])
+		table.insert(expected, "")
+		assert.same(expected, put_selection(blockwise_dollar_lines, { 1, 2 }, case[1]))
+	end
+end
+
 T["typing after a put continues after the inserted text"] = MiniTest.new_set({
 	parametrize = { { "hidden" }, { "shown in normal mode" } },
 })

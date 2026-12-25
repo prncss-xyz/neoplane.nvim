@@ -570,7 +570,7 @@ terms.put({ tag = "agent" }, "{selection_span}\n{selection_contents}", { new = t
 | Placeholder | Value |
 | --- | --- |
 | `{path}`, `{line}`, `{position}` | The file, with its line, with its line and column. |
-| `{selection_span}`, `{selection_contents}` | Position and text of the visual selection, or of the last one. |
+| `{selection_span}`, `{selection_contents}` | Position and text of the visual selection, or of the last one. While still active, a blockwise selection extended with `$` holds every line to its end, and its span runs from the left column of the block on the first line to the last character of the last line. |
 | `{hunk}` | The Git hunk under the cursor, or the next one. |
 | `{next_diagnostic}`, `{file_diagnostic}`, `{project_diagnostic}` | The next diagnostic from the cursor, those of the file, and those of the files under the working directory; each with its position, message and text. |
 | `{artifacts}` | Artifact directory of the checkout. |

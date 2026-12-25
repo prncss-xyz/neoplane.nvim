@@ -1,38 +1,9 @@
 local M = {}
 local config = require("neoplane.config")
+local region = require("neoplane.helpers.region")
 
 local function ui_input(prompt, callback)
 	vim.ui.input({ prompt = prompt }, callback)
-end
-
----@param mode string
----@return boolean
-local function is_blockwise_dollar(mode)
-	return mode == "\22" and vim.fn.getcurpos()[5] == vim.v.maxcol
-end
-
----Type of the active visual region. A blockwise `$` selection gets the width that reaches the end of its longest line,
----measured with 'linebreak' off as the visual operators do.
----@param mode string
----@param anchor integer[]
----@param cursor integer[]
----@return string
-local function region_type(mode, anchor, cursor)
-	if not is_blockwise_dollar(mode) then
-		return mode
-	end
-	local linebreak = vim.wo.linebreak
-	vim.wo[0][0].linebreak = false
-	local left = math.huge
-	for _, position in ipairs({ anchor, cursor }) do
-		left = math.min(left, vim.fn.virtcol({ position[2], position[3], position[4] }, true)[1])
-	end
-	local right = 0
-	for lnum = math.min(anchor[2], cursor[2]), math.max(anchor[2], cursor[2]) do
-		right = math.max(right, vim.fn.virtcol({ lnum, "$" }))
-	end
-	vim.wo[0][0].linebreak = linebreak
-	return mode .. (right - left + 1)
 end
 
 local selection_namespace = vim.api.nvim_create_namespace("neoplane-prompt-selection")
@@ -42,7 +13,7 @@ local function selected_text()
 	local mode = vim.fn.mode()
 	if mode:match("[vV\22]") then
 		local anchor, cursor = vim.fn.getpos("v"), vim.fn.getpos(".")
-		local lines = vim.fn.getregion(anchor, cursor, { type = region_type(mode, anchor, cursor) })
+		local lines = vim.fn.getregion(anchor, cursor, { type = region.type(mode, anchor, cursor) })
 		return table.concat(lines, "\n")
 	end
 end
@@ -58,7 +29,7 @@ end
 local function track_selection()
 	local bufnr = vim.api.nvim_get_current_buf()
 	local mode = vim.fn.mode()
-	local extend = is_blockwise_dollar(mode) and "$" or ""
+	local extend = region.is_blockwise_dollar(mode) and "$" or ""
 	local from, to = vim.fn.getpos("v"), vim.fn.getpos(".")
 	if from[2] > to[2] or from[2] == to[2] and from[3] > to[3] then
 		from, to = to, from
