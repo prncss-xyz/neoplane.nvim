@@ -167,7 +167,7 @@ local function track_task(event, item)
 	end
 	local active = require("neoplane.terms.artifacts.active")
 	if event.type == "create" then
-		active.add(item.task_path, item.task_project, item)
+		active.add(item.task_path, item.task_project, item, item.status ~= "preparing")
 	elseif event.type == "detach" and not event.restarting or event.type == "restart_failed" then
 		active.remove(item.task_path, item)
 	elseif event.type == "status" then

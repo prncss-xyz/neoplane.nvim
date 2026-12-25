@@ -130,7 +130,7 @@ local function draw()
 		header = header .. " (" .. agent .. ")"
 	end
 	table.insert(rows, 1, { text = header, header = true })
-	table.insert(rows, 2, { text = "term killer: " .. auto.term_killer(), header = true })
+	table.insert(rows, 2, { text = "stalled term: " .. auto.stalled_term(), header = true })
 	if count == 0 and merge_count == 0 then
 		table.insert(rows, { text = "No upcoming auto steps" })
 	end
@@ -242,8 +242,8 @@ function M.toggle()
 		auto_mode = function()
 			require("neoplane.terms.artifacts.auto").auto_trigger_next()
 		end,
-		term_killer = function()
-			require("neoplane.terms.artifacts.auto").select_term_killer()
+		stalled_term = function()
+			require("neoplane.terms.artifacts.auto").select_stalled_term()
 		end,
 		filter = filter_panel,
 		open = open_selected,

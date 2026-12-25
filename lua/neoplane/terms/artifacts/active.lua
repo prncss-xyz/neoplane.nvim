@@ -6,6 +6,8 @@ local M = {}
 local tasks = {}
 local listeners = {}
 local auto_owners = {}
+local retained = {}
+local discounted = {}
 local auto_step_listeners = {}
 
 ---@param report? fun(err: any) handles an error a listener raises, which otherwise propagates
@@ -37,9 +39,9 @@ end
 
 ---Run `action` on the owners of a task, then notify when that changed whether it is active or busy.
 local function change(path, action, report)
-	local had, busy = M.has(path), M.is_busy(path)
+	local had, busy, occupied = M.has(path), M.is_busy(path), M.occupies(path)
 	action()
-	if M.has(path) ~= had or M.is_busy(path) ~= busy then
+	if M.has(path) ~= had or M.is_busy(path) ~= busy or M.occupies(path) ~= occupied then
 		inform(listeners, report)
 	end
 end
@@ -47,11 +49,12 @@ end
 ---@param path string task file the owner belongs to
 ---@param project string
 ---@param owner table term item, or launch reserving the task before its term exists. The task stays active while any owner remains, busy or not. An owner with `auto_step` set also counts toward `auto_step_count` until released.
-function M.add(path, project, owner)
+function M.add(path, project, owner, is_retained)
 	if owner.auto_step then
 		auto_owners[owner] = true
 	end
 	change(path, function()
+		retained[owner] = is_retained or nil
 		tasks[path] = tasks[path] or { project = project, owners = {} }
 		tasks[path].owners[owner] = true
 	end)
@@ -85,6 +88,7 @@ function M.remove(path, owner, report)
 	if tasks[path] and tasks[path].owners[owner] ~= nil then
 		change(path, function()
 			tasks[path].owners[owner] = nil
+			retained[owner] = nil
 			if next(tasks[path].owners) == nil then
 				tasks[path] = nil
 			end
@@ -93,15 +97,44 @@ function M.remove(path, owner, report)
 	end
 end
 
+function M.set_discounted(paths)
+	local before = {}
+	for path in pairs(tasks) do
+		before[path] = M.occupies(path)
+	end
+	discounted = paths
+	for path in pairs(tasks) do
+		if before[path] ~= M.occupies(path) then
+			return true
+		end
+	end
+	return false
+end
+
+function M.occupies(path)
+	local entry = tasks[path]
+	if not entry then
+		return false
+	end
+	for owner in pairs(entry.owners) do
+		if not discounted[path] or not retained[owner] then
+			return true
+		end
+	end
+	return false
+end
+
 ---What the active tasks take, whatever started them: `count` tasks, and the projects and scopes that hold one.
 ---@return { count: integer, projects: table<string, true>, scopes: table<string, true> }
 function M.occupancy()
 	local paths = require("neoplane.terms.artifacts.paths")
 	local result = { count = 0, projects = {}, scopes = {} }
 	for path, entry in pairs(tasks) do
-		result.count = result.count + 1
-		result.projects[entry.project] = true
-		result.scopes[paths.scope(path, entry.project)] = true
+		if M.occupies(path) then
+			result.count = result.count + 1
+			result.projects[entry.project] = true
+			result.scopes[paths.scope(path, entry.project)] = true
+		end
 	end
 	return result
 end

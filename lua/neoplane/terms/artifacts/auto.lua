@@ -16,10 +16,10 @@ local mode = "off"
 ---@type table<neoplane.AutoMode, integer>
 local admitted_tiers = { project = 1, scope = 2, max = 3 }
 
----@alias neoplane.TermKiller "off"|"on"
+---@alias neoplane.StalledTerm "keep"|"discount"|"kill"
 
----@type neoplane.TermKiller
-local term_killer = "off"
+---@type neoplane.StalledTerm
+local stalled_term = "keep"
 
 ---One automatic launch, shared by every term it goes through.
 ---@class neoplane.AutoLaunch
@@ -458,7 +458,7 @@ local function next_item(limit)
 	local paths = require("neoplane.terms.artifacts.paths")
 	local occupancy = active.occupancy()
 	local function rank(task)
-		return active.has(task.path) and 0 or tier(task, occupancy)
+		return active.occupies(task.path) and 0 or tier(task, occupancy)
 	end
 	local last_rank = occupancy.count < limit and admitted_tiers[mode] or 0
 	local best
@@ -532,12 +532,15 @@ local function retire_paused()
 	end
 end
 
----Let the term killer end terms, then start the tasks the mode admits, unless the index is about to be refreshed.
 advance = function()
 	if refreshing > 0 then
 		return
 	end
-	if term_killer == "on" then
+	local active = require("neoplane.terms.artifacts.active")
+	if active.set_discounted(stalled_term == "discount" and paused_paths() or {}) then
+		notify_auto()
+	end
+	if stalled_term == "kill" then
 		retire_paused()
 	end
 	if not admitted_tiers[mode] then
@@ -570,7 +573,7 @@ end
 ---wakes its subscribers first, so the merges it allows have started by then.
 local function reconsider(report)
 	notify_auto(report)
-	if mode == "off" and term_killer == "off" or refresh_scheduled then
+	if mode == "off" and stalled_term == "keep" or refresh_scheduled then
 		return
 	end
 	refresh_scheduled = true
@@ -660,17 +663,18 @@ function M.is_enabled()
 	return mode ~= "off"
 end
 
----Select with `vim.ui.select` whether the term killer ends the terms auto mode started once their task is in review or
----blocked, in every mode; cancelling keeps the current choice.
-function M.select_term_killer()
-	pick("Term killer: ", { "off", "on" }, function(choice)
-		term_killer = choice
+function M.select_stalled_term()
+	pick("Stalled term: ", { "keep", "discount", "kill" }, function(choice)
+		stalled_term = choice
+		if choice ~= "discount" then
+			require("neoplane.terms.artifacts.active").set_discounted({})
+		end
 	end)
 end
 
----@return neoplane.TermKiller
-function M.term_killer()
-	return term_killer
+---@return neoplane.StalledTerm
+function M.stalled_term()
+	return stalled_term
 end
 
 function M.auto_status()
@@ -680,7 +684,7 @@ function M.auto_status()
 	local active = require("neoplane.terms.artifacts.active")
 	local names = {}
 	for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
-		if active.has(task.path) then
+		if active.occupies(task.path) then
 			table.insert(names, table.concat(task.parts, "/"))
 		end
 	end

@@ -51,4 +51,27 @@ T["a task stays active while any owner remains, busy or not, and its scope is qu
 	]])
 end
 
+T["discounted terms preserve busy state and reservations occupy until released"] = function()
+	child.lua([[
+		require("neoplane.config").dirs = { artifacts = "/artifacts" }
+		local active = require("neoplane.terms.artifacts.active")
+		local path = "/artifacts/alpha/one/a/task.md"
+		local first, second, reservation = {}, {}, {}
+		active.add(path, "alpha", first, true)
+		active.add(path, "alpha", second, true)
+		active.set_discounted({ [path] = true })
+		assert(active.has(path) and active.is_busy(path) and not active.occupies(path))
+		assert(active.occupancy().count == 0)
+		active.add(path, "alpha", reservation)
+		assert(active.occupies(path) and active.occupancy().count == 1)
+		active.remove(path, reservation)
+		assert(not active.occupies(path) and active.is_busy(path))
+		active.set_discounted({})
+		assert(active.occupancy().count == 1)
+		active.remove(path, first)
+		active.remove(path, second)
+		assert(active.occupancy().count == 0)
+	]])
+end
+
 return T
