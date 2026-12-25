@@ -125,6 +125,26 @@ T["refresh calls back with everything written before the call, also during a reb
 	]])
 end
 
+T["task files directly in the artifacts root are not indexed"] = function()
+	child.lua([[
+		for _, name in ipairs({ "task.md", "stray.task.md", "loose.task.md" }) do
+			vim.fn.writefile({ "task" }, vim.fs.joinpath(artifacts, name))
+		end
+		vim.fn.mkdir(vim.fs.joinpath(package.loaded["neoplane.config"].dirs.projects, "stray"), "p")
+		local expected = {
+			write("../../flat.task.md", { "task" }),
+			write("task.md", { "task" }),
+			write("../../task.md", { "task" }),
+		}
+		local done = false
+		tasks.refresh(function() done = true end)
+		assert(vim.wait(3000, function() return done end), vim.v.errmsg)
+		local indexed = vim.tbl_map(function(task) return task.path end, tasks.get())
+		table.sort(indexed)
+		assert(vim.deep_equal(indexed, vim.tbl_map(vim.fs.normalize, expected)), vim.inspect(indexed))
+	]])
+end
+
 T["listener errors are reported without preventing other listeners"] = function()
 	child.lua([[
 		local notifications = {}

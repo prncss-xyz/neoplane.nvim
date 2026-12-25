@@ -455,7 +455,6 @@ end
 ---the new task the mode prefers. Tasks of the same preference go in task order.
 local function next_item(limit)
 	local active = require("neoplane.terms.artifacts.active")
-	local paths = require("neoplane.terms.artifacts.paths")
 	local occupancy = active.occupancy()
 	local function rank(task)
 		return active.occupies(task.path) and 0 or tier(task, occupancy)
@@ -464,7 +463,7 @@ local function next_item(limit)
 	local best
 	for _, item in
 		ipairs(select_upcoming(function(task)
-			return paths.is_in_project(task.path) and not active.is_busy(task.path) and rank(task) <= last_rank
+			return not active.is_busy(task.path) and rank(task) <= last_rank
 		end))
 	do
 		if best == nil or rank(item.task) < rank(best.task) then

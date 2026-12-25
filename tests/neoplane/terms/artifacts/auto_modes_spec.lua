@@ -1824,34 +1824,26 @@ T["only retirement skips on_failure"] = function()
 	]])
 end
 
-local stored_outside_projects = {}
-for _, mode in ipairs({ "project", "scope", "max" }) do
-	for _, file in ipairs({ "stray.task.md", "task.md" }) do
-		table.insert(stored_outside_projects, { mode, file })
-	end
-end
-
-T["a task file directly in the artifacts directory is never started and stops no mode"] =
-	MiniTest.new_set({ parametrize = stored_outside_projects })
-
-T["a task file directly in the artifacts directory is never started and stops no mode"]["test"] = function(mode, file)
-	child.lua(
-		[[
-		local mode, file = ...
-		write(file)
+T["task files directly in the artifacts directory reach no presence step, merge queue or auto mode"] = function()
+	child.lua([[
+		config.merge = { cmd = "exit 1" }
+		config.task_commands = { { name = "watch", source = "task.md", auto = { "go.txt" }, command = { cmd = "read -r code" } } }
+		write("task.md")
+		write("stray.task.md")
+		write("go.txt")
+		write("mergeable.txt", { string.rep("a", 40) })
+		auto.start()
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
-		select_mode(mode)
+		select_mode("max")
 		expect_running("alpha/one/a/task.md")
-		assert(auto.mode() == mode, vim.inspect(notifications))
 		finish("alpha/one/a/task.md")
 		expect_running("beta/one/b/task.md")
 		finish("beta/one/b/task.md")
 		expect_running()
 		expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
-		assert(auto.mode() == mode and #notifications == 0, vim.inspect(notifications))
-	]],
-		{ mode, file }
-	)
+		assert(#require("neoplane.terms.artifacts.merge_queue").entries(tasks.get()) == 0)
+		assert(auto.mode() == "max" and #notifications == 0, vim.inspect(notifications))
+	]])
 end
 
 local every_mode = { "off", "merge", "project", "scope", "max" }

@@ -8,6 +8,8 @@ A shared artifact repo contains artifact files for every project. It is a common
 
 A simple task can be a simple file. A complex task is a directory containing many files. 
 
+Tasks live inside a project's artifact directory. A task file stored directly in the artifacts directory belongs to no project: it is not indexed as a task, so no panel lists it, it fires no step-level `auto` trigger, it is never queued for a merge and auto mode never starts it. A dependency on such a file is ignored, so it never blocks a task.
+
 The lifecycle of a task can be understood as build system that creates target artifact files from source artifact files. Code change happens as a side effect of this. The configuration determines rules (steps) for these transformations. Most of the time, it will mean launching a terminal prompted to use a skill on the content of the source artifact, but it can be an arbitrary shell command. Steps can be triggered manually or automatically; a terminal started automatically, from the presence of artifact files or by auto mode, starts hidden. A middleware system can be used to wrap the agent in a sandbox or add credential injection. 
 
 Configure `steps` for the ordered task lifecycle and `task_commands` for additional commands with the same schema. Both appear in the step menu, provide templates and artifact names, and can use step-level `auto` triggers. Running a task command does not update the source's `step` or `time` frontmatter. Names must be unique across both lists.

@@ -444,6 +444,7 @@ local function rebuild()
 					end
 				end
 
+				local in_project = #parts > 0
 				local task_file = vim.fs.joinpath(dir, "task.md")
 				local present = {}
 				for path in pairs(directory_files) do
@@ -468,7 +469,7 @@ local function rebuild()
 						block_files[owner][name:sub(#owner + (owner == "" and 1 or 2))] = true
 					end
 				end
-				if directory_files[task_file] then
+				if in_project and directory_files[task_file] then
 					table.insert(candidates, {
 						project = parts[1],
 						branch = parts[#parts],
@@ -483,7 +484,7 @@ local function rebuild()
 				end
 				for path in pairs(directory_files) do
 					local branch = vim.fs.basename(path):match("^(.*)%.task%.md$")
-					if branch then
+					if in_project and branch then
 						local task_parts = vim.deepcopy(parts)
 						table.insert(task_parts, branch)
 						local flat_present = {}

@@ -65,14 +65,6 @@ function M.task_directory(path)
 	return #parts == 1 and vim.fs.joinpath(path, "misc") or path
 end
 
----Whether the file `path` is stored inside a project, rather than directly in the artifacts directory or outside it.
----@param path string
----@return boolean
-function M.is_in_project(path)
-	local parts = parts_under(dirs.artifacts, path)
-	return parts ~= nil and #parts >= 2
-end
-
 ---Scope of the task file `path`, qualified by its project: the first directory below the project, or `misc` when the
 ---task is stored without one.
 ---@param path string
