@@ -209,6 +209,14 @@ local function is_hash(text)
 	return (#text == 40 or #text == 64) and not text:find("%X")
 end
 
+---Whether a merge into `target` is running in `project`. Its command may rebase the target, which Git then lists as
+---checked out in no worktree.
+local function is_merging_into(project, target)
+	return vim.iter(running):any(function(_, entry)
+		return entry.project == project and entry.target == target
+	end)
+end
+
 ---Queue entry of a queued `task`, with the problem that prevents merging it, if any, or the reason this machine
 ---leaves it to another one.
 local function resolve_target(task)
@@ -242,7 +250,7 @@ local function resolve_target(task)
 	end
 	entry.target = target
 	entry.target_cwd = git.worktree(entry.cwd, target)
-	if not entry.target_cwd then
+	if not entry.target_cwd and not is_merging_into(entry.project, target) then
 		return entry, "no worktree has " .. target .. " checked out"
 	end
 	return entry
@@ -250,33 +258,22 @@ end
 
 local function entries_for(tasks)
 	local entries = {}
-	local seen = {}
 	elsewhere = {}
 	for _, task in ipairs(tasks) do
-		if M.is_queued(task.path) then
+		if not running[task.path] and M.is_queued(task.path) then
 			local entry, problem, absent = resolve_target(task)
-			seen[entry.path] = true
-			if running[entry.path] then
-				entry = running[entry.path]
-			elseif absent then
+			if absent then
 				elsewhere[entry.path] = absent
-				entry = nil
 			else
 				if problem and not is_skipped(entry) then
 					skip(entry, problem)
 				end
 				entry.status = is_skipped(entry) and "skipped" or nil
-			end
-			if entry then
 				table.insert(entries, entry)
 			end
 		end
 	end
-	for path, entry in pairs(running) do
-		if not seen[path] then
-			table.insert(entries, entry)
-		end
-	end
+	vim.list_extend(entries, vim.tbl_values(running))
 	for path, key in pairs(skipped) do
 		local mtime = stamp(path)
 		if not mtime or stamp_key(mtime) ~= key then

@@ -735,6 +735,33 @@ T["queue"]["tasks of one project merge in turn while other projects merge in par
 	]])
 end
 
+T["queue"]["a task waits quietly while a running merge has its target or its own worktree in flux"] = function()
+	child.lua([[
+		local first = folder_task("sample", "first")
+		local second = folder_task("sample", "second")
+		index = { first, second }
+		mark(first, nil, 1000)
+		mark(second, nil, 2000)
+		check()
+		assert(#started == 1, vim.inspect(started))
+		local git = require("neoplane.git")
+		local worktree, head = git.worktree, git.head
+		git.worktree = function() end
+		git.head = function(path)
+			assert(path ~= vim.fs.joinpath(projects, "sample", first.branch), "read the HEAD of a merging worktree")
+			return head(path)
+		end
+		check()
+		assert(#started == 1 and #notifications == 0, vim.inspect({ started, notifications }))
+		assert(queue.state(indexed(second)).state == "waiting")
+		git.worktree, git.head = worktree, head
+		started[1].on_success(output(hash))
+		vim.wait(1000, function() return #started == 2 end)
+		assert(#started == 2 and started[2].cwd == vim.fs.joinpath(projects, "sample", second.branch), vim.inspect(started))
+		assert(#errors() == 0, vim.inspect(notifications))
+	]])
+end
+
 T["queue"]["a merge that cannot start is skipped and frees its target"] = function()
 	child.lua([[
 		local one = folder_task("sample", "one")
