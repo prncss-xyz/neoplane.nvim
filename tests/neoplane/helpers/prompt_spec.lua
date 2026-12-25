@@ -218,7 +218,10 @@ local function create_from_selection(keys, status)
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		package.loaded["neoplane.harness"] = {
 			assert_query_command = function() end,
-			create_artifact = function(contents) created = contents end,
+			create_artifact = function(contents, _, _, _, _, on_finish)
+				created = contents
+				on_finish(true)
+			end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
 		vim.ui.select = function(items, _, cb)
