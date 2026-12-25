@@ -586,7 +586,6 @@ function M.unsaved_buffers(worktree_path)
 end
 
 local function move_out_and_close(worktree_path)
-	local debug_worktree = require("neoplane.debug_worktree")
 	local fallback_dir = vim.fs.dirname(worktree_path)
 	local function inside(dir)
 		dir = vim.fs.normalize(dir)
@@ -608,15 +607,9 @@ local function move_out_and_close(worktree_path)
 	end
 	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
 		if belongs_to(bufnr, worktree_path) then
-			debug_worktree.log("delete buffer", bufnr, vim.api.nvim_buf_get_name(bufnr))
-			local ok, err = xpcall(wipe_buffer, debug.traceback, bufnr)
-			debug_worktree.log("  ->", ok and "ok" or ("ERROR " .. err), "valid", vim.api.nvim_buf_is_valid(bufnr))
-			if not ok then
-				error(err, 0)
-			end
+			wipe_buffer(bufnr)
 		end
 	end
-	debug_worktree.snapshot("after delete buffers")
 end
 
 ---True while `vacate_worktree` moves directories and closes buffers, so the task panel ignores the resulting
@@ -647,8 +640,6 @@ end
 --- @param on_success fun(worktree_path: string)|nil
 --- @param force boolean|nil  Remove even with tracked changes or untracked files
 function M.remove_worktree(worktree_path, on_success, force)
-	local debug_worktree = require("neoplane.debug_worktree")
-	debug_worktree.start("remove_worktree", worktree_path)
 	M.vacate_worktree(worktree_path)
 	if vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modifiable and not vim.wo.winfixbuf then
 		vim.cmd.enew()
@@ -659,8 +650,6 @@ function M.remove_worktree(worktree_path, on_success, force)
 	end
 	table.insert(command, worktree_path)
 	run(command, function(removed, result)
-		debug_worktree.log("git worktree remove", removed, result)
-		debug_worktree.snapshot("after git worktree remove")
 		if not removed then
 			vim.notify("Failed to remove worktree: " .. result, vim.log.levels.ERROR)
 			return

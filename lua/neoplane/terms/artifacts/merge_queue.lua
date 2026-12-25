@@ -329,7 +329,6 @@ local function launch(entry, settings)
 	entry.status = "running"
 	running[entry.path] = entry
 	require("neoplane.terms.artifacts.active").add(entry.path, entry.project, entry)
-	require("neoplane.debug_worktree").start("merge", entry.cwd)
 	local unsaved = require("neoplane.git").unsaved_buffers(entry.cwd)
 	if #unsaved > 0 then
 		return fail(entry, "unsaved changes in " .. table.concat(unsaved, ", "))
