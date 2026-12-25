@@ -203,8 +203,8 @@ Reading and writing frontmatter uses the `lyaml` Lua module when it is installed
 | `rooter_patterns` | Names that mark the root of a project, such as `.git`, by preference: the root of a file is the closest parent holding the first name that any parent holds. |
 | `create(path)` | Opens `path` in the current window, whether or not the file exists. Call it as `require("neoplane.config").create(path)` to open a file the same way. |
 | `bdelete(bufnr)` | Closes a file buffer. Optional: the buffer is force-deleted without it. |
-| `browser(url)` | Opens a URL chosen in the terminal panel. |
-| `detect_urls` | Optional. When true, collects the URLs that terminals print, so the terminal panel lists them. |
+| `browser(url)` | Opens a URL chosen in the terminal panel or with `browse()`. |
+| `detect_urls` | Optional. When true, collects the URLs that terminals print, so the terminal panel and `browse()` list them. |
 | `open_files_do_not_replace_types` | Filetypes of windows that are never used to show another file. |
 | `min_runtime` | How many milliseconds a job must run before `exit_policy = "restart"` restarts it; default `0`. |
 | `notify(title, message)` | Shows a notification that a terminal program sends with OSC 777. |
@@ -540,6 +540,7 @@ Each terminal has a number, shown after its name. A count typed before a mapping
 | `toggle_unseen_or_latest(query)` | Shows the terminal whose status changed out of view the longest ago, or toggles the last used one. |
 | `put(query, text, options)` | Sends text, see below. |
 | `toggle_panel(query)`, `raise_panel()` | Toggles the terminal panel for the matching terminals; opens or focuses it with its last query. |
+| `browse()` | Lists the URLs printed by terminals in every directory with `vim.ui.select`, each after its terminal and directory, and opens the chosen one with `browser`. URLs are collected only when `detect_urls` is true. |
 | `has_changed()`, `has_working()` | Whether a terminal has an unseen status change, and whether one is working. |
 
 The last two suit a status line. This function works as a component without loading neoplane:

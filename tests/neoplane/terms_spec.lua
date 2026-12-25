@@ -2496,4 +2496,53 @@ T["failed create notification"]["wipes an input buffer and frees its number"] = 
 	]])
 end
 
+T["browse"] = MiniTest.new_set()
+
+T["browse"]["lists the URLs of terminals in every directory and opens the chosen one"] = function()
+	child.lua([[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
+		root = vim.fn.tempname()
+		vim.fn.mkdir(root, "p")
+		root = vim.uv.fs_realpath(root)
+		local opened = {}
+		require("neoplane").setup({
+			dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = vim.fs.joinpath(root, "artifacts") },
+			rooter_patterns = { ".git" },
+			commands = {},
+			middlewares = {},
+			detect_urls = true,
+			browser = function(url)
+				table.insert(opened, url)
+			end,
+		})
+		local terms = require("neoplane.terms")
+		for _, key in ipairs({ "one", "two" }) do
+			local cwd = vim.fs.joinpath(root, key)
+			vim.fn.mkdir(cwd, "p")
+			local cmd = "echo http://localhost:3000/" .. key .. "; cat"
+			terms.start({ key = key, display_name = key, cmd = cmd, cwd = cwd, hidden = true })
+		end
+
+		local entries = {}
+		vim.ui.select = function(choices, opts, on_choice)
+			entries = vim.tbl_map(opts.format_item, choices)
+			on_choice(choices[#choices])
+		end
+		assert(vim.wait(60000, function()
+			terms.browse()
+			return #entries == 2
+		end, 100), "Timed out")
+
+		result = { entries = entries, opened = opened[#opened], root = root }
+		vim.fn.delete(root, "rf")
+	]])
+
+	local result = child.lua_get("result")
+	assert.same({
+		"○ one:2" .. string.rep(" ", 15) .. " (" .. result.root .. "/one)  —  http://localhost:3000/one",
+		"○ two:3" .. string.rep(" ", 15) .. " (" .. result.root .. "/two)  —  http://localhost:3000/two",
+	}, result.entries)
+	assert.same("http://localhost:3000/two", result.opened)
+end
+
 return T

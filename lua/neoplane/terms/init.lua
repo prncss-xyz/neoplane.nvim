@@ -843,7 +843,7 @@ function M.browse()
 	local choices = {}
 	for _, item in
 		ipairs(history.filter(function(candidate)
-			return candidate.term and candidate.term.url and #candidate.term.url > 0
+			return candidate.term and type(candidate.term.url) == "table"
 		end))
 	do
 		for _, url in ipairs(item.term.url) do
