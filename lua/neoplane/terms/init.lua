@@ -935,7 +935,9 @@ end
 
 function M.restart(query)
 	with_query(query, function(instance, created)
-		if not created then
+		if created then
+			instance.term:focus()
+		else
 			instance.term:restart()
 		end
 	end)

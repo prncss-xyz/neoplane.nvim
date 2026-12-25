@@ -1695,6 +1695,66 @@ T["ending a term"]["a restart that raises because it cannot start reports no oth
 	)
 end
 
+T["ending a term"]["a restart that matches no term starts the job of the one it adds once and shows it"] = function()
+	child.lua([==[
+		local query = { key = "job", cmd = "echo run >> runs; cat", cmd_expanded = true, cwd = dir }
+		local function runs()
+			local file = dir .. "/runs"
+			return vim.fn.filereadable(file) == 1 and #vim.fn.readfile(file) or 0
+		end
+		terms.restart(query)
+		assert(vim.wait(3000, function() return runs() > 0 end, 5), "The job did not start")
+		vim.wait(100)
+		local item = last
+		expect({ runs(), is_running(item), item.term.terminal:is_open() }, { 1, true, true })
+		expect(vim.api.nvim_get_current_buf(), item.term.terminal.bufnr)
+		terms.restart(query)
+		assert(vim.wait(3000, function() return runs() > 1 end, 5), "The job did not restart")
+		vim.wait(100)
+		expect({ runs(), last == item, logged("create"), item.term.terminal:is_open() }, { 2, true, 2, true })
+		item.term:kill()
+		wait_for("detach")
+	]==])
+end
+
+T["ending a term"]["a restart starts the term it adds after its command is resolved"] = function()
+	child.lua([==[
+		local resolve
+		package.loaded["neoplane.templates.slow"] = function(_, done) resolve = done end
+		require("neoplane.config").templates = { "slow" }
+		terms.restart({ key = "job", cwd = dir })
+		vim.wait(50)
+		expect({ last == nil, log }, { true, {} })
+		resolve({ { name = "job", cmd = "echo run >> runs; cat" } })
+		assert(vim.wait(3000, function() return vim.fn.filereadable(dir .. "/runs") == 1 end, 5), "The job did not start")
+		vim.wait(100)
+		expect({ #vim.fn.readfile(dir .. "/runs"), is_running(last), last.term.terminal:is_open() }, { 1, true, true })
+		last.term:kill()
+		wait_for("detach")
+	]==])
+end
+
+T["ending a term"]["a restart reports once that the term it adds cannot start"] = function()
+	child.lua([==[
+		local reasons = {}
+		terms.restart({
+			key = "job",
+			cmd = "cat",
+			cmd_expanded = true,
+			cwd = dir .. "/missing",
+			on_failure = function(code, reason)
+				table.insert(reasons, { code = code, reason = reason })
+			end,
+		})
+		vim.wait(100)
+		assert(#reasons == 1 and reasons[1].code == nil, vim.inspect(reasons))
+		assert(reasons[1].reason:find("expected valid directory", 1, true), reasons[1].reason)
+		expect({ logged("status failure ended"), logged("on_status failure") }, { 1, 1 })
+		expect({ last.term.terminal:has_buffer(), require("neoplane.terms.host").current() == nil }, { false, true })
+		expect(#vim.api.nvim_list_wins(), 1)
+	]==])
+end
+
 T["start"] = MiniTest.new_set()
 
 T["start"]["spawns a hidden query in the background and focuses any other"] = function()

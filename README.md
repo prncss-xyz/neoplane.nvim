@@ -534,7 +534,7 @@ Each terminal has a number, shown after its name. A count typed before a mapping
 | `focus(query)` | Shows a terminal. |
 | `toggle(query)` | Shows a terminal, or hides it when it is shown. |
 | `start(query)` | Starts a new terminal even when one matches. A count is the number to give it. |
-| `restart(query)` | Stops and starts again the job of a terminal. When none matches, it adds one without starting its job, so use `focus` to run a command that has no terminal yet. |
+| `restart(query)` | Stops and starts again the job of a terminal. When none matches, it starts and shows one, as `focus` does. |
 | `run_or_raise(true)` | Selects among running terminals and the commands available here. With `false`, it only lists commands. |
 | `toggle_or_default()` | Toggles the last used terminal, or starts `default_command` when there is none. |
 | `toggle_unseen_or_latest(query)` | Shows the terminal whose status changed out of view the longest ago, or toggles the last used one. |
