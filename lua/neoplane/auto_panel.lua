@@ -129,8 +129,12 @@ local function draw()
 	if agent then
 		header = header .. " (" .. agent .. ")"
 	end
-	table.insert(rows, 1, { text = header, header = true })
-	table.insert(rows, 2, { text = "stalled term: " .. auto.stalled_term(), header = true })
+	table.insert(rows, 1, { text = header, header = true, select = auto.auto_trigger_next })
+	table.insert(
+		rows,
+		2,
+		{ text = "stalled term: " .. auto.stalled_term(), header = true, select = auto.select_stalled_term }
+	)
 	if count == 0 and merge_count == 0 then
 		table.insert(rows, { text = "No upcoming auto steps" })
 	end
@@ -177,7 +181,9 @@ end
 
 local function open_selected()
 	local selected = cursor_row()
-	if selected and selected.task then
+	if selected and selected.select then
+		vim.schedule(selected.select)
+	elseif selected and selected.task then
 		task_actions.open({ selected.task }, function()
 			return true
 		end, selected.task)

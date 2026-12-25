@@ -2276,6 +2276,64 @@ T["the auto panel shows the stalled term policy at once and keeps it when its pi
 	]])
 end
 
+T["open on the auto mode and stalled term lines of the auto panel selects each"] = function()
+	child.lua([[
+		config.auto_panel.keybindings = { ["<CR>"] = "open" }
+		require("neoplane.auto_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		local function lines()
+			return vim.api.nvim_buf_get_lines(panel, 0, -1, false)
+		end
+		local offered, choice
+		vim.ui.select = function(items, _, callback)
+			offered = items
+			callback(choice)
+		end
+		local function press(line, value)
+			offered, choice = nil, value
+			vim.api.nvim_win_set_cursor(0, { line, 0 })
+			vim.fn.maparg("<CR>", "n", false, true).callback()
+			local drained = false
+			vim.schedule(function() drained = true end)
+			assert(vim.wait(1000, function() return drained end))
+		end
+		local function expect_header(...)
+			local expected = { ... }
+			assert(
+				vim.wait(1000, function() return vim.deep_equal(vim.list_slice(lines(), 1, 2), expected) end),
+				vim.inspect(lines())
+			)
+		end
+		press(1, "merge")
+		assert(vim.deep_equal(offered, { "off", "merge", "project", "scope", "max" }), vim.inspect(offered))
+		expect_header("auto mode: merge", "stalled term: keep")
+		press(2, "kill")
+		assert(vim.deep_equal(offered, { "keep", "discount", "kill" }), vim.inspect(offered))
+		expect_header("auto mode: merge", "stalled term: kill")
+		for line = 3, #lines() do
+			press(line, "off")
+			assert(offered == nil, vim.inspect({ line, offered }))
+		end
+	]])
+end
+
+T["a selector accepted from the auto panel filter opens outside insert mode"] = function()
+	child.lua([[
+		config.auto_panel.keybindings = { ["/"] = "filter" }
+		config.filter = { keybindings = { ["<C-n>"] = "next", ["<CR>"] = "accept" } }
+		require("neoplane.auto_panel").toggle()
+		selected = {}
+		vim.ui.select = function(_, opts)
+			table.insert(selected, { opts.prompt, vim.api.nvim_get_mode().mode })
+		end
+	]])
+	child.type_keys("/", "<CR>")
+	child.lua([[assert(vim.wait(1000, function() return #selected == 1 end))]])
+	child.type_keys("/", "<C-n>", "<CR>")
+	child.lua([[assert(vim.wait(1000, function() return #selected == 2 end))]])
+	MiniTest.expect.equality(child.lua_get("selected"), { { "Auto mode: ", "n" }, { "Stalled term: ", "n" } })
+end
+
 local confirmations = {}
 for _, mode in ipairs({ "project", "scope", "max" }) do
 	for _, killer in ipairs({ "keep", "kill" }) do
