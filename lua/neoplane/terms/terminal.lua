@@ -88,7 +88,7 @@ local function handle_exit(terminal, bufnr, job_id, exit_code)
 	if terminal.on_exit then
 		terminal.on_exit(terminal, job_id, exit_code)
 	end
-	if terminal.close_on_exit and terminal.close_on_exit(exit_code) and terminal.bufnr == bufnr then
+	if terminal.bufnr == bufnr and terminal.close_on_exit and terminal.close_on_exit(exit_code) then
 		terminal:close()
 		if vim.api.nvim_buf_is_loaded(bufnr) then
 			vim.api.nvim_buf_delete(bufnr, { force = true })

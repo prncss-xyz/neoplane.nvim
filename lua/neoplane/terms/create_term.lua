@@ -146,6 +146,8 @@ local closes_on_exit = {
 	end,
 }
 
+local deletion_poll_ms = 10
+
 local shutting_down = false
 
 vim.api.nvim_create_autocmd("ExitPre", {
@@ -224,6 +226,38 @@ local function report_failed_end(term, exit_code, reason)
 	end, exit_code, reason)
 end
 
+---The indicator of `:ls` for the terminal of a buffer: "R" until its `TermClose`, even once its process was stopped or has
+---exited, then "F" when the program ended by itself; nil when the buffer closed. The listing starts without a line break when
+---a UI handles the messages (`ext_messages`).
+---@param bufnr integer
+---@return "R"|"F"|nil
+local function terminal_indicator(bufnr)
+	return ("\n" .. vim.fn.execute("ls!")):match("\n *" .. bufnr .. "...([RF])")
+end
+
+---Whether the terminal's buffer lost its terminal, which Neovim closes first when it deletes the buffer. Such a buffer stays
+---when an autocmd that raises stops the deletion.
+---@param terminal neoplane.Terminal
+---@return boolean
+local function has_dead_buffer(terminal)
+	return terminal:has_buffer() and not terminal_indicator(terminal.bufnr)
+end
+
+---Whether Neovim may still be deleting the terminal's buffer, so that deleting it again would raise `E937`: an autocmd is
+---running the event loop. Once none is, the deletion is over or was stopped.
+---@param terminal neoplane.Terminal
+---@return boolean
+local function is_deleting_buffer(terminal)
+	return vim.fn.expand("<stack>") ~= "" and has_dead_buffer(terminal)
+end
+
+---Record that the buffer of `job` closes while it runs, which stops it.
+---@param job neoplane.Job
+local function mark_closing(job)
+	job.closing = true
+	job.stopped = true
+end
+
 ---@class neoplane.TermOpts
 ---@field on_success? fun(output: table) called with an output reader when the job exits with code 0, unless a kill made while that exit is reported calls `on_failure`. When the buffer is deleted before the call, the reader returns the output it held then
 ---@field on_failure? fun(exit_code: integer|nil, reason: string|nil) called when the job ends without success and does not restart: `exit_code` is set on a non-zero exit or a kill, whose status is `killed` rather than `failure` when the job was still running; `reason` is set when the job could not start. A job gets at most one call of `on_success` or `on_failure`
@@ -262,7 +296,18 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		dir = instance.cwd,
 		auto_scroll = opts.auto_scroll,
 		close_on_exit = function(exit_code)
-			return not instance:is_restarting() and closes(exit_code)
+			if instance:is_restarting() or not closes(exit_code) then
+				return false
+			end
+			if not is_deleting_buffer(instance.terminal) then
+				return true
+			end
+			if not instance.follow_up then
+				instance:schedule_follow_up(function()
+					instance.terminal:shutdown()
+				end)
+			end
+			return false
 		end,
 		on_open = function()
 			instance:on_open()
@@ -344,15 +389,6 @@ function Term:register_job(terminal, job_id)
 	return job
 end
 
----The indicator of `:ls` for the terminal of a buffer: "R" until its `TermClose`, even once its process was stopped or has
----exited, then "F" when the program ended by itself; nil when the buffer closed. The listing starts without a line break when
----a UI handles the messages (`ext_messages`).
----@param bufnr integer
----@return "R"|"F"|nil
-local function terminal_indicator(bufnr)
-	return ("\n" .. vim.fn.execute("ls!")):match("\n *" .. bufnr .. "...([RF])")
-end
-
 ---Whether no `TermRequest` is nested in the innermost `TermClose` being handled. Neovim translates the text around the names
 ---of the events in the call stack.
 ---@return boolean
@@ -368,9 +404,10 @@ end
 
 ---Record in the last job what its `TermClose` event says while that is being handled, then return the job. Whatever reads
 ---the state of the job calls this first, since an autocmd that runs before the one of the term can close, kill or restart
----it, or let its exit come first. When such an autocmd of another terminal runs the event loop, a `TermRequest` of this one
----still has the `v:event` of the other, so the event only counts when it matches the state of this terminal. A buffer closed
----meanwhile has no state left; the event is then its own unless a `TermRequest` is being handled.
+---it, or let its exit come first; only `on_exit` reads the state of the buffer instead. When such an autocmd of another
+---terminal runs the event loop, a `TermRequest` of this one still has the `v:event` of the other, so the event only counts
+---when it matches the state of this terminal. A buffer closed meanwhile has no state left; the event is then its own unless
+---a `TermRequest` is being handled.
 ---@return neoplane.Job
 function Term:sync_job()
 	local job = self.job
@@ -378,8 +415,7 @@ function Term:sync_job()
 	if status and tonumber(vim.fn.expand("<abuf>")) == job.bufnr then
 		local indicator = terminal_indicator(job.bufnr)
 		if status == -1 and not indicator then
-			job.closing = true
-			job.stopped = true
+			mark_closing(job)
 		elseif status ~= -1 and (indicator == "F" or not indicator and is_handling_term_close()) then
 			job.exit_status = job.exit_status or status
 		end
@@ -587,15 +623,20 @@ function Term:on_detach()
 	end)
 end
 
----Run `action` on the next tick, after an exit. It replaces the action an earlier exit, kill or restart scheduled, and
----is dropped when a job starts first.
+---Run `action` on the next tick, after an exit, or once the deletion of the buffer is over: an autocmd that runs the event
+---loop meanwhile lets that tick come first. It replaces the action an earlier exit, kill or restart scheduled, and is
+---dropped when a job starts first.
 ---@param action fun()
 ---@param automatic_restart? boolean whether `action` starts again a job that failed by itself
 function Term:schedule_follow_up(action, automatic_restart)
 	local follow_up = { run = action, automatic_restart = automatic_restart == true }
 	self.follow_up = follow_up
-	vim.schedule(function()
+	local function run()
 		if self.follow_up ~= follow_up then
+			return
+		end
+		if is_deleting_buffer(self.terminal) then
+			vim.defer_fn(run, deletion_poll_ms)
 			return
 		end
 		self.follow_up = nil
@@ -603,7 +644,8 @@ function Term:schedule_follow_up(action, automatic_restart)
 			vim.bo[self.terminal.bufnr].modified = false
 		end
 		follow_up.run()
-	end)
+	end
+	vim.schedule(run)
 end
 
 ---Report that no job follows a `detach` sent with `restarting`: the restart failed, or a kill replaced it. A kill of
@@ -662,6 +704,11 @@ function Term:follow_request(terminal, job, exit_code)
 	end)
 end
 
+---Handle the exit of a job. When an autocmd runs the event loop while the buffer of a running job is being deleted, the
+---exit comes before the deletion ends: the buffer is still valid then, but has no terminal.
+---@param terminal neoplane.Terminal
+---@param job_id integer
+---@param exit_code integer
 function Term:on_exit(terminal, job_id, exit_code)
 	if shutting_down then
 		return
@@ -672,7 +719,9 @@ function Term:on_exit(terminal, job_id, exit_code)
 	if job ~= self.job then
 		return
 	end
-	self:sync_job()
+	if has_dead_buffer(self.terminal) then
+		mark_closing(job)
+	end
 	if job.request then
 		self:follow_request(terminal, job, exit_code)
 		return

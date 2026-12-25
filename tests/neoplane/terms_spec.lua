@@ -324,6 +324,24 @@ T["ending a term"] = MiniTest.new_set({
 				end
 				print_lines = "echo one; echo two; "
 				exit_on_hangup = "trap 'exit 0' HUP; " .. print_lines .. "while :; do sleep 0.02; done"
+				function wait_for_exit(item, pause)
+					local job_id = item.term.terminal.job_id
+					for _ = 1, 500 do
+						pause()
+						if item.term.jobs[job_id] == false then return pause() end
+					end
+					error("The job did not exit")
+				end
+				function quit_after(file, code)
+					return "trap 'while ! test -e " .. file .. "; do sleep 0.02; done; exit " .. code .. "' HUP; echo ready; "
+						.. "while :; do sleep 0.02; done"
+				end
+				function allow_exit(file) vim.fn.writefile({}, dir .. "/" .. file) end
+				function wait_until_ready(item)
+					assert(vim.wait(3000, function()
+						return vim.api.nvim_buf_get_lines(item.term.terminal.bufnr, 0, 1, false)[1] == "ready"
+					end, 5))
+				end
 				quit_slowly = "trap 'sleep 0.2; exit 5' HUP; while :; do sleep 0.02; done"
 				exit_with = "read -r code || sleep 1; exit $code"
 				vim.v.errmsg = ""
@@ -1049,40 +1067,258 @@ T["ending a term"]["a restart from an autocmd older than the term is not notifie
 	]==])
 end
 
-T["ending a term"]["a running job whose exit is handled while its buffer closes ends as killed"] = MiniTest.new_set({
-	parametrize = {
-		{ "kill", "keep" },
-		{ "retire", "keep" },
-		{ "wait", "keep" },
-		{ "wait", "restart" },
-	},
-})
-T["ending a term"]["a running job whose exit is handled while its buffer closes ends as killed"]["and dismisses its term"] = function(
-	action,
+local closings = {
+	{ "kill", "keep", { "killed", "on_failure 129" } },
+	{ "retire", "keep", { "killed" } },
+	{ "restart wait kill", "keep", { "idle", "killed", "on_failure 0" } },
+	{ "kill wait restart", "keep", { "killed", "on_failure 129", "idle" } },
+	{ "wait", "keep_on_error", { "killed", "on_success" }, 0 },
+}
+for _, exit_policy in ipairs({ "close", "keep", "restart" }) do
+	for _, wait in ipairs({ "wait", "sleep" }) do
+		vim.list_extend(closings, {
+			{ wait, exit_policy, { "killed", "on_failure 129" } },
+			{ "kill " .. wait, exit_policy, { "killed", "on_failure 129" } },
+			{ "restart " .. wait, exit_policy, { "idle" } },
+		})
+	end
+end
+T["ending a term"]["a running job whose exit is handled while its buffer closes"] =
+	MiniTest.new_set({ parametrize = closings })
+T["ending a term"]["a running job whose exit is handled while its buffer closes"]["ends as killed or restarts"] = function(
+	actions,
+	exit_policy,
+	expected,
+	code
+)
+	child.lua(
+		[==[
+		local actions, exit_policy, expected, code = ...
+		local item, dismissed
+		local run = {
+			kill = function() item.term:kill() end,
+			retire = function() item.term:kill(true) end,
+			restart = function() item.term:restart() end,
+			wait = function() wait_for_exit(item, function() vim.wait(10) end) end,
+			sleep = function() wait_for_exit(item, function() vim.cmd("sleep 10m") end) end,
+		}
+		vim.api.nvim_create_autocmd("TermClose", {
+			once = true,
+			callback = function()
+				for action in vim.gsplit(actions, " ") do run[action]() end
+			end,
+		})
+		local quit_with = code and "trap 'exit " .. code .. "' HUP; while :; do sleep 0.02; done"
+		item = start({ exit_policy = exit_policy, cmd = quit_with })
+		log = {}
+		on_event = function(event)
+			if event.type == "detach" then dismissed = event.dismissed == true end
+		end
+		local job_id = item.term.terminal.job_id
+		close(item)
+		local restarts = expected[#expected] == "idle"
+		expected = vim.tbl_map(function(entry)
+			return ({ killed = "status killed ended", idle = "status idle" })[entry] or entry
+		end, expected)
+		vim.list_extend(expected, restarts and { "detach", "create" } or { "detach" })
+		wait_for(expected[#expected])
+		vim.wait(50)
+		expect(log, expected)
+		expect({ item.status, dismissed }, { restarts and "idle" or "killed", not restarts })
+		expect({ is_listed(item), is_running(item), item.term.terminal.job_id ~= job_id }, { restarts, restarts, restarts })
+	]==],
+		{ actions, exit_policy, expected, code }
+	)
+end
+
+T["ending a term"]["a running job whose exit comes while its buffer closes and another terminal exits"] =
+	MiniTest.new_set({ parametrize = { { "close" }, { "keep" }, { "restart" } } })
+T["ending a term"]["a running job whose exit comes while its buffer closes and another terminal exits"]["ends as killed"] = function(
 	exit_policy
 )
 	child.lua(
 		[==[
-		local action, exit_policy = ...
-		local item, dismissed
+		local item, other, closing, nested
+		local reported = {}
+		on_event = function(event, source)
+			if source == item then table.insert(reported, event.value or event.type) end
+		end
+		vim.api.nvim_create_autocmd("TermClose", {
+			callback = function(event)
+				if event.buf == item.term.terminal.bufnr then
+					closing = true
+					finish(other, 0)
+					wait_for("on_failure 5")
+					closing = false
+				else
+					nested = closing and logged("on_failure 5") == 0
+					allow_exit("closing")
+					wait_for("on_failure 5")
+				end
+			end,
+		})
+		other = start({ key = "other", cmd = exit_with })
+		item = start({ exit_policy = ..., cmd = quit_after("closing", 5) })
+		wait_until_ready(item)
+		close(item)
+		expect(reported, { "killed", "detach" })
+		expect({ nested, logged("on_failure 5"), logged("on_status killed") }, { true, 1, 0 })
+	]==],
+		{ exit_policy }
+	)
+end
+
+T["ending a term"]["the exit of an earlier job while the buffer of the current one closes"] =
+	MiniTest.new_set({ parametrize = { { "close", 5, "on_failure 5" }, { "keep_on_error", 0, "on_success" } } })
+T["ending a term"]["the exit of an earlier job while the buffer of the current one closes"]["is ignored"] = function(
+	exit_policy,
+	code,
+	callback
+)
+	child.lua(
+		[==[
+		local exit_policy, code, callback = ...
+		local dismissed
+		local item = start({
+			exit_policy = exit_policy,
+			cmd = quit_after("first", code),
+			task_path = "/a/task.md",
+			task_project = "alpha",
+		})
+		wait_until_ready(item)
+		local first_job = item.term.terminal.job_id
+		close(item)
+		item.term.terminal.cmd = quit_after("second", code)
+		item.term:focus()
+		wait_until_ready(item)
+		on_event = function(event)
+			if event.type == "detach" then dismissed = event.dismissed end
+		end
 		vim.api.nvim_create_autocmd("TermClose", {
 			once = true,
 			callback = function()
-				if action == "wait" then vim.wait(50) else item.term:kill(action == "retire") end
+				allow_exit("first")
+				assert(vim.wait(1500, function() return item.term.jobs[first_job] == false end, 5))
+				vim.wait(50)
 			end,
 		})
-		item = start({ exit_policy = exit_policy })
 		log = {}
-		on_event = function(event) dismissed = event.dismissed end
-		local job_id = item.term.terminal.job_id
 		close(item)
-		vim.wait(100)
-		local expected = { "status killed ended", "on_failure 129", "detach" }
-		if action == "retire" then table.remove(expected, 2) end
-		expect(log, expected)
-		expect({ item.status, dismissed, item.term.terminal.job_id == job_id }, { "killed", true, true })
+		allow_exit("second")
+		wait_for(callback)
+		vim.wait(50)
+		expect(log, { "status killed ended", "detach", callback })
+		expect({ dismissed, item.term.awaiting_restart, active.has("/a/task.md") }, { true, false, false })
 	]==],
-		{ action, exit_policy }
+		{ exit_policy, code, callback }
+	)
+end
+
+T["ending a term"]["a restart starts when BufWipeout waits after TermClose waited"] = function()
+	child.lua([==[
+		local item
+		vim.api.nvim_create_autocmd("TermClose", {
+			once = true,
+			callback = function()
+				item.term:restart()
+				wait_for_exit(item, function() vim.wait(10) end)
+			end,
+		})
+		vim.api.nvim_create_autocmd("BufWipeout", { once = true, callback = function() vim.wait(50) end })
+		item = start()
+		log = {}
+		close(item)
+		wait_for("create")
+		expect(log, { "status idle", "detach", "create" })
+		assert(is_running(item))
+	]==])
+end
+
+T["ending a term"]["a buffer that stays because an autocmd raised while it was deleted"] = MiniTest.new_set({
+	parametrize = {
+		{ "restart close", "keep", false, 1 },
+		{ "close restart", "keep", false, 1 },
+		{ "close focus kill", "keep", false, 0 },
+		{ "close focus restart", "keep", true, 1 },
+		{ "close", "close", false, 0 },
+	},
+})
+T["ending a term"]["a buffer that stays because an autocmd raised while it was deleted"]["is deleted by the end of the term"] = function(
+	actions,
+	exit_policy,
+	shown,
+	terminal_count
+)
+	child.lua(
+		[==[
+		local actions, exit_policy, shown, terminal_count = ...
+		local item = start({ exit_policy = exit_policy })
+		local bufnr, windows = item.term.terminal.bufnr, #vim.api.nvim_list_wins()
+		vim.api.nvim_create_autocmd("BufUnload", {
+			buffer = bufnr,
+			once = true,
+			callback = function()
+				if exit_policy == "close" then wait_for_exit(item, function() vim.wait(10) end) end
+				error("autocmd failed")
+			end,
+		})
+		local run = {
+			close = function()
+				local ok, err = pcall(close, item)
+				assert(not ok and err:find("autocmd failed"), err)
+				assert(vim.api.nvim_buf_is_valid(bufnr))
+			end,
+			focus = function() wait_for("on_failure 129"); item.term:focus() end,
+			restart = function() item.term:restart() end,
+			kill = function() item.term:kill() end,
+		}
+		for action in vim.gsplit(actions, " ") do run[action]() end
+		vim.wait(3000, function() return not vim.api.nvim_buf_is_valid(bufnr) end, 5)
+		vim.wait(50)
+		local terminals = vim.tbl_filter(function(buffer)
+			return vim.bo[buffer].buftype == "terminal"
+		end, vim.api.nvim_list_bufs())
+		expect({ #terminals, vim.api.nvim_buf_is_valid(bufnr) }, { terminal_count, false })
+		expect({ item.term.terminal:is_open(), #vim.api.nvim_list_wins() - windows }, { shown, shown and 1 or 0 })
+		if actions:find("focus") then
+			assert(vim.v.errmsg:find("E21: .*in function 'startinsert'"), vim.v.errmsg)
+			vim.v.errmsg = ""
+		end
+	]==],
+		{ actions, exit_policy, shown, terminal_count }
+	)
+end
+
+T["ending a term"]["a term whose buffer was deleted while its first job started"] =
+	MiniTest.new_set({ parametrize = { { "during" }, { "after" } } })
+T["ending a term"]["a term whose buffer was deleted while its first job started"]["can restart during or after the deletion"] = function(
+	requested
+)
+	child.lua(
+		[==[
+		local requested = ...
+		local item
+		on_event = function(_, source) item = source end
+		vim.api.nvim_create_autocmd("BufWipeout", {
+			once = true,
+			callback = function()
+				wait_for("on_failure 129")
+				log = {}
+				if requested == "during" then item.term:restart() end
+				vim.wait(50)
+			end,
+		})
+		vim.api.nvim_create_autocmd("TermOpen", {
+			once = true,
+			nested = true,
+			callback = function(event) vim.cmd("bdelete! " .. event.buf) end,
+		})
+		pcall(start, { hidden = false })
+		if requested == "after" then item.term:restart() end
+		wait_for("create")
+		assert(is_running(item))
+	]==],
+		{ requested }
 	)
 end
 
