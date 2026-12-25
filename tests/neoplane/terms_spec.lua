@@ -1425,6 +1425,48 @@ T["ending a term"]["on_success reads the output of a buffer closed by TermClose"
 	]==])
 end
 
+T["ending a term"]["a stopped job whose on_success is not called keeps no output"] = MiniTest.new_set({
+	parametrize = {
+		{ "kill", false },
+		{ "retire", false },
+		{ "retire", true },
+		{ "restart", false },
+		{ "restart", true },
+		{ "kill", false, "bwipeout!" },
+		{ "retire", true, "noautocmd bwipeout!" },
+		{ "restart", true, "bwipeout!" },
+	},
+})
+T["ending a term"]["a stopped job whose on_success is not called keeps no output"]["when its buffer is deleted"] = function(
+	action,
+	with_failure,
+	closed_before_exit
+)
+	child.lua(
+		[==[
+		local action, with_failure, closed_before_exit = ...
+		local opts = { cmd = exit_on_hangup, on_success = read_output }
+		if not with_failure then opts.on_failure = false end
+		local item = start(opts)
+		local bufnr = item.term.terminal.bufnr
+		wait_for_line(bufnr, "two")
+		local job = item.term.job
+		if action == "restart" then
+			item.term:restart()
+		else
+			item.term:kill(action == "retire")
+		end
+		if closed_before_exit ~= vim.NIL then close(item, closed_before_exit) end
+		assert(vim.wait(3000, function()
+			return job.exit_status == 0 and not vim.api.nvim_buf_is_valid(bufnr)
+		end, 5))
+		vim.wait(50)
+		expect({ logged("on_success"), (pcall(job.output.last_line)) }, { 0, false })
+	]==],
+		{ action, with_failure, closed_before_exit or vim.NIL }
+	)
+end
+
 local reports = { "working", "on_status working", "blocked", "on_status blocked" }
 local function after_reports(...)
 	return vim.list_extend(vim.list_slice(reports), { ... })

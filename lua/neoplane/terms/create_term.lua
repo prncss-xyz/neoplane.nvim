@@ -166,6 +166,7 @@ vim.api.nvim_create_autocmd("ExitPre", {
 ---@field result? "success"|"failure"|"killed" how it ended, once reported; nil again when a restart resets the status
 ---@field request? "restart"|"kill" what `Term:restart` or `Term:kill` asked for, until its exit is handled
 ---@field stopped? boolean whether `Term:kill`, `Term:restart` or the deletion of its buffer stopped it
+---@field stopped_on_request? boolean whether `Term:kill` or `Term:restart` stopped it while it ran; its `on_success` is never called then
 ---@field closing? boolean whether its buffer closes, or closed, while it ran or was about to be restarted on request; `on_status` is not called then
 ---@field retired? boolean whether the kill skips `on_failure`
 ---@field outcome_claimed? boolean whether its `on_success` or `on_failure` was called, or its `on_failure` is about to be; a kill does not call `on_failure` then
@@ -380,7 +381,7 @@ function Term:register_job(terminal, job_id)
 	local job = { id = job_id, bufnr = terminal.bufnr, started_at = vim.uv.hrtime() }
 	if self.on_success then
 		job.output = require("neoplane.terms.output").reader(job.bufnr, function()
-			return not job.outcome_claimed and (job.exit_status or 0) == 0
+			return not job.stopped_on_request and not job.outcome_claimed and (job.exit_status or 0) == 0
 		end)
 	end
 	self.job = job
@@ -830,6 +831,7 @@ function Term:end_job()
 		self:follow_request(self.terminal, job, 0)
 	elseif vim.fn.jobwait({ job.id }, 0)[1] == -1 then
 		job.stopped = true
+		job.stopped_on_request = true
 		vim.fn.jobstop(job.id)
 	end
 end
