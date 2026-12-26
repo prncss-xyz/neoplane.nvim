@@ -9,6 +9,15 @@ local T = MiniTest.new_set({
 	},
 })
 
+local function wait_for_mode(mode)
+	assert(
+		vim.wait(1000, function()
+			return child.lua_get("vim.api.nvim_get_mode().mode") == mode
+		end, 20),
+		"Timed out waiting for mode " .. mode
+	)
+end
+
 T["screen status events"] = MiniTest.new_set()
 
 T["screen status events"]["marks unseen changes as seen when focus is regained in view"] = function()
@@ -292,6 +301,18 @@ T["ending a term"] = MiniTest.new_set({
 				end
 				function close(item, command)
 					vim.cmd((command or "bdelete!") .. " " .. item.term.terminal.bufnr)
+				end
+				function close_stopped(item, before_raise)
+					vim.api.nvim_create_autocmd("BufUnload", {
+						buffer = item.term.terminal.bufnr,
+						once = true,
+						callback = function()
+							if before_raise then before_raise() end
+							error("autocmd failed")
+						end,
+					})
+					local ok, err = pcall(close, item)
+					assert(not ok and err:find("autocmd failed"), err)
 				end
 				delete_with = {
 					delete = function(bufnr) vim.api.nvim_buf_delete(bufnr, { force = true }) end,
@@ -1701,23 +1722,28 @@ T["ending a term"]["a buffer that stays because an autocmd raised while it was d
 	child.lua(
 		[==[
 		local actions, exit_policy, shown, terminal_count = ...
-		local item = start({ exit_policy = exit_policy })
+		local item = start({ exit_policy = exit_policy, cmd = print_lines .. "cat; sleep 1" })
 		local bufnr, windows = item.term.terminal.bufnr, #vim.api.nvim_list_wins()
-		vim.api.nvim_create_autocmd("BufUnload", {
-			buffer = bufnr,
-			once = true,
-			callback = function()
-				if exit_policy == "close" then wait_for_exit(item, pause_with.wait) end
-				error("autocmd failed")
-			end,
-		})
+		wait_for_line(bufnr, "two")
 		local run = {
 			close = function()
-				local ok, err = pcall(close, item)
-				assert(not ok and err:find("autocmd failed"), err)
+				close_stopped(item, function()
+					if exit_policy == "close" then wait_for_exit(item, pause_with.wait) end
+				end)
 				assert(vim.api.nvim_buf_is_valid(bufnr))
 			end,
-			focus = function() wait_for("on_failure 129"); item.term:focus() end,
+			focus = function()
+				wait_for("on_failure 129")
+				local job_id = item.term.terminal.job_id
+				local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, true)
+				item.term:focus()
+				vim.wait(50)
+				expect(vim.v.errmsg, "")
+				expect({ item.term.terminal.bufnr, vim.api.nvim_get_current_buf() }, { bufnr, bufnr })
+				expect({ item.term.terminal.job_id, is_running(item), logged("create") }, { job_id, false, 1 })
+				expect(vim.api.nvim_buf_get_lines(bufnr, 0, -1, true), lines)
+				assert(vim.tbl_contains(lines, "two"), vim.inspect(lines))
+			end,
 			restart = function() item.term:restart() end,
 			kill = function() item.term:kill() end,
 		}
@@ -1729,12 +1755,45 @@ T["ending a term"]["a buffer that stays because an autocmd raised while it was d
 		end, vim.api.nvim_list_bufs())
 		expect({ #terminals, vim.api.nvim_buf_is_valid(bufnr) }, { terminal_count, false })
 		expect({ item.term.terminal:is_open(), #vim.api.nvim_list_wins() - windows }, { shown, shown and 1 or 0 })
-		if actions:find("focus") then
-			assert(vim.v.errmsg:find("E21: .*in function 'startinsert'"), vim.v.errmsg)
-			vim.v.errmsg = ""
-		end
 	]==],
 		{ actions, exit_policy, shown, terminal_count }
+	)
+end
+
+T["ending a term"]["focusing a buffer without its terminal that is modifiable enters insert mode"] = function()
+	child.lua([==[
+		local item = start()
+		local bufnr = item.term.terminal.bufnr
+		close_stopped(item)
+		wait_for("on_failure 129")
+		vim.bo[bufnr].modifiable = true
+		item.term:focus()
+	]==])
+	wait_for_mode("i")
+end
+
+T["ending a term"]["a put whose buffer loses its terminal before the delayed insert stays in normal mode"] = function()
+	child.lua([==[
+		item = start()
+		item.term:focus()
+	]==])
+	wait_for_mode("t")
+	child.lua([==[
+		bufnr = item.term.terminal.bufnr
+		local chan_send, stopped = vim.api.nvim_chan_send, false
+		vim.api.nvim_chan_send = function(...)
+			chan_send(...)
+			vim.api.nvim_chan_send = chan_send
+			close_stopped(item)
+			stopped = true
+			vim.api.nvim_set_current_buf(bufnr)
+		end
+		item.term:put("hello", true)
+		vim.wait(100)
+		assert(stopped, vim.v.errmsg)
+	]==])
+	child.lua(
+		[==[expect({ vim.v.errmsg, vim.api.nvim_get_mode().mode, vim.api.nvim_get_current_buf() }, { "", "n", bufnr })]==]
 	)
 end
 

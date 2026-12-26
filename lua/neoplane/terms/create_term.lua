@@ -395,10 +395,11 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 	return instance
 end
 
----Enter terminal mode only if the terminal's buffer is current.
+---Enter terminal or insert mode only if the terminal's buffer is current and accepts it: a buffer without its terminal
+---does so only while it is `modifiable`.
 ---@param terminal neoplane.Terminal
 local function start_insert_in(terminal)
-	if vim.api.nvim_get_current_buf() == terminal.bufnr then
+	if vim.api.nvim_get_current_buf() == terminal.bufnr and (vim.bo.modifiable or not has_dead_buffer(terminal)) then
 		vim.cmd.startinsert()
 	end
 end
