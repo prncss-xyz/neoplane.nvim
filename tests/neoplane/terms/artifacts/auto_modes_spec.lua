@@ -2010,6 +2010,56 @@ T["terms of every origin keep their task active, counted once, until they are re
 	]])
 end
 
+T["an open term panel follows a term without a display name from preparing to started, with its git status"] = function()
+	child.lua([[
+		init("alpha")
+		local hook = vim.fs.joinpath(checkout("alpha"), ".git", "hooks", "post-checkout")
+		vim.fn.writefile({ "#!/bin/sh", "touch untracked" }, hook)
+		vim.fn.setfperm(hook, "rwxr-xr-x")
+		config.git_status_icons.untracked = "?"
+		add("alpha/one/a/task.md")
+		local resume
+		middleware("defer", function(item, continue)
+			resume = function() continue(item) end
+		end)
+		local window = vim.api.nvim_get_current_win()
+		local dir = worktree("alpha/one/a/task.md")
+		local file = vim.fs.joinpath(artifacts, "alpha/one/a/task.md")
+		local definition = {
+			name = "pi",
+			key = "pi",
+			cmd = 'read -r code; exit $code # "' .. file .. '"',
+			cwd = dir,
+			artifact_dir = vim.fs.dirname(file),
+			artifact_source = file,
+		}
+		terms.start(definition, terms.fork(definition))
+		assert(vim.wait(3000, function() return resume ~= nil end), vim.inspect(notifications))
+		terms.raise_panel()
+		local buffer = vim.api.nvim_get_current_buf()
+		vim.api.nvim_set_current_win(window)
+		local function shows(icon, status)
+			local lines = vim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+			for index, line in ipairs(lines) do
+				if vim.startswith(line, icon .. "pi:") and vim.endswith(line, "(" .. status .. ")") then
+					local directory = lines[index - 1]
+					return directory:find(vim.fs.basename(dir), 1, true) ~= nil and vim.endswith(directory, " ?")
+				end
+			end
+			return false
+		end
+		local function expect_row(icon, status)
+			local reached = vim.wait(3000, function() return shows(icon, status) end, 10)
+			assert(reached, vim.inspect({ vim.api.nvim_buf_get_lines(buffer, 0, -1, false), vim.v.errmsg }))
+		end
+		expect_row("◌ ", "preparing")
+		resume()
+		expect_row("○ ", "idle")
+		answer("alpha/one/a/task.md", 0)
+		expect_row("✔ ", "success")
+	]])
+end
+
 each(
 	"a term closed while its restart is pending keeps its task active",
 	{ "restarted", "raised", "reported" },
