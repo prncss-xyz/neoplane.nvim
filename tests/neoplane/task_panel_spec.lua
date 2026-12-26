@@ -568,7 +568,11 @@ T["keeps the focus when the cwd changes to the repo of an opened artifact"] = fu
 end
 
 local vacate_fixture = [[
-	package.loaded["neoplane.terms"] = { kill_in_dir = function() end }
+	package.loaded["neoplane.terms"] = {
+		kill_in_dir = function() end,
+		panel_history = { filter = function() return {} end },
+		subscribe = function() return function() end end,
+	}
 	require("neoplane.config").bdelete = function(bufnr)
 		vim.api.nvim_buf_delete(bufnr, { force = true })
 	end

@@ -84,6 +84,10 @@ local function subscribe(listener)
 	end
 end
 
+---Call `listener` on every term event.
+---@type fun(listener: fun(event: table, item: table)): fun()
+M.subscribe = subscribe
+
 local artifact
 artifact = create_pseudo_terminal(function()
 	artifact.changed = nil
@@ -765,7 +769,8 @@ function M.toggle_unseen_or_latest(query)
 	M.toggle(query)
 end
 
-local panel_history = {
+---Terms a panel lists: those with a directory.
+M.panel_history = {
 	filter = function(filter)
 		return history.filter(function(item)
 			return item.cwd ~= nil and filter(item)
@@ -794,13 +799,13 @@ function M.toggle_panel(query)
 	if selected and selected.toggle_panel then
 		return selected.toggle_panel()
 	end
-	require("neoplane.terms.term_panel").toggle(query, panel_history, subscribe, function(dir)
+	require("neoplane.terms.term_panel").toggle(query, M.panel_history, subscribe, function(dir)
 		M.focus({ cwd = dir, prompt = "Select Command: " })
 	end)
 end
 
 function M.raise_panel()
-	require("neoplane.terms.term_panel").open(panel_history, subscribe, function(dir)
+	require("neoplane.terms.term_panel").open(M.panel_history, subscribe, function(dir)
 		M.focus({ cwd = dir, prompt = "Select Command: " })
 	end)
 end

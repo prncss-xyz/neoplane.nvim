@@ -159,6 +159,10 @@ T["queue"] = MiniTest.new_set({
 					start = function(definition)
 						table.insert(started, definition)
 					end,
+					panel_history = { filter = function() return {} end },
+					subscribe = function()
+						return function() end
+					end,
 				}
 				dirty = {}
 				heads = {}

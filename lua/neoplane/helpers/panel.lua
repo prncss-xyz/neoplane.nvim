@@ -101,8 +101,44 @@ function M.highlight_filter(panel, namespace)
 	return true
 end
 
+---Coalesce calls of the returned `refresh` into one deferred call of `render`. It is also called every minute, after
+---`tick`, to update status ages, until `stop` is called.
+---@param render fun()
+---@param tick? fun()
+---@return fun() refresh
+---@return fun() stop
+function M.refresher(render, tick)
+	local pending = false
+	local function refresh()
+		if pending then
+			return
+		end
+		pending = true
+		text_lock.schedule(function()
+			pending = false
+			render()
+		end)
+	end
+	local timer = assert(vim.uv.new_timer())
+	timer:start(
+		60000,
+		60000,
+		vim.schedule_wrap(function()
+			if tick then
+				tick()
+			end
+			refresh()
+		end)
+	)
+	return refresh, function()
+		timer:stop()
+		timer:close()
+	end
+end
+
 -- panel owns win, buf, rows and transient filter/filter_index fields.
 -- options supplies render(), valid(), same(row, selected), and accept().
+-- With follow_row, cancelling returns to the row the cursor was on rather than to its line.
 function M.open_filter(panel, options)
 	if panel.filter_popup and vim.api.nvim_win_is_valid(panel.filter_popup) then
 		vim.api.nvim_set_current_win(panel.filter_popup)
@@ -111,12 +147,23 @@ function M.open_filter(panel, options)
 	end
 	local render = options.render
 	local original_view = vim.api.nvim_win_call(panel.win, vim.fn.winsaveview)
+	local original_row = options.follow_row and panel.rows[original_view.lnum]
 	local scrolloff = vim.wo[panel.win][0].scrolloff
 	vim.wo[panel.win][0].scrolloff = 0
 	local function restore_panel()
 		vim.wo[panel.win][0].scrolloff = scrolloff
+		local view = vim.deepcopy(original_view)
+		if original_row then
+			for line, row in ipairs(panel.rows) do
+				if options.same(row, original_row) then
+					view.topline = math.max(1, view.topline + line - view.lnum)
+					view.lnum = line
+					break
+				end
+			end
+		end
 		vim.api.nvim_win_call(panel.win, function()
-			vim.fn.winrestview(original_view)
+			vim.fn.winrestview(view)
 		end)
 	end
 	local input = vim.api.nvim_create_buf(false, true)
@@ -178,7 +225,7 @@ function M.open_filter(panel, options)
 		vim.api.nvim_set_current_win(panel.win)
 		render()
 		restore_panel()
-		if accept and selected then
+		if accept and selected and not selected.footer then
 			for line, row in ipairs(panel.rows) do
 				if options.same(row, selected) then
 					vim.api.nvim_win_set_cursor(panel.win, { line, #(row.text:match("^%s*") or "") })

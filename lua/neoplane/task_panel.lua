@@ -1,8 +1,10 @@
 local M = {}
 local panel_utils = require("neoplane.helpers.panel")
 local task_actions = require("neoplane.helpers.task_actions")
+local term_rows = require("neoplane.terms.term_rows")
 local text_lock = require("neoplane.helpers.text_lock")
 
+local format_term = require("neoplane.terms.format_item").format_item(false, false)
 local get_last_file_win = require("neoplane.helpers.win_history").get_last_file_win
 
 local state
@@ -76,8 +78,93 @@ local function merge_marker(task)
 	return "  [merge " .. merge.state .. (merge.reason and ", " .. merge.reason or "") .. "]"
 end
 
-local function create_rows(tasks, statuses, status_names, root_parts)
+local function add_owner(directories, directory, owner)
+	directories[directory] = directories[directory] or {}
+	table.insert(directories[directory], owner)
+end
+
+---Terms listed under each non-flat task, ended ones included, by the task path joined with `/`. A task owns its
+---artifact folder and its worktree, and a term goes to every owner of the deepest artifact folder or checkout holding
+---it, so a checkout with no owner lists its terms nowhere. An unlinked checkout belongs to the tasks whose branch names
+---it. A linked one belongs to the tasks its links select: for a linked file the nearest task folder at or above it, for a
+---linked folder every task folder inside it.
+---@param tasks table[] indexed tasks
+---@param links { get: fun(checkout: string): string[], string[] }
+local function terms_by_task(tasks, links)
+	local items = require("neoplane.terms").panel_history.filter(function()
+		return true
+	end)
+	if #items == 0 then
+		return {}
+	end
+	local paths = require("neoplane.terms.artifacts.paths")
+	local task_owners, branches = {}, {}
+	for _, task in ipairs(tasks) do
+		if not task.flat then
+			local owner = table.concat(task.parts, "/")
+			add_owner(task_owners, vim.fs.normalize(task.cwd), owner)
+			local identity = paths.source(task.path, "task.md")
+			if not identity.default then
+				add_owner(branches, vim.fs.normalize(paths.checkout(identity.project, identity.branch)), owner)
+			end
+		end
+	end
+	local directories = vim.tbl_extend("force", {}, task_owners)
+
+	local function checkout_owners(checkout)
+		local sources, linked = links.get(checkout)
+		if #sources == 0 and #linked == 0 then
+			return branches[checkout] or {}
+		end
+		local owners = {}
+		for _, folder in ipairs(paths.linked_tasks(sources, linked, task_owners)) do
+			vim.list_extend(owners, task_owners[folder])
+		end
+		return owners
+	end
+
+	local function holding(directory)
+		if directories[directory] then
+			return directories[directory]
+		end
+		for parent in vim.fs.parents(directory) do
+			if directories[parent] then
+				return directories[parent]
+			end
+		end
+		return {}
+	end
+
+	local locate = paths.checkout_locator()
 	local result = {}
+	for _, item in ipairs(items) do
+		local directory = vim.fs.normalize(item.term.shell_dir or item.cwd)
+		local checkout = locate(directory)
+		if checkout and not directories[checkout] then
+			directories[checkout] = checkout_owners(checkout)
+		end
+		for _, owner in ipairs(holding(directory)) do
+			add_owner(result, owner, item)
+		end
+	end
+	for _, owned in pairs(result) do
+		term_rows.sort(owned)
+	end
+	return result
+end
+
+local function create_rows(tasks, statuses, status_names, root_parts, terms)
+	local result = {}
+	local listed_terms = {}
+	local function append_terms(owner, group)
+		for _, item in ipairs(terms[owner] or {}) do
+			local row = term_rows.row(item, format_term)
+			row.owner, row.group = owner, group
+			table.insert(listed_terms, row)
+			table.insert(result, row)
+		end
+	end
+	append_terms(table.concat(root_parts, "/"))
 	local mode_statuses = {}
 	for _, status in ipairs(statuses) do
 		mode_statuses[status] = true
@@ -130,7 +217,6 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 						local label = string.rep("  ", depth) .. icon .. " " .. name
 						table.insert(result, {
 							text = label .. merge_marker(task),
-							label = label,
 							status = group.name,
 							broken = group.broken,
 							parts = child_parts,
@@ -140,6 +226,7 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 						})
 					end
 					append_row(child.task)
+					append_terms(table.concat(child_parts, "/"), group.name)
 					if has_children then
 						append(child, depth + 1, child_parts)
 					end
@@ -152,7 +239,6 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 			local label = group.name .. ":"
 			table.insert(result, heading_index, {
 				text = string.format("%s (%d):", group.name, count),
-				label = label,
 				filter_text = label,
 				status = group.name,
 				broken = group.broken,
@@ -162,7 +248,35 @@ local function create_rows(tasks, statuses, status_names, root_parts)
 			})
 		end
 	end
+	term_rows.append_statuses(listed_terms)
 	return result
+end
+
+---Whether two rows show the same thing, whatever their current text.
+local function same_row(row, selected)
+	return row.item == selected.item
+		and row.owner == selected.owner
+		and row.group == selected.group
+		and row.status == selected.status
+		and row.root == selected.root
+		and row.footer == selected.footer
+		and vim.deep_equal(row.parts, selected.parts)
+end
+
+---@return integer?
+local function line_of(previous)
+	for index, row in ipairs(state.rows) do
+		if same_row(row, previous) then
+			return index
+		end
+	end
+end
+
+local function keep_cursor(previous)
+	local line = line_of(previous)
+	if line then
+		vim.api.nvim_win_set_cursor(state.win, { line, vim.api.nvim_win_get_cursor(state.win)[2] })
+	end
 end
 
 local function active_task_line()
@@ -199,18 +313,31 @@ local function draw()
 	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
 		return
 	end
-	state.tasks = leaf_tasks(require("neoplane.terms.artifacts.tasks").get())
+	local previous = state.filter == nil
+		and vim.api.nvim_win_is_valid(state.win)
+		and state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
+	local drawn = state.drawn
+	if drawn and drawn.filter ~= state.filter then
+		drawn = nil
+	end
+	local moved = drawn and state.filter_index ~= drawn.index
+	local selected = drawn and not moved and drawn.row
+	local tasks = require("neoplane.terms.artifacts.tasks").get()
+	state.tasks = leaf_tasks(tasks)
 	local relative_root = assert(vim.fs.relpath(state.artifacts, state.root))
 	local root_parts = relative_root == "." and {} or vim.split(relative_root, "/", { plain = true })
 	local statuses = assert(state.mode_statuses[state.mode], "Unknown task panel mode: " .. state.mode)
 	state.status_names = require("neoplane.terms.artifacts.statuses").order()
-	state.rows = create_rows(state.tasks, statuses, state.status_names, root_parts)
+	state.rows = create_rows(state.tasks, statuses, state.status_names, root_parts, terms_by_task(tasks, state.links))
 	table.insert(state.rows, 1, {
 		text = string.format("%s [%s]", relative_root, state.mode),
 		root = true,
 		folder = state.root,
 	})
-	if #state.rows == 1 then
+	local has_tasks = vim.iter(state.rows):any(function(row)
+		return row.status_heading
+	end)
+	if not has_tasks then
 		table.insert(state.rows, { text = "No artifact tasks" })
 	end
 	state.rows = panel_utils.filter_rows(state.rows, state.filter)
@@ -228,11 +355,18 @@ local function draw()
 	for index, row in ipairs(state.rows) do
 		vim.api.nvim_buf_set_extmark(state.buf, namespace, index - 1, 0, {
 			end_col = #row.text,
-			hl_group = (row.root or row.footer) and "Comment"
+			hl_group = row.highlight
+				or (row.root or row.footer) and "Comment"
 				or (row.status_heading and "DiagnosticWarn")
 				or (row.task and "DiagnosticInfo")
 				or "NeoTreeDirectoryName",
 		})
+	end
+	if previous then
+		keep_cursor(previous)
+	end
+	if selected then
+		state.filter_index = line_of(selected) or state.filter_index
 	end
 	if not panel_utils.highlight_filter(state, namespace) then
 		local line = active_task_line()
@@ -241,6 +375,15 @@ local function draw()
 				line_hl_group = "Visual",
 			})
 		end
+	end
+	state.drawn = nil
+	if state.filter then
+		local row = state.rows[state.filter_index]
+		local chosen = state.filter_index > 1 and (moved or selected and selected.footer)
+		if row.footer and not chosen then
+			row = nil
+		end
+		state.drawn = { filter = state.filter, index = state.filter_index, row = row }
 	end
 end
 
@@ -264,6 +407,9 @@ local function open_selected()
 	local selected = cursor_row()
 	if not selected then
 		return
+	end
+	if selected.item then
+		return selected.item.term:focus()
 	end
 	task_actions.open(state.tasks, function(task)
 		if logical_status(task, state.status_names) ~= selected.status then
@@ -332,9 +478,8 @@ local function filter_panel()
 		valid = function()
 			return state == panel
 		end,
-		same = function(row, selected)
-			return (row.label or row.text) == (selected.label or selected.text) and row.status == selected.status
-		end,
+		same = same_row,
+		follow_row = true,
 		accept = open_selected,
 	})
 end
@@ -344,6 +489,7 @@ function M.toggle()
 		close()
 		return
 	end
+	clear()
 	local config = require("neoplane.config")
 	local width = config.task_panel.width
 	local artifacts = config.dirs.artifacts
@@ -362,6 +508,7 @@ function M.toggle()
 		mode_statuses = mode_statuses,
 		artifacts = artifacts,
 		root = root,
+		links = require("neoplane.terms.artifacts.paths").link_cache(),
 	}
 	local panel = state
 	local file_win = get_last_file_win()
@@ -371,11 +518,32 @@ function M.toggle()
 			render()
 		end
 	end
-	local unsubscribe_tasks = require("neoplane.terms.artifacts.tasks").subscribe(refresh)
+	local unsubscribe_tasks = require("neoplane.terms.artifacts.tasks").subscribe(function()
+		panel.links.forget()
+		refresh()
+	end)
 	local unsubscribe_merges = require("neoplane.terms.artifacts.merge_queue").subscribe(refresh)
+	local schedule_refresh, stop_refresh = panel_utils.refresher(refresh, function()
+		panel.links.forget()
+	end)
+	local term_events = { create = true, focus = true, status = true, cwd = true, detach = true }
+	local unsubscribe_terms = require("neoplane.terms").subscribe(function(event, item)
+		if term_events[event.type] then
+			if event.type ~= "status" and item.cwd then
+				local checkout =
+					require("neoplane.terms.artifacts.paths").checkout_locator()(item.term.shell_dir or item.cwd)
+				if checkout then
+					panel.links.forget(checkout)
+				end
+			end
+			schedule_refresh()
+		end
+	end)
 	state.unsubscribe = function()
 		unsubscribe_tasks()
 		unsubscribe_merges()
+		unsubscribe_terms()
+		stop_refresh()
 	end
 	local operations = vim.tbl_extend("error", task_actions.operations(cursor_row, render), {
 		mergeable = function()

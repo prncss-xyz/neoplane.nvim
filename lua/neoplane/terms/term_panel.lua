@@ -6,6 +6,7 @@ local config = neoterm_config.term_panel
 local ensure_dir = require("neoplane.helpers.ensure_dir").ensure_dir
 local format_item = require("neoplane.terms.format_item").format_item(false, false)
 local get_query_fn = require("neoplane.terms.get_query_fn").get_query_fn
+local term_rows = require("neoplane.terms.term_rows")
 local text_lock = require("neoplane.helpers.text_lock")
 
 local states = {}
@@ -88,10 +89,9 @@ local function release(state)
 		state.unsubscribe_auto()
 		state.unsubscribe_auto = nil
 	end
-	if state.refresh_timer then
-		state.refresh_timer:stop()
-		state.refresh_timer:close()
-		state.refresh_timer = nil
+	if state.stop_refresh then
+		state.stop_refresh()
+		state.stop_refresh = nil
 	end
 	if states[state.tab] == state then
 		states[state.tab] = nil
@@ -137,20 +137,6 @@ local function display_dir(dir)
 		return "~" .. dir:sub(#home + 1)
 	end
 	return dir
-end
-
-local function status_age(term)
-	if not term.status_changed_at then
-		return nil
-	end
-	local minutes = math.floor(os.difftime(os.time(), term.status_changed_at) / 60)
-	if minutes < 1 then
-		return nil
-	end
-	if minutes < 60 then
-		return minutes .. "m"
-	end
-	return math.floor(minutes / 60) .. "h"
 end
 
 local function task_subtitle(dir)
@@ -202,28 +188,9 @@ local function create_rows(items, format, git_statuses, width)
 	local seen_urls = {}
 	local subtitles = {}
 	local function append_items(node)
-		table.sort(node.items, function(a, b)
-			local a_key = a.key or ""
-			local b_key = b.key or ""
-			if a_key ~= b_key then
-				return a_key < b_key
-			end
-			return (a.instance_count or 0) < (b.instance_count or 0)
-		end)
+		term_rows.sort(node.items)
 		for _, item in ipairs(node.items) do
-			local highlight = "NeoTreeFileName"
-			if item.status == "failure" then
-				highlight = "DiagnosticError"
-			elseif item.changed or item.status == "killed" then
-				highlight = "DiagnosticWarn"
-			end
-			table.insert(rows, {
-				instance_count = item.instance_count,
-				item = item,
-				text = format(item),
-				status = item.status,
-				highlight = highlight,
-			})
+			table.insert(rows, term_rows.row(item, format))
 			if item.title then
 				table.insert(rows, {
 					instance_count = item.instance_count,
@@ -290,24 +257,9 @@ local function create_rows(items, format, git_statuses, width)
 	end
 	append(root)
 
-	local status_column = 0
-	for _, row in ipairs(rows) do
-		if row.status then
-			status_column = math.max(status_column, vim.fn.strdisplaywidth(row.text))
-		end
-	end
-	for _, row in ipairs(rows) do
-		if row.status then
-			local padding = status_column - vim.fn.strdisplaywidth(row.text) + 1
-			local age = status_age(row.item.term)
-			local status = age and row.status .. " " .. age or row.status
-			row.text = row.text .. string.rep(" ", padding) .. "(" .. status .. ")"
-		end
-	end
+	term_rows.append_statuses(rows)
 	return rows
 end
-
-local refresh
 
 local git_status_order = { "conflicted", "stashed", "deleted", "renamed", "modified", "staged", "untracked" }
 
@@ -365,7 +317,7 @@ end
 
 local function record_git_status(state, dir, value)
 	state.git_statuses[dir] = { checked_at = os.time(), value = value }
-	refresh(state)
+	state.refresh()
 end
 
 local function update_git_status(state, dir)
@@ -501,17 +453,6 @@ local function render(state)
 	end
 end
 
-refresh = function(state)
-	if state.refresh_pending then
-		return
-	end
-	state.refresh_pending = true
-	text_lock.schedule(function()
-		state.refresh_pending = false
-		render(state)
-	end)
-end
-
 local function focus_selected(state)
 	local row = vim.api.nvim_win_get_cursor(state.win)[1]
 	local selected = state.rows[row]
@@ -626,15 +567,9 @@ local function open(query, history, subscribe, create_in_dir)
 		end,
 	})
 
-	state.refresh_timer = vim.uv.new_timer()
-	state.refresh_timer:start(
-		60000,
-		60000,
-		vim.schedule_wrap(function()
-			refresh(state)
-		end)
-	)
-
+	state.refresh, state.stop_refresh = panel_utils.refresher(function()
+		render(state)
+	end)
 	state.unsubscribe = deps.subscribe(function(event, item)
 		if event.type == "focus" and item then
 			state.focused_instance = item.instance_count
@@ -648,11 +583,11 @@ local function open(query, history, subscribe, create_in_dir)
 			or event.type == "cwd"
 			or event.type == "detach"
 		then
-			refresh(state)
+			state.refresh()
 		end
 	end)
 	state.unsubscribe_auto = require("neoplane.terms.artifacts.auto").subscribe_auto(function()
-		refresh(state)
+		state.refresh()
 	end)
 	render(state)
 end

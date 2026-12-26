@@ -38,7 +38,7 @@ function M.format_item(global, include_title)
 		local res = status_icons[item.status] or default_icon
 		local identifier = item.key .. ":" .. item.instance_count .. (item.changed and "*" or "")
 		res = res .. pad(identifier, 20)
-		if item.display_name ~= item.key then
+		if item.display_name and item.display_name ~= item.key then
 			res = res .. "  \u{2014}  " .. item.display_name
 		end
 		if global then

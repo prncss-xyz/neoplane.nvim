@@ -432,6 +432,8 @@ function Term:register_job(terminal, job_id)
 		end)
 	end
 	self.job = job
+	---@type string? directory the shell of the job is in: where it starts, then what it reports, before rooting
+	self.shell_dir = terminal.dir
 	self.jobs[job_id] = job
 	self.follow_up = nil
 	return job
@@ -580,6 +582,7 @@ function Term:handle_osc(generation, sequence)
 		return
 	end
 	local resolved_dir = project_dir(dir)
+	self.shell_dir = dir
 	self.cwd = resolved_dir
 	self.send({ type = "cwd", value = resolved_dir })
 	-- Leave TermRequest so opening a file can trigger BufRead and FileType autocmds.

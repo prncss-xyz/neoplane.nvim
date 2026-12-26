@@ -621,19 +621,89 @@ function M.checkouts(path)
 	return checkouts(path, links)
 end
 
+---The artifact sources and folders linked to the branch of each checkout, read once until forgotten. `forget` drops
+---one checkout, or every checkout without an argument.
+---@param current_branch? fun(checkout: string): string?
+---@return { get: (fun(checkout: string): string[], string[]), forget: fun(checkout?: string) }
+function M.link_cache(current_branch)
+	local cache = {}
+	return {
+		get = function(checkout)
+			if cache[checkout] == nil then
+				cache[checkout] = { links(checkout, current_branch) }
+			end
+			return unpack(cache[checkout])
+		end,
+		forget = function(checkout)
+			if checkout then
+				cache[checkout] = nil
+			else
+				cache = {}
+			end
+		end,
+	}
+end
+
+---A function giving the checkout under the projects directory that holds a directory: the directory below the project,
+---except that in a direct repository it is one only when it has its own `.git`, the project directory otherwise. Each
+---project is checked for being a direct repository once, and each directory below a direct one for a `.git` once.
+---@return fun(directory: string): string?
+function M.checkout_locator()
+	local direct, own_git = {}, {}
+	return function(directory)
+		local parts = parts_under(dirs.projects, directory)
+		local project = parts and parts[1]
+		if not project then
+			return nil
+		end
+		if direct[project] == nil then
+			direct[project] = M.is_direct_repo(project)
+		end
+		local child = parts[2] and vim.fs.normalize(M.checkout(project, parts[2]))
+		if not direct[project] then
+			return child
+		end
+		if child and own_git[child] == nil then
+			own_git[child] = vim.uv.fs_stat(vim.fs.joinpath(child, ".git")) ~= nil
+		end
+		return own_git[child] and child or vim.fs.normalize(vim.fs.joinpath(dirs.projects, project))
+	end
+end
+
+---Which of `task_folders` the links of a checkout select: for each source the nearest one above it, and every one
+---inside a linked folder.
+---@param sources string[]
+---@param linked_folders string[]
+---@param task_folders table<string, any> keyed by normalized task folder
+---@return string[]
+function M.linked_tasks(sources, linked_folders, task_folders)
+	local selected = {}
+	for _, source in ipairs(sources) do
+		for parent in vim.fs.parents(source) do
+			if task_folders[parent] then
+				selected[parent] = true
+				break
+			end
+		end
+	end
+	for _, folder in ipairs(linked_folders) do
+		for task_folder in pairs(task_folders) do
+			if vim.fs.relpath(folder, task_folder) then
+				selected[task_folder] = true
+			end
+		end
+	end
+	return vim.tbl_keys(selected)
+end
+
 ---`checkouts` for several paths, reading the links of each checkout once. `current_branch` replaces
 ---`M.current_branch`, so the caller can share its own cached branch reads.
 ---@param current_branch? fun(checkout: string): string?
 ---@return fun(path: string): string[]
 function M.checkout_resolver(current_branch)
-	local cache = {}
+	local get_links = M.link_cache(current_branch).get
 	return function(path)
-		return checkouts(path, function(checkout)
-			if cache[checkout] == nil then
-				cache[checkout] = { links(checkout, current_branch) }
-			end
-			return unpack(cache[checkout])
-		end)
+		return checkouts(path, get_links)
 	end
 end
 
