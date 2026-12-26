@@ -342,6 +342,10 @@ T["ending a term"] = MiniTest.new_set({
 						return vim.api.nvim_buf_get_lines(item.term.terminal.bufnr, 0, 1, false)[1] == "ready"
 					end, 5))
 				end
+				function wait_until_launched()
+					while not vim.uv.fs_stat(dir .. "/launched") do vim.uv.sleep(5) end
+				end
+				launch_cat = "touch launched; exec cat"
 				quit_slowly = "trap 'sleep 0.2; exit 5' HUP; while :; do sleep 0.02; done"
 				exit_with = "read -r code || sleep 1; exit $code"
 				vim.v.errmsg = ""
@@ -1290,20 +1294,20 @@ T["ending a term"]["a buffer that stays because an autocmd raised while it was d
 end
 
 T["ending a term"]["a term whose buffer was deleted while its first job started"] =
-	MiniTest.new_set({ parametrize = { { "during" }, { "after" } } })
+	MiniTest.new_set({ parametrize = { { "during" }, { "between" }, { "after" } } })
 T["ending a term"]["a term whose buffer was deleted while its first job started"]["can restart during or after the deletion"] = function(
 	requested
 )
 	child.lua(
 		[==[
 		local requested = ...
-		local item
+		local item, job_id
 		on_event = function(_, source) item = source end
 		vim.api.nvim_create_autocmd("BufWipeout", {
 			once = true,
 			callback = function()
-				wait_for("on_failure 129")
-				log = {}
+				assert(vim.wait(3000, function() return vim.fn.jobwait({ job_id }, 0)[1] ~= -1 end, 5))
+				vim.wait(20)
 				if requested == "during" then item.term:restart() end
 				vim.wait(50)
 			end,
@@ -1311,12 +1315,20 @@ T["ending a term"]["a term whose buffer was deleted while its first job started"
 		vim.api.nvim_create_autocmd("TermOpen", {
 			once = true,
 			nested = true,
-			callback = function(event) vim.cmd("bdelete! " .. event.buf) end,
+			callback = function(event)
+				job_id = vim.bo[event.buf].channel
+				wait_until_launched()
+				vim.cmd("bdelete! " .. event.buf)
+				if requested == "between" then item.term:restart() end
+				vim.wait(50)
+			end,
 		})
-		pcall(start, { hidden = false })
+		start({ hidden = false, cmd = launch_cat })
 		if requested == "after" then item.term:restart() end
-		wait_for("create")
-		assert(is_running(item))
+		assert(vim.wait(3000, function() return logged("create") == 2 end, 5), vim.inspect(log))
+		vim.wait(50)
+		expect({ is_running(item), is_listed(item) }, { true, true })
+		expect({ logged("status failure ended"), logged("on_failure nil"), logged("on_failure 129") }, { 1, 1, 0 })
 	]==],
 		{ requested }
 	)
@@ -1563,7 +1575,7 @@ T["ending a term"]["a job that exits while it starts keeps its outcome"]["and it
 		local item = started_by == "spawn" and start()
 		vim.api.nvim_create_autocmd("TermOpen", {
 			once = true,
-			callback = function() vim.wait(3000, function() return logged("on_failure 3") > 0 end, 5) end,
+			callback = function(event) expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 3000), { 3 }) end,
 		})
 		if item then
 			item.term.terminal.cmd = "exit 3"
@@ -1591,6 +1603,567 @@ T["ending a term"]["a job that exits while it starts keeps its outcome"]["and it
 	]==],
 		{ action, started_by }
 	)
+end
+
+T["ending a term"]["a job that exits while it starts closes its term"] =
+	MiniTest.new_set({ parametrize = { { true }, { false } } })
+T["ending a term"]["a job that exits while it starts closes its term"]["once the start is over"] = function(hidden)
+	child.lua(
+		[==[
+		vim.api.nvim_create_autocmd("TermOpen", {
+			once = true,
+			callback = function(event)
+				expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 3000), { 0 })
+				vim.wait(20)
+			end,
+		})
+		local item = start({ cmd = print_lines .. "exit 0", exit_policy = "close", hidden = ..., on_success = read_output })
+		wait_for("detach")
+		expect(log, { "create", "status success ended", unpack(... and { "on_status success", "on_success", "detach" } or { "on_success", "detach" }) })
+		expect(reads, { { { "one", "two" }, "two" } })
+		expect({ is_listed(item), #vim.api.nvim_list_wins() }, { false, 1 })
+	]==],
+		{ hidden }
+	)
+end
+
+T["ending a term"]["a job that exited while it started keeps its outcome when its buffer closes at once"] = function()
+	child.lua([==[
+		vim.api.nvim_create_autocmd("TermOpen", {
+			once = true,
+			callback = function(event) expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 3000), { 0 }) end,
+		})
+		on_event = function(event, item)
+			if event.type == "create" then
+				close(item)
+			else
+				assert(not event.dismissed)
+			end
+		end
+		start({ cmd = print_lines .. "exit 0", on_success = read_output })
+		wait_for("on_status success")
+		expect(log, { "create", "status success ended", "detach", "on_success", "on_status success" })
+		expect(reads, { { { "one", "two" }, "two" } })
+	]==])
+end
+
+local start_paths = [==[
+		local path, reporting = ...
+		local visible = path:find("visible") ~= nil
+		local exits, reasons = {}, {}
+		local jobstart = vim.fn.jobstart
+		vim.fn.jobstart = function(cmd, opts)
+			local on_exit = opts.on_exit
+			opts.on_exit = function(job_id, code)
+				exits[job_id] = code
+				on_exit(job_id, code)
+			end
+			return jobstart(cmd, opts)
+		end
+		local schedule = vim.schedule
+		vim.schedule = function(callback)
+			schedule(function()
+				local ok, err = pcall(callback)
+				if not ok then vim.v.errmsg = tostring(err) end
+			end)
+		end
+
+		local function start_term(opts)
+			return start(vim.tbl_extend("force", {
+				cmd = "cat",
+				on_success = reporting and function() table.insert(log, "on_success") end or nil,
+				on_failure = reporting and function(code, failure)
+					table.insert(log, "on_failure " .. tostring(code))
+					table.insert(reasons, failure)
+				end,
+			}, opts))
+		end
+
+		local function prepare(cmd)
+			if path == "focus" or path == "deferred focus" or path == "hidden" then
+				return function()
+					return start_term({
+						cmd = path == "deferred focus" and function(callback)
+							vim.schedule(function() callback(cmd) end)
+						end or cmd,
+						hidden = path == "hidden",
+					})
+				end
+			end
+			local automatic = path:find("automatic") ~= nil
+			local item = start_term({ exit_policy = automatic and "restart" or "keep", cmd = automatic and exit_with or "cat" })
+			if visible then item.term:focus() end
+			if path == "refocus" or path == "put" then
+				close(item)
+				vim.wait(1000, function() return exits[item.term.terminal.job_id] end, 5)
+				vim.wait(20)
+			end
+			item.term.terminal.cmd = cmd
+			return function()
+				if automatic then
+					finish(item, 3)
+				elseif path == "refocus" then
+					item.term:focus()
+				elseif path == "put" then
+					item.term:put("text")
+				else
+					item.term:restart()
+				end
+			end, item
+		end
+
+		local function observe(item)
+			local seen = { item = item, events = {} }
+			local function record()
+				local send = seen.item.term.send
+				seen.item.term.send = function(event)
+					table.insert(seen.events, event)
+					send(event)
+				end
+			end
+			if item then
+				record()
+			else
+				on_event = function(event, source)
+					on_event = nil
+					assert(event.type == "create")
+					seen.item = source
+					record()
+				end
+			end
+			function seen.sent(kind, value)
+				return vim.tbl_filter(function(event)
+					return event.type == kind and (not value or event.value == value and event.ended)
+				end, seen.events)
+			end
+			return seen
+		end
+
+		local function logged_failures()
+			return vim.tbl_filter(function(entry) return entry:find("^on_failure") end, log)
+		end
+	]==]
+
+local deleted_starts = {}
+for _, path in ipairs({
+	"focus",
+	"deferred focus",
+	"hidden",
+	"refocus",
+	"put",
+	"automatic restart",
+	"visible automatic restart",
+	"restart",
+	"visible restart",
+}) do
+	for _, event in ipairs({ "TermOpen", "FileType" }) do
+		for _, reporting in ipairs({ true, false }) do
+			table.insert(deleted_starts, { path, reporting, event })
+		end
+	end
+end
+
+T["ending a term"]["a start whose buffer is deleted by an autocmd fails once"] =
+	MiniTest.new_set({ parametrize = deleted_starts })
+T["ending a term"]["a start whose buffer is deleted by an autocmd fails once"]["and can be retried"] = function(
+	path,
+	reporting,
+	event
+)
+	child.lua(start_paths .. [==[
+		local event = select(3, ...)
+		local reason = "Terminal buffer deleted during startup"
+		local function check(order, code)
+			vim.fn.delete(dir .. "/launched")
+			local cmd = order == "wait, delete" and "exit " .. code
+				or "trap 'exit " .. code .. "' HUP; touch launched; while :; do sleep 0.02; done"
+			local act, item = prepare(cmd)
+			local windows, terminals = #vim.api.nvim_list_wins(), 0
+			local failed_job, failed_bufnr
+			local buffers = #vim.api.nvim_list_bufs()
+			local function wait_for_exit_code()
+				assert(vim.wait(3000, function() return exits[failed_job] ~= nil end, 5))
+			end
+			vim.api.nvim_create_autocmd(event, {
+				once = true,
+				pattern = event == "FileType" and "neoplane-terminal" or "*",
+				callback = function(args)
+					terminals = terminals + 1
+					failed_bufnr = args.buf
+					failed_job = vim.bo[args.buf].channel
+					if order == "wait, delete" then
+						wait_for_exit_code()
+					else
+						wait_until_launched()
+					end
+					local ok, err = pcall(vim.api.nvim_buf_delete, args.buf, { force = true })
+					if not ok and event == "TermOpen" then error(err, 0) end
+				end,
+			})
+			local dismissed
+			on_event = function(received)
+				if received.type == "detach" then dismissed = received.dismissed end
+			end
+			log, reasons, last = {}, {}, nil
+			vim.v.errmsg = ""
+			local ok, err = pcall(act)
+			item = item or last
+			assert(vim.wait(3000, function() return failed_job and exits[failed_job] end, 5), "no exit")
+			vim.wait(50)
+
+			local label = vim.inspect({ order = order, code = code, log = log, reasons = reasons, errmsg = vim.v.errmsg })
+			assert(exits[failed_job] == code, label)
+			assert(terminals == 1 and not vim.api.nvim_buf_is_valid(failed_bufnr), label)
+			assert(logged("on_success") == 0 and logged("status success ended") == 0 and logged("status killed ended") == 0, label)
+			assert(logged("on_failure " .. code) == 0, label)
+			if reporting then
+				assert(ok, tostring(err) .. label)
+				assert(vim.deep_equal(reasons, { reason }), label)
+				assert(vim.v.errmsg == "" or vim.v.errmsg == "E813: Cannot close autocmd window", label)
+			else
+				assert((ok and vim.v.errmsg or err):find(reason, 1, true), tostring(err) .. label)
+			end
+			vim.v.errmsg = ""
+			assert(dismissed == (path:find("automatic") and true or nil), label)
+			local first = path == "focus" or path == "deferred focus"
+			assert(logged("create") == (first and 1 or 0), label)
+			assert(#vim.api.nvim_list_wins() == windows - (visible and 1 or 0), label)
+			if path == "hidden" then
+				assert(item == nil, label)
+				expect(log, reporting and { "on_failure nil" } or {})
+				expect(#vim.api.nvim_list_bufs(), buffers)
+				log = {}
+				item = start_term({})
+			else
+				local terminal = item.term.terminal
+				expect({ terminal.bufnr, terminal.job_id, terminal:is_open() }, { nil, nil, false })
+				expect({ logged("status failure ended") }, { (reporting or path:find("automatic")) and 1 or 0 })
+				if first then
+					assert(is_listed(item) and logged("detach") == 0, label)
+				end
+				terminal.cmd = "cat"
+				log = {}
+				assert(item.term:focus())
+				expect({ terminal:is_open(), is_listed(item) }, { true, true })
+			end
+			vim.wait(50)
+			assert(is_running(item))
+			assert(logged("on_failure nil") == 0 and logged("on_failure " .. code) == 0, vim.inspect(log))
+			item.term:kill()
+			wait_for("detach")
+			vim.wait(20)
+		end
+
+		check("delete", 5)
+		check("wait, delete", 0)
+	]==], { path, reporting, event })
+end
+
+local killed_starts = {}
+for _, path in ipairs({ "focus", "refocus", "put", "automatic restart", "restart", "visible restart" }) do
+	for _, reporting in ipairs({ true, false }) do
+		for _, retired in ipairs({ false, true }) do
+			table.insert(killed_starts, { path, reporting, retired })
+		end
+	end
+end
+
+T["ending a term"]["a kill made while a job starts"] = MiniTest.new_set({ parametrize = killed_starts })
+T["ending a term"]["a kill made while a job starts"]["applies once the start is over"] = function(
+	path,
+	reporting,
+	retired
+)
+	child.lua(start_paths .. [==[
+		local retired = select(3, ...)
+
+		local function check(actions, code)
+			vim.fn.delete(dir .. "/launched")
+			local act, item = prepare(code and "exit " .. code or launch_cat)
+			local seen = observe(item)
+			local failed_job, bufnr
+			vim.api.nvim_create_autocmd("TermOpen", {
+				once = true,
+				callback = function(args)
+					item = seen.item
+					bufnr = args.buf
+					failed_job = vim.bo[bufnr].channel
+					if not code then wait_until_launched() end
+					local err
+					for action in vim.gsplit(actions, " ") do
+						if action == "kill" then
+							item.term:kill(retired)
+						elseif action == "restart" then
+							item.term:restart()
+						elseif action == "delete" then
+							local ok, delete_error = pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+							err = not ok and delete_error or err
+						elseif action == "exit" then
+							assert(vim.wait(3000, function() return exits[failed_job] end, 5))
+						elseif action == "wait" then
+							vim.wait(40)
+						else
+							err = "autocmd failed"
+						end
+					end
+					if err then error(err, 0) end
+				end,
+			})
+			log, reasons = {}, {}
+			vim.v.errmsg = ""
+			local ok, err = pcall(act)
+			assert(vim.wait(3000, function() return failed_job and exits[failed_job] end, 5), "no exit")
+			vim.wait(40)
+
+			local label = vim.inspect({ actions, code, log = log, reasons = reasons, events = seen.events, err = err, errmsg = vim.v.errmsg })
+			local failed = actions:find("delete") or actions:find("raise")
+			local expected = {}
+			if reporting and failed then
+				expected = { "on_failure nil" }
+			elseif reporting and not retired then
+				expected = { "on_failure " .. (code or 0) }
+			end
+			assert(vim.deep_equal(logged_failures(), expected), label)
+			assert(logged("on_success") == 0, label)
+			local outcome = failed and "failure" or not code and "killed" or code == 0 and "success" or "failure"
+			for _, value in ipairs({ "killed", "success", "failure" }) do
+				local silent = failed and not reporting and path ~= "automatic restart"
+				assert(#seen.sent("status", value) == (value == outcome and not silent and 1 or 0), value .. label)
+			end
+			if failed and not reporting then
+				local reason = actions:find("delete") and "Terminal buffer deleted during startup" or "autocmd failed"
+				assert((ok and vim.v.errmsg or err):find(reason, 1, true), label)
+			else
+				assert(ok and vim.v.errmsg == "", label)
+			end
+			vim.v.errmsg = ""
+
+			local detaches, restart_failures = seen.sent("detach"), seen.sent("restart_failed")
+			local detached_before = path == "refocus" or path == "put"
+			local restarting = path:find("restart") and path ~= "automatic restart"
+			local ends = restarting and failed and restart_failures or detaches
+			assert(#detaches == (detached_before and failed and 0 or restarting and not failed and 2 or 1), label)
+			assert(#restart_failures == (restarting and failed and 1 or 0), label)
+			if #ends > 0 and not (path == "automatic restart" and actions:find("delete")) then
+				assert((ends[#ends].dismissed == true) == not retired, label)
+			end
+			assert(not is_listed(item) and not vim.api.nvim_buf_is_valid(bufnr) and not item.term.terminal.bufnr, label)
+
+			item.term.terminal.cmd = "cat"
+			log = {}
+			assert(item.term:focus())
+			vim.wait(40)
+			assert(is_running(item) and is_listed(item), label)
+			item.term:kill()
+			wait_for("detach")
+			vim.wait(20)
+		end
+
+		check("kill")
+		check("kill wait")
+		check("kill exit", 0)
+		check("exit kill", 5)
+		check("kill delete")
+		if not retired then
+			check("kill restart")
+			check("restart kill")
+			check("delete kill")
+			check("kill raise")
+		end
+	]==], { path, reporting, retired })
+end
+
+T["ending a term"]["a kill held by an attached first start"] = MiniTest.new_set({
+	parametrize = {
+		{ true, "plain" },
+		{ true, "retired" },
+		{ true, "merging" },
+		{ false, "plain" },
+		{ false, "merging" },
+	},
+})
+T["ending a term"]["a kill held by an attached first start"]["dismisses unless retired or merging when the start raises"] = function(
+	reporting,
+	kind
+)
+	child.lua(start_paths .. [==[
+		local kind = select(3, ...)
+		for _, order in ipairs({ "wait kill", "kill wait" }) do
+			local act = prepare("cat")
+			local seen = observe()
+			vim.api.nvim_create_autocmd("TermOpen", {
+				once = true,
+				callback = function()
+					for action in vim.gsplit(order, " ") do
+						if action == "kill" then
+							seen.item.term:kill(kind == "retired", kind == "merging")
+						else
+							vim.wait(40)
+						end
+					end
+					error("autocmd failed", 0)
+				end,
+			})
+			log = {}
+			local ok, err = pcall(act)
+			vim.wait(40)
+			local label = vim.inspect({ order, log, seen.events, err })
+			assert(ok == reporting and (ok or err:find("autocmd failed", 1, true)), label)
+			assert(vim.deep_equal(logged_failures(), reporting and { "on_failure nil" } or {}), label)
+			local detaches = seen.sent("detach")
+			assert(#detaches == 1 and (detaches[1].dismissed == true) == (kind == "plain"), label)
+			assert(not is_listed(seen.item), label)
+		end
+	]==], { "focus", reporting, kind })
+end
+
+local cleaned_starts = {
+	{ "focus", true, "delete" },
+	{ "focus", true, "raise" },
+	{ "focus", false, "delete" },
+	{ "restart", true, "raise" },
+	{ "restart", false, "raise" },
+	{ "visible restart", true, "raise" },
+}
+
+T["ending a term"]["a request made while a failed start is cleaned up"] =
+	MiniTest.new_set({ parametrize = cleaned_starts })
+T["ending a term"]["a request made while a failed start is cleaned up"]["waits for the failure"] = function(
+	path,
+	reporting,
+	cause
+)
+	child.lua(start_paths .. [==[
+		local cause = select(3, ...)
+		local other = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+
+		local function check(request)
+			if path == "focus" then other:focus() end
+			vim.fn.delete(dir .. "/launched")
+			local act, item = prepare(launch_cat)
+			local seen = observe(item)
+			local result, launches = nil, 0
+			local function make_request()
+				if request == "focus" then
+					result = seen.item.term:focus()
+				else
+					seen.item.term:kill(request == "retire")
+				end
+			end
+			local opened = vim.api.nvim_create_autocmd("TermOpen", {
+				callback = function(args)
+					launches = launches + 1
+					if launches > 1 then return end
+					wait_until_launched()
+					vim.api.nvim_create_autocmd(cause == "delete" and "BufEnter" or "BufWipeout", {
+						buffer = cause == "delete" and other.terminal.bufnr or args.buf,
+						once = true,
+						callback = make_request,
+					})
+					if cause == "delete" then
+						vim.api.nvim_buf_delete(args.buf, { force = true })
+					else
+						error("autocmd failed", 0)
+					end
+				end,
+			})
+			log, reasons = {}, {}
+			vim.v.errmsg = ""
+			local ok, err = pcall(act)
+			vim.wait(60)
+			vim.api.nvim_del_autocmd(opened)
+			item = seen.item
+
+			local label = vim.inspect({ cause, request, log = log, events = seen.events, err = err, errmsg = vim.v.errmsg })
+			local reason = cause == "delete" and "Terminal buffer deleted during startup" or "autocmd failed"
+			if reporting then
+				assert(ok and vim.v.errmsg == "", label)
+			else
+				assert((ok and vim.v.errmsg or err):find(reason, 1, true), label)
+			end
+			vim.v.errmsg = ""
+			assert(vim.deep_equal(logged_failures(), reporting and { "on_failure nil" } or {}), label)
+			assert(#seen.sent("status", "failure") == (reporting and 1 or 0), label)
+			assert(launches == 1 and not item.term.terminal.bufnr, label)
+			local killed = request ~= "focus"
+			if path == "focus" then
+				local detaches = seen.sent("detach")
+				assert(#detaches == (killed and 1 or 0), label)
+				assert(not killed or (detaches[1].dismissed == true) == (request == "kill"), label)
+				assert(is_listed(item) == not killed, label)
+			else
+				local failed = seen.sent("restart_failed")
+				assert(#failed == 1 and (failed[1].dismissed == true) == (request == "kill"), label)
+			end
+			assert(killed or result == false, label)
+
+			assert(item.term:focus())
+			vim.wait(40)
+			assert(is_running(item) and is_listed(item), label)
+			log = {}
+			item.term:kill()
+			wait_for("detach")
+			vim.wait(20)
+		end
+
+		for _, request in ipairs({ "kill", "retire", "focus" }) do
+			check(request)
+		end
+	]==], { path, reporting, cause })
+end
+
+T["ending a term"]["an autocmd that runs when a terminal is first shown"] =
+	MiniTest.new_set({ parametrize = { { "kill" }, { "kill wait" }, { "delete" }, { "raise" } } })
+T["ending a term"]["an autocmd that runs when a terminal is first shown"]["ends its term once"] = function(actions)
+	child.lua(start_paths .. [==[
+		local actions = select(3, ...)
+		local other = require("neoplane.terms.create_term"):new({ cmd = "cat" }, function() end)
+		other:focus()
+		local act = prepare(launch_cat)
+		local launches = 0
+		vim.api.nvim_create_autocmd("TermOpen", {
+			callback = function()
+				launches = launches + 1
+				wait_until_launched()
+			end,
+		})
+		local seen = observe()
+		vim.api.nvim_create_autocmd("BufEnter", {
+			once = true,
+			callback = function(args)
+				for action in vim.gsplit(actions, " ") do
+					if action == "kill" then
+						seen.item.term:kill()
+					elseif action == "delete" then
+						vim.api.nvim_buf_delete(args.buf, { force = true })
+					elseif action == "raise" then
+						error("autocmd failed", 0)
+					else
+						vim.wait(40)
+					end
+				end
+			end,
+		})
+		act()
+		vim.wait(60)
+		local label = vim.inspect({ log, reasons, seen.events })
+		local term = seen.item.term
+		local reason = ({ delete = "Terminal buffer deleted during startup", raise = "autocmd failed" })[actions]
+		assert(vim.deep_equal(logged_failures(), { reason and "on_failure nil" or "on_failure 0" }), label)
+		assert(#seen.sent("detach") == (reason and 0 or 1) and not term.terminal.bufnr, label)
+		assert(#seen.sent("status", "failure") == (reason and 1 or 0) and launches == (reason and 0 or 1), label)
+		if reason then
+			assert(#reasons == 1 and vim.endswith(reasons[1], reason) and not term.terminal.job_id, label)
+			assert(require("neoplane.terms.host").current() == other.terminal, label)
+		end
+
+		log = {}
+		assert(term:focus())
+		vim.wait(40)
+		assert(is_running(seen.item) and is_listed(seen.item) and logged("create") == 1, vim.inspect(log))
+		term:kill()
+		wait_for("detach")
+	]==], { "focus", true, actions })
 end
 
 T["ending a term"]["a restart that cannot start is still notified after its buffer was closed"] = function()

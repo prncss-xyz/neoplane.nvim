@@ -16,6 +16,10 @@ local T = MiniTest.new_set({
 				})
 				Terminal = require("neoplane.terms.terminal")
 				Term = require("neoplane.terms.create_term")
+				launch_cat = "touch " .. root .. ".launched; exec cat"
+				function wait_until_launched()
+					while not vim.uv.fs_stat(root .. ".launched") do vim.uv.sleep(5) end
+				end
 				function wait_for(predicate)
 					assert(vim.wait(5000, predicate, 10), "Timed out")
 				end
@@ -54,7 +58,7 @@ local T = MiniTest.new_set({
 			]])
 		end,
 		post_case = function()
-			child.lua([[vim.fn.delete(root, "rf")]])
+			child.lua([[vim.fn.delete(root, "rf") vim.fn.delete(root .. ".launched")]])
 		end,
 		post_once = child.stop,
 	},
@@ -1610,6 +1614,209 @@ T["a job that cannot start leaves the previously shown terminal in the host"] = 
 		}
 	]])
 	assert.same({ opened = false, window_valid = true, shows_buffer = true, current = true }, child.lua_get("result"))
+end
+
+local deleted_starts = {}
+for _, path in ipairs({ "open", "spawn", "reused spawn" }) do
+	for _, event in ipairs({ "TermOpen", "FileType" }) do
+		for _, reporting in ipairs({ true, false }) do
+			table.insert(deleted_starts, { path, event, reporting })
+		end
+	end
+end
+
+T["a buffer deleted by an autocmd while its job starts"] = MiniTest.new_set({ parametrize = deleted_starts })
+T["a buffer deleted by an autocmd while its job starts"]["fails that start only"] = function(path, event, reporting)
+	child.lua(
+		[==[
+		local path, event, reporting = ...
+		local host = require("neoplane.terms.host")
+		local reason = "Terminal buffer deleted during startup"
+
+		local function expect(expected, actual)
+			assert(vim.deep_equal(actual, expected), vim.inspect({ actual = actual, expected = expected }))
+		end
+
+		local function check(layout, order, code)
+			configure(layout)
+			local shown = Terminal.new({ cmd = "cat" })
+			shown:open()
+			local shown_bufnr, shown_job = shown.bufnr, shown.job_id
+			local calls = {}
+			local function record(name)
+				return function(_, _, exit_code)
+					table.insert(calls, exit_code and name .. " " .. exit_code or name)
+				end
+			end
+			local terminal = Terminal.new({
+				cmd = "exit 7",
+				on_create = record("on_create"),
+				on_open = record("on_open"),
+				on_exit = record("on_exit"),
+				on_start_failure = reporting and function(failure) table.insert(calls, failure) end or nil,
+			})
+			if path == "reused spawn" then
+				terminal:spawn()
+				wait_for(function() return calls[2] == "on_exit 7" end)
+				vim.bo[terminal.bufnr].modified = false
+			end
+			calls = {}
+			vim.fn.delete(root .. ".launched")
+			terminal.cmd = order == "wait, delete" and "exit " .. code
+				or "trap 'exit " .. code .. "' HUP; touch " .. root .. ".launched; while :; do sleep 0.02; done"
+
+			local jobstart = vim.fn.jobstart
+			local exit_status, bufnr
+			vim.fn.jobstart = function(cmd, opts)
+				local on_exit = opts.on_exit
+				opts.on_exit = function(job_id, status)
+					exit_status = status
+					on_exit(job_id, status)
+				end
+				return jobstart(cmd, opts)
+			end
+			local function wait_for_exit() wait_for(function() return exit_status end) end
+			vim.api.nvim_create_autocmd(event, {
+				once = true,
+				pattern = event == "FileType" and "neoplane-terminal" or "*",
+				callback = function(args)
+					bufnr = args.buf
+					if order == "wait, delete" then
+						wait_for_exit()
+					else
+						wait_until_launched()
+					end
+					local ok, err = pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+					if order == "delete, wait" then wait_for_exit() end
+					if not ok and event == "TermOpen" then error(err, 0) end
+				end,
+			})
+			local method = path == "open" and "open" or "spawn"
+			local ok, result = pcall(terminal[method], terminal)
+			vim.fn.jobstart = jobstart
+			wait_for_exit()
+			vim.wait(20)
+
+			expect({ code, false }, { exit_status, vim.api.nvim_buf_is_valid(bufnr) })
+			expect(reporting and { reason } or {}, calls)
+			if reporting then
+				assert(ok and not result, result)
+			else
+				expect({ false, reason }, { ok, result })
+			end
+			expect({}, { terminal.bufnr, terminal.job_id, terminal.window })
+			assert(host.current() == shown and shown.bufnr == shown_bufnr)
+			expect(-1, vim.fn.jobwait({ shown_job }, 0)[1])
+			expect(2, #vim.api.nvim_list_wins())
+
+			calls = {}
+			terminal.cmd = "exit 9"
+			assert(terminal:open())
+			wait_for(function() return #calls == 3 end)
+			vim.wait(20)
+			expect({ "on_create", "on_open", "on_exit 9" }, calls)
+			terminal:shutdown()
+			shown:shutdown()
+		end
+
+		for _, layout in ipairs({ "float", "split" }) do
+			for _, order in ipairs({ "delete", "delete, wait", "wait, delete" }) do
+				for _, code in ipairs({ 0, 5 }) do
+					check(layout, order, code)
+				end
+			end
+		end
+	]==],
+		{ path, event, reporting }
+	)
+end
+
+T["nothing else starts until the start of a deleted buffer has failed"] = function()
+	child.lua([[
+		local starts, failures, nested = 0, {}, {}
+		local terminal = Terminal.new({
+			cmd = launch_cat,
+			on_start_failure = function(reason) table.insert(failures, reason) end,
+		})
+		vim.api.nvim_create_autocmd("TermOpen", {
+			callback = function(event)
+				starts = starts + 1
+				if starts == 1 then
+					wait_until_launched()
+					vim.api.nvim_buf_delete(event.buf, { force = true })
+					nested = { terminal:open(), #failures }
+				end
+			end,
+		})
+		local first = terminal:open()
+		result = { first = first, nested = nested, starts = starts, failures = #failures, retried = terminal:open() }
+	]])
+	assert.same(
+		{ first = false, nested = { false, 0 }, starts = 1, failures = 1, retried = true },
+		child.lua_get("result")
+	)
+end
+
+T["a failed start is reported although restoring the host raises"] = MiniTest.new_set({
+	parametrize = { { "TermOpen", true }, { "TermOpen", false }, { "directory", true } },
+})
+T["a failed start is reported although restoring the host raises"]["and can be retried"] = function(cause, reporting)
+	child.lua(
+		[==[
+		local cause, reporting = ...
+		local schedule = vim.schedule
+		vim.schedule = function(callback)
+			schedule(function()
+				local ok, err = pcall(callback)
+				if not ok then vim.v.errmsg = tostring(err) end
+			end)
+		end
+		local shown = Term:new({ cmd = "cat" }, function() end)
+		shown:focus()
+		local failures, statuses = {}, {}
+		local term = Term:new({
+			cmd = launch_cat,
+			on_failure = reporting and function(code, reason)
+				table.insert(failures, reason)
+				assert(code == nil)
+			end or nil,
+		}, function(event)
+			if event.type == "status" then table.insert(statuses, event.value) end
+		end)
+		vim.api.nvim_create_autocmd("TermOpen", {
+			once = true,
+			callback = function(event)
+				wait_until_launched()
+				vim.api.nvim_buf_delete(event.buf, { force = true })
+			end,
+		})
+		local dir = term.terminal.dir
+		if cause == "directory" then term.terminal.dir = root .. "/missing" end
+		vim.api.nvim_create_autocmd("BufEnter", {
+			buffer = shown.terminal.bufnr,
+			once = true,
+			callback = function() error("BufEnter failed", 0) end,
+		})
+		local buffers = #vim.api.nvim_list_bufs()
+		vim.v.errmsg = ""
+		local ok, result = pcall(term.focus, term)
+		vim.wait(50)
+		local reason = cause == "directory" and "directory" or "Terminal buffer deleted during startup"
+		local label = vim.inspect({ ok, result, failures, statuses, vim.v.errmsg })
+		assert(vim.v.errmsg:find("BufEnter failed", 1, true), label)
+		if reporting then
+			assert(ok and result == false and #failures == 1 and failures[1]:find(reason, 1, true), label)
+			assert(vim.deep_equal(statuses, { "failure" }), label)
+		else
+			assert(not ok and result == reason and #statuses == 0, label)
+		end
+		assert(term.terminal.bufnr == nil and #vim.api.nvim_list_bufs() == buffers, label)
+		vim.api.nvim_clear_autocmds({ event = "TermOpen" })
+		term.terminal.dir = dir
+		assert(term:focus() and vim.fn.jobwait({ term.terminal.job_id }, 0)[1] == -1)
+	]==],
+		{ cause, reporting }
+	)
 end
 
 return T
