@@ -802,10 +802,10 @@ local function real_git()
 			assert(vim.v.shell_error ~= 0)
 			assert(require("neoplane.terms.artifacts.paths").rebase_head(cwd))
 		end
-		function run_until_blocked(cwd, ...)
+		function run_until_blocked(cwd, hook, ...)
 			local control = vim.fn.tempname()
 			vim.fn.mkdir(control, "p")
-			local blocker = vim.fs.joinpath(control, "pre-applypatch")
+			local blocker = vim.fs.joinpath(control, hook)
 			local running, status = vim.fs.joinpath(control, "running"), vim.fs.joinpath(control, "status")
 			vim.fn.writefile({
 				"#!/bin/sh",
@@ -820,12 +820,14 @@ local function real_git()
 				{ env = { GIT_SEQUENCE_EDITOR = blocker } }
 			)
 			assert(vim.wait(5000, function() return vim.uv.fs_stat(running) ~= nil end), "the command did not block")
-			return function(code)
+			local function finish(code)
 				vim.fn.writefile({ tostring(code) }, status .. ".new")
 				assert(vim.uv.fs_rename(status .. ".new", status))
 				local result = job:wait(5000)
-				assert((result.code == 0) == (code == 0), result.stderr)
+				assert((result.code == 0 and result.signal == 0) == (code == 0), vim.inspect(result))
+				return result
 			end
+			return finish, job
 		end
 		function held(task, cwd)
 			local state = queue.state(indexed(task))
@@ -966,7 +968,7 @@ T["queue"]["a rebase of the target whose todo list is being edited holds its tas
 	child.lua([[
 		local feature = marked("sample", "feature")
 		local main = vim.uv.fs_realpath(main_of("sample"))
-		local finish = run_until_blocked(main, "rebase", "-i", "HEAD~1")
+		local finish = run_until_blocked(main, "editor", "rebase", "-i", "HEAD~1")
 		assert(git(main, "symbolic-ref", "HEAD") == "refs/heads/main")
 		index = { feature }
 		check()
@@ -978,12 +980,61 @@ T["queue"]["a rebase of the target whose todo list is being edited holds its tas
 	]])
 end
 
+T["queue"]["an apply rebase of the target holds its tasks before Git records rebase state"] = MiniTest.new_set({
+	parametrize = { { "finish", false }, { "interrupt", false }, { "finish", true } },
+})
+
+T["queue"]["an apply rebase of the target holds its tasks before Git records rebase state"]["uses the latest HEAD reflog"] = function(ending, signature)
+	real_git()
+	child.lua([[
+		local ending, signature = ...
+		local feature = marked("sample", "feature")
+		local main = main_of("sample")
+		local target = vim.fs.joinpath(vim.uv.fs_realpath(projects), "sample", "target")
+		git(main, "switch", "--detach")
+		git(main, "worktree", "add", target, "main")
+		git(target, "config", "core.logAllRefUpdates", "true")
+		local onto = "HEAD~1"
+		if signature then
+			local commit_file = vim.fn.tempname()
+			local commit = git(target, "cat-file", "commit", onto):gsub("\n\n", "\ngpgsig invalid\n\n", 1)
+			vim.fn.writefile(vim.split(commit, "\n"), commit_file)
+			onto = git(target, "hash-object", "-t", "commit", "-w", commit_file)
+			git(target, "config", "log.showSignature", "true")
+		end
+		vim.env.GIT_REFLOG_ACTION = nil
+		local finish, job = run_until_blocked(target, "post-checkout", "rebase", "--apply", "--force-rebase", "--onto", onto, "HEAD~1")
+		local paths = require("neoplane.terms.artifacts.paths")
+		assert(paths.current_branch(target) == nil and not paths.in_apply_rebase(target))
+		if ending == "interrupt" then
+			job:kill(9)
+			assert(finish(1).signal == 9)
+		end
+		index = { feature }
+		check()
+		if ending == "finish" then
+			finish(0)
+		end
+		held(feature, target)
+		assert(#started == 0 and #errors() == 0, vim.inspect({ started, notifications }))
+		if ending == "finish" then
+			poll_until(1)
+			assert(#errors() == 0, vim.inspect(notifications))
+		else
+			git(target, "reset", "--hard", "main")
+			timers[#timers].callback()
+			assert(vim.wait(1000, function() return queue.state(indexed(feature)).state == "skipped" end))
+			assert(#started == 0 and #errors() == 1, vim.inspect({ started, notifications }))
+		end
+	]], { ending, signature })
+end
+
 T["queue"]["a running apply rebase of the target holds its tasks until it ends"] = function()
 	real_git()
 	child.lua([[
 		local feature = marked("sample", "feature")
 		local main = vim.uv.fs_realpath(main_of("sample"))
-		local finish = run_until_blocked(main, "rebase", "--apply", "--force-rebase", "HEAD~1")
+		local finish = run_until_blocked(main, "pre-applypatch", "rebase", "--apply", "--force-rebase", "HEAD~1")
 		index = { feature }
 		check()
 		assert(#started == 0, vim.inspect(started))
@@ -998,7 +1049,7 @@ T["queue"]["a running apply rebase of a task worktree holds its task, which merg
 	real_git()
 	child.lua([[
 		local feature, worktree = marked("sample", "feature")
-		local finish = run_until_blocked(worktree, "rebase", "--apply", "--force-rebase", "HEAD~1")
+		local finish = run_until_blocked(worktree, "pre-applypatch", "rebase", "--apply", "--force-rebase", "HEAD~1")
 		assert(git(worktree, "rev-parse", "HEAD") ~= hash)
 		index = { feature }
 		check()
@@ -1019,7 +1070,7 @@ T["queue"]["a running apply rebase stands in for an absent target until it names
 		git(main, "switch", "--detach")
 		local other = vim.fs.joinpath(vim.uv.fs_realpath(projects), "sample", "unrelated")
 		git(main, "worktree", "add", "-b", "unrelated", other, "main")
-		local finish = run_until_blocked(other, "rebase", "--apply", "--force-rebase", "HEAD~1")
+		local finish = run_until_blocked(other, "pre-applypatch", "rebase", "--apply", "--force-rebase", "HEAD~1")
 		index = { feature }
 		check()
 		held(feature, other)
@@ -1039,7 +1090,7 @@ T["queue"]["an unrelated apply rebase that ends during the lookup does not start
 		git(main, "switch", "--detach")
 		local other = vim.fs.joinpath(vim.uv.fs_realpath(projects), "sample", "unrelated")
 		git(main, "worktree", "add", "-b", "unrelated", other, "main")
-		local finish = run_until_blocked(other, "rebase", "--apply", "--force-rebase", "HEAD~1")
+		local finish = run_until_blocked(other, "pre-applypatch", "rebase", "--apply", "--force-rebase", "HEAD~1")
 		local paths = require("neoplane.terms.artifacts.paths")
 		local in_apply_rebase = paths.in_apply_rebase
 		paths.in_apply_rebase = function(checkout)
@@ -1069,7 +1120,7 @@ T["queue"]["a running git am does not stand in for an absent target"] = function
 		git(main, "switch", "--detach")
 		local other = vim.fs.joinpath(projects, "sample", "unrelated")
 		git(main, "worktree", "add", "--detach", other, "main~1")
-		local finish = run_until_blocked(other, "am", patch)
+		local finish = run_until_blocked(other, "pre-applypatch", "am", patch)
 		index = { feature }
 		check()
 		assert(#started == 0 and queue.state(indexed(feature)).state == "skipped", vim.inspect(started))

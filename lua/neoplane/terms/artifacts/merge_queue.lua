@@ -15,8 +15,8 @@ local M = {}
 ---@field mtime { sec: integer, nsec: integer }
 ---@field status? "running"|"skipped"
 ---@field cwd? string task worktree, not read by `schedule`
----@field target_cwd? string worktree with the target checked out or being rebased, else one whose running apply-backend rebase has yet to record its branch, not read by `schedule`
----@field rebasing? string `cwd` or `target_cwd` when the rebase of that worktree holds the entry, not read by `schedule`
+---@field target_cwd? string worktree with the target checked out or being rebased, else one with signs of an apply-backend rebase whose branch Git has yet to record, not read by `schedule`
+---@field rebasing? string `cwd` or `target_cwd` when a rebase or signs of one hold the entry, not read by `schedule`
 
 ---@class neoplane.MergeState
 ---@field task table

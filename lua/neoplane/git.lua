@@ -888,12 +888,29 @@ local function checked_out(cwd, branch)
 	return path, detached
 end
 
----Worktree of the repository of `cwd` that has `branch` checked out or is rebasing it. Failing that, one in a running
----apply-backend rebase, whose branch Git does not record yet. Nil when there is neither.
+local function unnamed_apply_rebase(cwd)
+	local subject = vim.fn.system({
+		"git",
+		"-C",
+		cwd,
+		"reflog",
+		"show",
+		"-1",
+		"--no-show-signature",
+		"--format=%gs",
+		"HEAD",
+		"--",
+	})
+	local starting = vim.v.shell_error == 0 and vim.startswith(subject, "rebase (start): checkout ")
+	return paths.in_apply_rebase(cwd) or starting
+end
+
+---Worktree of the repository of `cwd` that has `branch` checked out or is rebasing it. Failing that, one with signs
+---of an apply-backend rebase whose branch Git has yet to record. Nil when there is neither.
 ---@param cwd string
 ---@param branch string
 ---@return string? path
----@return boolean? rebasing whether `path` was in a rebase when found, which may have ended since
+---@return boolean? rebasing whether `path` showed signs of a rebase when found
 function M.worktree(cwd, branch)
 	local path, detached = checked_out(cwd, branch)
 	if path then
@@ -904,7 +921,7 @@ function M.worktree(cwd, branch)
 		local head = paths.rebase_head(worktree)
 		if head == "refs/heads/" .. branch then
 			return worktree, true
-		elseif not head and paths.in_apply_rebase(worktree) then
+		elseif not head and unnamed_apply_rebase(worktree) then
 			unnamed = worktree
 		end
 	end
