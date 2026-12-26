@@ -42,7 +42,7 @@ terms.start
   - A job-start error reported as a reason keeps its message but omits the Lua stack traceback.
   - Without `on_failure`, a failed `jobstart` raises, as it always has. A background start deletes its fresh buffer before raising, while a reused buffer stays. A preparing term releases its instance number as the error propagates. When an automatic restart raises, the term first reports `status = "failure"` with `ended = true`. When a restart requested with `Term:restart` raises, the term has already detached and reports only `restart_failed`, and nothing more even when it is killed later.
   - An error that an autocmd, such as `BufEnter` or `BufWinEnter`, raises while `Terminal:open` first shows the new buffer fails the start before any job is launched. With `on_failure`, it is reported as any other failed start (below) and can be retried. Without it, the start raises and leaves the empty buffer, which the next `open` shows without starting a job.
-  - With `on_failure`, when the job that a preparing term starts at once (a `hidden` query, as auto mode and merges make, or `prepare`) cannot start, `Term:new` returns `nil, reason` without reporting it, the instance number is freed, the host and every window stay as they were, and the start ends as an abandoned start (below).
+  - With `on_failure`, when the job that a preparing term starts at once (a `hidden` query, as auto mode makes, or `prepare`) cannot start, `Term:new` returns `nil, reason` without reporting it, the instance number is freed, the host and every window stay as they were, and the start ends as an abandoned start (below).
   - For any other start with `on_failure`, `start` returns false. A fresh terminal shuts down and clears `bufnr`, so the next `open` or restart retries with a fresh buffer and, once the job starts, reports `create`, since the failure ended the term. The host shows again the item it showed before (`Terminal:open`), and the term reports `status = "failure"` then `on_failure(nil, reason)`. `Terminal:open` and `Term:focus` return false, and `Term:put` sends nothing. An automatic restart that cannot start preserves the exited buffer and reports the same way. Killing the term afterwards reports no other status and does not call `on_failure` again.
 - **Buffer deleted while a job starts:** when an autocmd (`TermOpen`, or `FileType neoplane-terminal`, or one that runs when the terminal is first shown, such as `BufEnter`) deletes the buffer before `Terminal` calls `on_create`, the start fails with the reason `Terminal buffer deleted during startup`, whatever exit code the job ends with.
   - It follows "Start failure" above, with two differences. A reused buffer is gone too, so the next start creates one. Without `on_failure`, `Terminal:open` also cleans up before it raises: the host shows again the item it showed before, and the term has no buffer or job. The job reports nothing more, not even its exit.
@@ -88,3 +88,34 @@ terms.start
   - `host.show(item)` reuses the host window when it displays the shown item (which loses `window`), otherwise opens one. Either way it moves the cursor into the host window.
   - `host.hide()` closes the host window, or blanks it when closing would exit the editor. An item whose window closes by other means, or whose buffer is deleted, is hidden too.
   - `Terminal:shutdown` hides the host only when this terminal is the one shown, then deletes its buffer.
+
+## Workflow terms
+
+A query with a `workflow` function (`lua/neoplane/terms/workflow_term.lua`) starts a term without a terminal: a read-only buffer showing what the workflow writes and runs. The merge queue and `tag = "rebase"` steps start one.
+
+```
+terms.start
+  └─ make_item                                       no command resolution; confirm prompt, worktree and middlewares as above
+     └─ create_and_notify ─▶ workflow_term.create    history "create" event
+        ├─ term:focus                                unless the query is hidden
+        └─ run ─▶ item.workflow(console)             "working", then a vim.async task; console.run ─▶ jobstart
+```
+
+- **Before the term exists**, a start fails as any other one: see "Abandoned start" and "Raised error" above. No process is started by then, so there is no failed job start.
+- **A term that cannot be shown**, such as with an invalid `terminal` option or an autocmd that raises, never runs its workflow. The host shows the item it displayed before again, as after a failed job start, unless another one took its place. The buffer is wiped, the term sends `detach` without any status, and the start fails with a "Raised error" as above, reported once. An error raised by one of these steps is dropped and does not stop the others.
+- **End:** a workflow that raises fails, including when one of its processes cannot start. The term reports `success`, `failure` or `killed` with `ended = true`, closes as its `exit_policy` says (`restart` stays), then calls `on_success(output)` or `on_failure(1, reason)` once. Without `on_failure`, a failure notifies the reason, and a kill nothing.
+- **Kill:** `Term:kill` hides the term and stops the process `console.run` waits for, or refuses the next one. Work outside `console.run` goes on to its end, so a kill never leaves it half done, and the outcome is `success` when nothing else had to run. The task stays busy until then, and the term goes away afterwards, whatever its `exit_policy`. Its `detach` carries `dismissed` as for a terminal.
+- **Closing the buffer** by deleting, wiping or unloading it is a kill. The item stays listed until the workflow ends, and showing it does nothing.
+- **No restart and no input:** `Term:restart` and `Term:put` do nothing. Run the step or approve the merge again instead.
+
+## Rebase and merge workflow
+
+`lua/neoplane/terms/artifacts/rebase_workflow.lua` owns Git and the agent; the merge queue owns approval, scheduling, the skipped state and `merged.txt`, which it writes between `merge` and `cleanup`.
+
+- **Processes:** the rebase, the agent and the commit go through `console.run`, so they are shown and a kill stops them. The other Git commands are silent and not interrupted.
+- **Fast-forward:** `index.lock` and a prepared `git update-ref` transaction, which locks HEAD and the target branch, are held from before the last check of the branch, commit and files until the refs moved. The files and a copy of the index are updated in between, then the copy replaces the index. When `read-tree` stops partway or anything later fails, the index is put back, then the files the update wrote: those missing or with the content of the new commit. Any other file was written by someone else and stays. The error names what still differs, also when a file cannot be written back. When Git cannot compare the files, such as with a failing clean filter, only the missing ones are written back, and the error names every other changed path. `read-tree` replaces ignored files without notice, so a check just before it refuses any untracked or ignored file where the task adds one.
+- **Submodules:** the target moves to the submodule commit of the task, but its checkout of the submodule stays, as after `git merge`, even with `submodule.recurse`. The target is then dirty until `git submodule update`, which holds the next merge.
+- **Worktree with submodules:** `cleanup` first removes the worktree without `--force`. Only when that fails and the worktree has submodule repositories does it use `--force`, once `require_disposable` found nothing to lose. Git does not check again, so what is written between that check and the removal is lost.
+- **Remote branch:** `cleanup` deletes only the remote branch with the name of the task branch, with a lease, when its commit was once the tip of the local branch or is contained in the approved commit. It never deletes an upstream with another name, whatever it holds. It returns a message for each branch it kept because of its name or because the merge target tracks it, which the merge queue notifies. A branch kept because it has unknown commits is a failure of the cleanup, shown as a warning.
+- **Exit:** `VimLeavePre` waits up to 10 seconds for a running fast-forward and the `record` callback of `merge`, which writes `merged.txt`. No other fast-forward starts by then, and auto mode starts no merge or step once `v:exiting` is set. Everything else is interrupted.
+- **Adapters:** an agent module that can resolve conflicts has `headless(opts)`, which returns its command line. `opts` holds the launch options, `prompt`, `git_dirs` (what staging writes to outside the worktree) and `sandbox`.

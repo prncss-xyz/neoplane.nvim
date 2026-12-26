@@ -1,7 +1,25 @@
+local function add_model(cmd, opts)
+	if opts.provider then
+		vim.list_extend(cmd, { "--provider", opts.provider })
+	end
+	if opts.model then
+		vim.list_extend(cmd, { "--model", opts.model })
+	end
+	if opts.effort then
+		vim.list_extend(cmd, { "--thinking", opts.effort })
+	end
+end
+
 return {
 	writable_dirs = { vim.env.PI_CODING_AGENT_DIR or "~/.pi/agent" },
 	osc_status = true,
 	skill = "/skill:%s",
+	headless = function(opts)
+		local cmd = { "pi", "--print", "--no-session" }
+		add_model(cmd, opts)
+		table.insert(cmd, opts.prompt)
+		return cmd
+	end,
 	builder = function(opts)
 		local cmd = { "pi" }
 		if opts.resume and not opts.title then
@@ -34,15 +52,7 @@ return {
 		elseif opts.title then
 			vim.list_extend(cmd, { "--name", opts.title })
 		end
-		if opts.provider then
-			vim.list_extend(cmd, { "--provider", opts.provider })
-		end
-		if opts.model then
-			vim.list_extend(cmd, { "--model", opts.model })
-		end
-		if opts.effort then
-			vim.list_extend(cmd, { "--thinking", opts.effort })
-		end
+		add_model(cmd, opts)
 		if opts.prompt then
 			table.insert(cmd, opts.prompt)
 		end

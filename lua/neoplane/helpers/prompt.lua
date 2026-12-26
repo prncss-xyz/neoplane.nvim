@@ -196,8 +196,8 @@ function M.create_artifact_file(filename, task)
 end
 
 ---After confirmation, mark a task mergeable at the commit checked out in its checkout: write that hash to
----`mergeable.txt` in the task's artifact directory. Does nothing when the task is already mergeable at that hash, and
----refuses with an error while the checkout is in a rebase.
+---`mergeable.txt` in the task's artifact directory. A skipped merge can be approved again at the same hash.
+---Refuses with an error while the checkout is in a rebase.
 ---@param task table? Folder task of the task panel; the task of the current checkout when absent.
 function M.mark_mergeable(task)
 	local paths = require("neoplane.terms.artifacts.paths")
@@ -213,15 +213,19 @@ function M.mark_mergeable(task)
 	if not checkout then
 		return
 	end
-	if paths.rebase_head(checkout) or paths.in_apply_rebase(checkout) then
+	if paths.in_rebase(checkout) then
 		vim.notify("Cannot mark mergeable during a rebase of " .. checkout, vim.log.levels.ERROR)
 		return
 	end
 	local path = vim.fs.joinpath(directory, "mergeable.txt")
 	local hash = require("neoplane.git").head(checkout)
 	if vim.uv.fs_stat(path) and vim.trim(vim.fn.readfile(path)[1] or "") == hash then
-		vim.notify(path .. " already holds " .. hash, vim.log.levels.WARN)
-		return
+		local task_path = vim.fs.joinpath(directory, "task.md")
+		local state = require("neoplane.terms.artifacts.merge_queue").state({ path = task_path })
+		if not state or state.state ~= "skipped" then
+			vim.notify(path .. " already holds " .. hash, vim.log.levels.WARN)
+			return
+		end
 	end
 	require("neoplane.helpers.confirm")(
 		"Mark current task as mergeable at " .. hash:sub(1, 7) .. "?",

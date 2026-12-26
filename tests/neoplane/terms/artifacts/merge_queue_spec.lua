@@ -134,10 +134,9 @@ T["settings default to 4 parallel merges and a 30 s poll, and take configured va
 		local queue = require("neoplane.terms.artifacts.merge_queue")
 		local settings = queue.settings()
 		assert(settings.max_parallel == 4 and settings.poll_interval == 30000, vim.inspect(settings))
-		assert(settings.cmd == nil and not queue.enabled())
-		config.merge = { cmd = "merge", max_parallel = 2, poll_interval = 1000 }
+		config.merge = { max_parallel = 2, poll_interval = 1000 }
 		settings = queue.settings()
-		assert(settings.max_parallel == 2 and settings.poll_interval == 1000 and queue.enabled(), vim.inspect(settings))
+		assert(settings.max_parallel == 2 and settings.poll_interval == 1000, vim.inspect(settings))
 	]])
 end
 
@@ -195,7 +194,6 @@ T["queue"] = MiniTest.new_set({
 					tasks = {},
 					steps = {},
 					merge = {
-						cmd = { "merge", "{target_branch}", "{branch}", "{message}", "{cwd}", "{unknown}" },
 						poll_interval = 500,
 						on_success = function(vars, output)
 							table.insert(successes, { vars = vars, output = output })
@@ -268,8 +266,20 @@ T["queue"] = MiniTest.new_set({
 				function check()
 					auto.check(tasks.get())
 				end
-				function output(line)
-					return { last_line = function() return line end }
+				local workflow = {
+					merge = function(opts, _, record)
+						assert(opts.approved == hash and opts.target_cwd == vim.fs.joinpath(vim.fs.dirname(opts.cwd), opts.target_branch))
+						record(hash)
+						return hash
+					end,
+					cleanup = function() return {}, {} end,
+				}
+				package.loaded["neoplane.terms.artifacts.rebase_workflow"] = workflow
+				function success(definition)
+					local output = { last_line = function() return "workflow output" end }
+					definition.workflow(function() end)
+					definition.on_success(output)
+					return output
 				end
 				hash = string.rep("a", 40)
 				function errors()
@@ -282,7 +292,7 @@ T["queue"] = MiniTest.new_set({
 	},
 })
 
-T["queue"]["mergeable starts the merge command without a prompt, and success records the hash"] = function()
+T["queue"]["mergeable starts the workflow without a prompt, and success records the hash"] = function()
 	child.lua([[
 		local feature = folder_task("sample", "feature")
 		vim.fn.writefile({ "Did it." }, vim.fs.joinpath(feature.cwd, "implementation.md"))
@@ -297,14 +307,11 @@ T["queue"]["mergeable starts the merge command without a prompt, and success rec
 		assert(definition.confirm == nil and definition.hidden and definition.exit_policy == "keep_on_error", vim.inspect(definition))
 		assert(definition.cwd == worktree, definition.cwd)
 		assert(vim.deep_equal(vacated, { { path = worktree, started = 0 } }), vim.inspect(vacated))
-		assert(vim.deep_equal(definition.cmd, {
-			"merge", "main", feature.branch, "feat(scope): feature\n\nDid it.", worktree, "{unknown}",
-		}), vim.inspect(definition.cmd))
+		assert(type(definition.workflow) == "function")
 		assert(queue.state(indexed(feature)).state == "running")
 		check()
 		assert(#started == 1, vim.inspect(started))
-		local result = output(hash)
-		definition.on_success(result)
+		local result = success(definition)
 		assert(vim.deep_equal(vim.fn.readfile(vim.fs.joinpath(feature.cwd, "merged.txt")), { hash }))
 		assert(#successes == 1 and successes[1].output == result, vim.inspect(successes))
 		assert(vim.deep_equal(successes[1].vars, {
@@ -341,7 +348,7 @@ T["queue"]["a merge that ends while a buffer detaches calls on_success and refre
 		local detaching = vim.api.nvim_create_buf(false, true)
 		vim.api.nvim_buf_attach(detaching, false, {
 			on_detach = function()
-				started[1].on_success(output(hash))
+				success(started[1])
 				assert(#successes == 1)
 				vim.wait(50)
 			end,
@@ -410,7 +417,7 @@ T["queue"]["while a buffer detaches"]["a merge waits until that is over and star
 				dirty[held_main] = nil
 				timers[1].callback()
 			end,
-			["the end of another merge"] = function() started[1].on_success(output(hash)) end,
+			["the end of another merge"] = function() success(started[1]) end,
 		}
 		local due = source == "the end of another merge" and { feature.path } or { held.path }
 		if source == "all of them" then due = { feature.path, held.path } end
@@ -474,25 +481,25 @@ T["queue"]["while a buffer detaches"]["the merge to start is chosen once that is
 	)
 end
 
-T["queue"]["a non-hash last line or a failed exit skips until mergeable is touched"] = function()
+T["queue"]["a failed workflow skips until mergeable is touched"] = function()
 	child.lua([[
 		local feature = folder_task("sample", "feature")
 		index = { feature }
 		mark(feature, nil, 1000)
 		check()
-		started[1].on_success(output("No changes to merge."))
+		started[1].on_failure(1, "Could not resolve conflicts")
 		assert(queue.state(indexed(feature)).state == "skipped")
 		assert(vim.uv.fs_stat(vim.fs.joinpath(feature.cwd, "merged.txt")) == nil)
-		assert(#errors() == 1 and errors()[1].message:find("not a commit hash", 1, true), vim.inspect(notifications))
+		assert(#errors() == 1 and errors()[1].message:find("Could not resolve conflicts", 1, true), vim.inspect(notifications))
 		vim.wait(50)
 		check()
 		assert(#started == 1, vim.inspect(started))
 		assert(vim.uv.fs_utime(vim.fs.joinpath(feature.cwd, "mergeable.txt"), 2000, 2000))
 		check()
 		assert(#started == 2, vim.inspect(started))
-		started[2].on_failure(1)
+		started[2].on_failure(1, "failed")
 		assert(queue.state(indexed(feature)).state == "skipped")
-		assert(#errors() == 2 and errors()[2].message:find("code 1", 1, true), vim.inspect(notifications))
+		assert(#errors() == 2 and errors()[2].message:find("failed", 1, true), vim.inspect(notifications))
 		vim.wait(50)
 		check()
 		assert(#started == 2 and #successes == 0, vim.inspect(started))
@@ -572,17 +579,14 @@ T["queue"]["flat tasks are never queued"] = function()
 	]])
 end
 
-T["queue"]["merges run only with merge.cmd and only in the lock holder"] = function()
+T["queue"]["merges run without merge settings but only in the lock holder"] = function()
 	child.lua([[
 		local feature = folder_task("sample", "feature")
 		index = { feature }
 		mark(feature)
 		local config = package.loaded["neoplane.config"]
-		local merge = config.merge
 		config.merge = nil
-		check()
-		assert(#started == 0 and vim.uv.fs_stat(lock) == nil)
-		config.merge = merge
+		vim.fn.delete(lock)
 		vim.fn.mkdir(vim.fs.dirname(lock), "p")
 		vim.fn.writefile({ tostring(vim.uv.os_getppid()) }, lock)
 		check()
@@ -604,12 +608,12 @@ T["queue"]["subscribers hear about merges starting and ending"] = function()
 		mark(feature)
 		check()
 		assert(calls == 1, calls)
-		started[1].on_failure(2)
+		started[1].on_failure(2, "failed")
 		assert(calls == 2, calls)
 		mark(feature, nil, 5000)
 		check()
 		assert(calls == 3, calls)
-		started[2].on_success(output(hash))
+		success(started[2])
 		assert(calls == 4, calls)
 		unsubscribe()
 		mark(feature, nil, 6000)
@@ -679,7 +683,7 @@ T["queue"]["off starts no merge from a check, a poll or the end of another merge
 		timers[1].callback()
 		assert(vim.wait(200, function() return queue.state(indexed(other)).reason == nil end))
 		assert(#started == 1 and queue.state(indexed(other)).state == "waiting", vim.inspect(started))
-		started[1].on_success(output(hash))
+		success(started[1])
 		assert(vim.deep_equal(vim.fn.readfile(vim.fs.joinpath(one.cwd, "merged.txt")), { hash }))
 		vim.wait(50)
 		check()
@@ -844,7 +848,7 @@ T["queue"]["a rebuild while a merge is running keeps its target for the lookup a
 			tasks = { indexed(feature) }
 			assert(targets(tasks)[1] == "main")
 		end
-		started[1].on_failure(1)
+		started[1].on_failure(1, "failed")
 		local notified = updates
 		assert(targets(tasks)[1] == "main", targets(tasks)[1])
 		answer("main")
@@ -883,16 +887,16 @@ T["queue"]["tasks of one project merge in turn while other projects merge in par
 			return vim.tbl_map(function(definition) return vim.fs.basename(vim.fs.dirname(definition.cwd)) end, started)
 		end
 		assert(vim.deep_equal(cwds(), { "sample", "other" }), vim.inspect(cwds()))
-		started[2].on_success(output(hash))
+		success(started[2])
 		assert(vim.wait(200, function() return #started == 3 end), vim.inspect(cwds()))
 		assert(vim.deep_equal(cwds(), { "sample", "other", "third" }), vim.inspect(cwds()))
-		started[1].on_success(output("CONFLICT"))
+		started[1].on_failure(1, "CONFLICT")
 		assert(vim.wait(200, function() return #started == 4 end), vim.inspect(cwds()))
 		assert(started[4].cwd == vim.fs.joinpath(projects, "sample", two.branch), started[4].cwd)
 	]])
 end
 
-T["queue"]["a task waits quietly while a running merge has its target or its own worktree in flux"] = function()
+T["queue"]["a task waits quietly while a running merge has its own worktree in flux"] = function()
 	child.lua([[
 		local first = folder_task("sample", "first")
 		local second = folder_task("sample", "second")
@@ -902,8 +906,7 @@ T["queue"]["a task waits quietly while a running merge has its target or its own
 		check()
 		assert(#started == 1, vim.inspect(started))
 		local git = require("neoplane.git")
-		local worktree, head = git.worktree, git.head
-		git.worktree = function() end
+		local head = git.head
 		git.head = function(path)
 			assert(path ~= vim.fs.joinpath(projects, "sample", first.branch), "read the HEAD of a merging worktree")
 			return head(path)
@@ -911,8 +914,8 @@ T["queue"]["a task waits quietly while a running merge has its target or its own
 		check()
 		assert(#started == 1 and #notifications == 0, vim.inspect({ started, notifications }))
 		assert(queue.state(indexed(second)).state == "waiting")
-		git.worktree, git.head = worktree, head
-		started[1].on_success(output(hash))
+		git.head = head
+		success(started[1])
 		vim.wait(1000, function() return #started == 2 end)
 		assert(#started == 2 and started[2].cwd == vim.fs.joinpath(projects, "sample", second.branch), vim.inspect(started))
 		assert(#errors() == 0, vim.inspect(notifications))
@@ -1048,7 +1051,7 @@ T["queue"]["a rebase of a task worktree holds only that task, then merges it at 
 		assert(git(worktree, "rev-parse", "HEAD") == wanted and git(worktree, "status", "--porcelain") == "")
 		check()
 		assert(#started == 1 and started[1].task_path == other.path, vim.inspect({ started, notifications }))
-		started[1].on_success(output(hash))
+		success(started[1])
 		vim.wait(50)
 		assert(#started == 1, vim.inspect(started))
 		held(feature, worktree)
@@ -1111,7 +1114,7 @@ T["queue"]["a running merge is not held by its own rebases, and stays skipped wh
 		assert(state.state == "waiting" and state.reason == nil and #started == 1, vim.inspect(state))
 		assert(#timers == 0 and #notifications == 0, vim.inspect({ timers, notifications }))
 		git(main, "rebase", "--continue")
-		started[1].on_failure(1)
+		started[1].on_failure(1, "failed")
 		assert(vim.wait(1000, function() return #started == 2 end), vim.inspect({ started, notifications }))
 		assert(started[2].task_path == second.path)
 		check()
@@ -1353,7 +1356,7 @@ T["queue"]["a merge that cannot start is skipped and frees its target"] = functi
 	]])
 end
 
-T["queue"]["a hidden merge terminal whose job cannot start is skipped with the reason and frees its number"] = function()
+T["queue"]["a hidden merge whose worktree disappears skips with the reason and frees its number"] = function()
 	child.lua([[
 		local one = folder_task("sample", "one")
 		local two = folder_task("sample", "two")
@@ -1369,7 +1372,7 @@ T["queue"]["a hidden merge terminal whose job cannot start is skipped with the r
 		}
 		package.loaded["neoplane.git"].ensure_worktree = function(path, callback)
 			vim.fn.delete(path, "rf")
-			callback(true)
+			callback(false)
 		end
 		vim.v.errmsg = ""
 		check()
@@ -1379,7 +1382,7 @@ T["queue"]["a hidden merge terminal whose job cannot start is skipped with the r
 		assert(vim.v.errmsg == "", vim.v.errmsg)
 		assert(#errors() == 2, vim.inspect(notifications))
 		for _, error in ipairs(errors()) do
-			assert(error.message:find("the command could not start: .*expected valid directory"), error.message)
+			assert(error.message:find("the merge could not start: no worktree at "), error.message)
 		end
 		package.loaded["neoplane.git"].ensure_worktree = function(_, callback) callback(true) end
 		local terms = require("neoplane.terms")
@@ -1387,38 +1390,6 @@ T["queue"]["a hidden merge terminal whose job cannot start is skipped with the r
 		local reused = false
 		terms.read(2, { len = 1 }, function() reused = true end)
 		assert(reused and #errors() == 2, vim.inspect(notifications))
-	]])
-end
-
-T["queue"]["a job that fails to start after start returned is skipped once without an uncaught error"] = function()
-	child.lua([[
-		local feature = folder_task("sample", "feature")
-		index = { feature }
-		mark(feature)
-		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
-		local start = package.loaded["neoplane.terms"].start
-		package.loaded["neoplane.terms"].start = function(definition)
-			start(definition)
-			vim.schedule(function()
-				local term = require("neoplane.terms.create_term"):new({
-					cmd = { vim.fs.joinpath(projects, "missing-command") },
-					cwd = definition.cwd,
-					exit_policy = definition.exit_policy,
-					on_failure = definition.on_failure,
-				}, function() end)
-				term.terminal:spawn()
-			end)
-		end
-		vim.v.errmsg = ""
-		check()
-		assert(#started == 1 and queue.state(indexed(feature)).state == "running", vim.inspect(started))
-		assert(vim.wait(200, function() return queue.state(indexed(feature)).state == "skipped" end))
-		vim.wait(50)
-	]])
-	child.lua([[
-		assert(vim.v.errmsg == "", vim.v.errmsg)
-		assert(#errors() == 1 and errors()[1].message:find("could not start: .*not executable"), vim.inspect(notifications))
-		assert(#started == 1, vim.inspect(started))
 	]])
 end
 
@@ -1434,14 +1405,11 @@ T["queue"]["a deferred start error skips the merge and frees its target"] = func
 		local config = package.loaded["neoplane.config"]
 		config.middlewares = {}
 		config.on_status = function() end
-		package.loaded["neoplane.git"].ensure_worktree = function(_, callback) callback(true) end
+		package.loaded["neoplane.git"].ensure_worktree = function(_, callback)
+			vim.schedule(function() callback(true) end)
+		end
 		package.loaded["neoplane.terms.artifacts.cwd"] = { link = function() end, context_dir = function() end }
-		package.loaded["neoplane.terms.get_commands"] = {
-			get_commands = function(_, _, callback) vim.schedule(function() callback({}) end) end,
-		}
-		package.loaded["neoplane.terms.window"] = { get_ctx = function() return {} end }
-		package.loaded["neoplane.put.init"] = { expand_values = function(value) return value end }
-		package.loaded["neoplane.terms.create_term"] = { new = function() error("deferred creation failed") end }
+		package.loaded["neoplane.terms.workflow_term"] = { create = function() error("deferred creation failed") end }
 		local terms = require("neoplane.terms")
 		stub.finish_fork = terms.finish_fork
 		package.loaded["neoplane.terms"] = terms

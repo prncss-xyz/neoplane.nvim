@@ -158,14 +158,19 @@ end
 
 local advance
 
+---Whether Neovim exits. Its wait for a merge still runs the event loop, where nothing new must start.
+local function exiting()
+	return vim.v.exiting ~= vim.NIL
+end
+
 ---Update the merge queue in the instance holding the auto lock, and start its merges unless the mode is `off`. In `off`,
 ---an instance that does not hold the lock already leaves it to others.
 local function process_merges(tasks)
-	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
-	local processing = mode ~= "off"
-	if not merge_queue.enabled() then
+	if exiting() then
 		return
 	end
+	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
+	local processing = mode ~= "off"
 	local leading
 	if processing then
 		leading = acquire()
@@ -184,6 +189,9 @@ end
 ---A writable step refused because its project has a queued or running merge keeps its fired mark as it was.
 ---@param tasks table[] indexed tasks
 function M.check(tasks)
+	if exiting() then
+		return
+	end
 	local steps = auto_steps()
 	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
 	local leading = #steps > 0 and acquire()
@@ -532,7 +540,7 @@ local function retire_paused()
 end
 
 advance = function()
-	if refreshing > 0 or require("neoplane.terms.artifacts.merge_queue").is_waiting_for_lock() then
+	if refreshing > 0 or exiting() or require("neoplane.terms.artifacts.merge_queue").is_waiting_for_lock() then
 		return
 	end
 	local active = require("neoplane.terms.artifacts.active")

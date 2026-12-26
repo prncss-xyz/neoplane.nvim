@@ -105,9 +105,18 @@ local function build_step(step, source, target, current_cwd, name, variant)
 		result = { cmd = result }
 	end
 	assert(result.open == nil, "Use tag = 'open' instead of open")
-	assert(result.tag == nil or result.tag == "open" or result.tag == "agent", "Unknown step command tag")
+	assert(
+		result.tag == nil or result.tag == "open" or result.tag == "agent" or result.tag == "rebase",
+		"Unknown step command tag"
+	)
 	assert(result.tag == nil or result.cmd == nil, "Tagged step commands cannot define cmd")
-	if result.tag == "open" then
+	if result.tag == "rebase" then
+		assert(step.fork == "required", "Rebase commands require a task worktree")
+		assert(type(result.onto) == "string" and result.onto ~= "", "Rebase commands require a source branch")
+		result.workflow = function(console)
+			require("neoplane.terms.artifacts.rebase_workflow").rebase(result, console)
+		end
+	elseif result.tag == "open" then
 		assert(
 			result.agent == nil and result.prompt == nil and result.skill == nil,
 			"Open steps cannot define agent options"
@@ -390,7 +399,7 @@ end
 ---@param definition table
 ---@return boolean
 function M.has_terminal(definition)
-	return definition.tag == "agent" or definition.cmd ~= nil
+	return definition.tag == "agent" or definition.workflow ~= nil or definition.cmd ~= nil
 end
 
 local function run_ready(definition, forking)

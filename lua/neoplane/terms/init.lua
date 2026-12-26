@@ -333,6 +333,26 @@ end
 
 ---@return string? reason why no term was created: its job, started at once for `prepare`, could not start
 local function create_and_notify(item, cb, forking, preparing)
+	if item.workflow then
+		local term, run = require("neoplane.terms.workflow_term").create(item, function(event)
+			notify(event, item)
+		end)
+		item.term = term
+		instance_owners[item.instance_count] = item
+		announce(item, function()
+			term:dispose()
+		end)
+		M.finish_fork(forking)
+		local previous = require("neoplane.terms.host").current()
+		local shown, err = pcall(cb, item)
+		if not shown then
+			term:undo_start(previous)
+			pcall(notify, { type = "detach" }, item)
+			error(err, 0)
+		end
+		run()
+		return
+	end
 	local ctx = require("neoplane.terms.window").get_ctx() or {}
 	ctx =
 		vim.tbl_extend("force", ctx, { cwd = item.cwd, path = ctx.path or item.cwd, artifact_dir = item.artifact_dir })
@@ -913,6 +933,14 @@ function M.start(query, forking)
 	if holder and holder ~= forking then
 		return abandon_taken_instance(forking, query.on_failure, query.instance_count)
 	end
+	local function start_item(item)
+		make_item(item, query.hidden and prepare or function(instance)
+			instance.term:focus()
+		end, query.instance_count, query.on_failure, forking, not not query.hidden)
+	end
+	if query.workflow then
+		return start_item(vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] }))
+	end
 	local function start_command()
 		get_query_commands(
 			query,
@@ -920,9 +948,7 @@ function M.start(query, forking)
 			start_guard.wrap(forking, function(commands)
 				local item = any_command(commands)
 					or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
-				make_item(item, query.hidden and prepare or function(instance)
-					instance.term:focus()
-				end, query.instance_count, query.on_failure, forking, not not query.hidden)
+				start_item(item)
 			end, query.on_failure),
 			true,
 			forking,

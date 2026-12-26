@@ -78,7 +78,7 @@ The auto panel's configurable keybindings take the `open`, `block`, `unblock`, `
 
 ### Steps during merges
 
-Writable steps (`fork = "fork"` or `fork = "required"`) are unavailable while any task in the project has a queued or running merge. Automatic steps wait until the merge queue clears, also while the auto mode is `off` and starts no merge. In every other mode, a merge starts as soon as the queue allows it, before the new tasks that compete with it; a merge that already runs finishes whatever the mode becomes. Only one Neovim session at a time runs merges and step-level `auto` triggers: the first one that needs to, until it exits. Selecting a mode in another session does not make that session run merges. A session other than the one that runs merges does not check the queue, whatever its mode, so it shows every queued merge as plain `waiting`, without saying whether it is held, skipped or left to another machine. A merge whose task worktree holds a buffer with unsaved changes is skipped, and the notification names the buffers: no terminal is killed, no directory moves, no buffer closes and the configured `bdelete` is not called. Otherwise, a merge terminal starts hidden, after neoplane kills the task worktree's terminals, moves the working directories set inside it to its parent directory and wipes its buffers. It closes file buffers with the configured `bdelete` first; the windows of other buffers, such as a file explorer's, close with them. Starting the merge terminal leaves every other window, buffer and working directory as it was, including the focused window.
+Writable steps (`fork = "fork"` or `fork = "required"`) are unavailable while any task in the project has a queued or running merge. Automatic steps wait until the merge queue clears, also while the auto mode is `off` and starts no merge. In every other mode, a merge starts as soon as the queue allows it, before the new tasks that compete with it; a merge that already runs finishes whatever the mode becomes. Only one Neovim session at a time runs merges and step-level `auto` triggers: the first one that needs to, until it exits. Selecting a mode in another session does not make that session run merges. A session other than the one that runs merges does not check the queue, whatever its mode, so it shows every queued merge as plain `waiting`, without saying whether it is held, skipped or left to another machine. A merge whose task worktree holds a buffer with unsaved changes is skipped, and the notification names the buffers: no terminal is killed, no directory moves, no buffer closes and the configured `bdelete` is not called. Otherwise, a merge term starts hidden, after neoplane kills the task worktree's terminals, moves the working directories set inside it to its parent directory and wipes its buffers. It closes file buffers with the configured `bdelete` first; the windows of other buffers, such as a file explorer's, close with them. Starting the merge term leaves every other window, buffer and working directory as it was, including the focused window.
 
 ### Step records
 
@@ -338,6 +338,8 @@ end
 
 `middlewares` lists functions that each launch goes through, in order, before its job starts. `"agents"` is built in; any other name `foo` loads `lua/neoplane/middlewares/foo.lua` from the runtimepath. A middleware receives the item to launch, with `cmd`, `cwd`, `env`, `tag`, `agent` and any extra field of its command, agent or alias. It returns the item, or returns nothing and later calls `callback(item)`, or `callback(nil, message)` to give up with an error.
 
+Two launches differ. A merge or a `tag = "rebase"` step has a `workflow` instead of a `cmd`, and a `cmd` or `env` that a middleware sets on it has no effect. The agent that [resolves its conflicts](#conflicts) goes through the middlewares on its own, with `agent`, `cmd` and `env` but no `tag`.
+
 This one runs commands that set `sandbox = "bwrap"` in a read-only file system:
 
 ```lua
@@ -398,10 +400,11 @@ steps = {
 | `auto` | Starts the step by itself when its source and all the files of this list exist, and none of its targets. An empty list only needs the source. Tasks that are flat files or have an active block reason are left out. |
 | `on_success(vars, output)` | Called when the job exits with code 0. |
 
-`command` is a shell command line, a table with the fields of a [command](#commands), or a function returning either. In a table, `tag` selects two special kinds, which take no `cmd`:
+`command` is a shell command line, a table with the fields of a [command](#commands), or a function returning either. In a table, `tag` selects special commands, which take no `cmd`:
 
 - `tag = "agent"` runs `agent`, or the default agent, with these optional fields: `prompt`; `skill`, the skill to invoke before the prompt, written in the syntax of the agent; `title`, the name of the session, which resuming a step uses to find it; and `alias`, `provider`, `model` and `effort`.
 - `tag = "open"` opens a file of the checkout, the one `get_project_file` returns (see [Files and windows](#files-and-windows)), or else a new `README.md`.
+- `tag = "rebase"` rebases the task worktree onto the local branch named by `onto`. It requires `fork = "required"`. The default agent [resolves conflicts](#conflicts), and the output term stays after the end unless `exit_policy` says otherwise.
 
 Strings anywhere in `command` can use these placeholders, and a function in place of any value receives them as a table, except `branch`. `{target}` raises an error in a step without targets, `{branch}` on a detached HEAD outside the rebase of a branch, and `{source_branch}` when none of `default_branches` is a local branch; the error keeps the whole step menu from opening. Any other placeholder without a value is left as it is.
 
@@ -420,7 +423,7 @@ Strings anywhere in `command` can use these placeholders, and a function in plac
 {
 	name = "rebase",
 	fork = "required",
-	command = { cmd = { "git", "rebase", "{source_branch}" }, confirm = true, exit_policy = "keep" },
+	command = { tag = "rebase", onto = "{source_branch}", confirm = true },
 	on_success = function(vars, output)
 		vim.notify(vars.cwd .. ": " .. (output.last_line() or ""))
 	end,
@@ -485,7 +488,7 @@ The task file of the current buffer is that buffer when it is a task file, else 
 | `require("neoplane.helpers.frontmatter").update_status()` | Selects the status written in the task file of the current buffer. `REMOVE` deletes the field. |
 | `require("neoplane.helpers.frontmatter").add_dependency()` | Selects a task to add to `dependencies` in the task file of the current buffer. |
 | `require("neoplane.helpers.prompt").create_artifact_file("cancellation.md")` | Asks for a text and saves it under that name in the artifact directory of the current checkout. `cancellation.md` cancels the task when a status lists it in `files`. |
-| `require("neoplane.helpers.prompt").mark_mergeable()` | After confirmation, puts the task of the current checkout in the merge queue at its current commit. While that checkout is in a rebase, it notifies an error and writes nothing. |
+| `require("neoplane.helpers.prompt").mark_mergeable()` | After confirmation, puts the task of the current checkout in the merge queue at its current commit. While that checkout is in a rebase, it notifies an error and writes nothing. A task already mergeable at that commit is only put back when this Neovim session skipped its merge. |
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").block_task(), "Block")` | Selects any task and asks for a block reason, named after its first line. |
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").unblock_task(), "Unblock")` | Selects any task and one of its block reasons, then asks for the text of the unblock marker. |
 
@@ -493,11 +496,10 @@ These texts are typed in an input term, a terminal-like window holding a markdow
 
 ### Merge queue
 
-`merge` configures the merge queue. Without `cmd`, nothing is merged.
+The merge queue merges the tasks marked mergeable, in every auto mode except `off`. `merge` is optional. Its former `cmd` field was removed and has no effect.
 
 ```lua
 merge = {
-	cmd = { "merge-task", "{target_branch}", "{message}" },
 	max_parallel = 4,
 	poll_interval = 30000,
 	on_success = function(vars)
@@ -506,7 +508,31 @@ merge = {
 }
 ```
 
-`cmd` is your own command. It runs in the worktree of the task, merges it into the target branch, and must print the full hash of the resulting commit as its last line; neoplane then writes it to `merged.txt`. A failure or any other last line skips the merge. `{target_branch}`, `{branch}`, `{message}` and `{cwd}` are replaced in `cmd`, and `on_success(vars, output)` receives them as `vars`. `max_parallel` limits the merges running at once (default `4`), with at most one per target branch. A merge is held while the worktree of its task or the one with the target branch is in a rebase or has uncommitted changes. An apply-backend rebase can also hold a merge into a target that no worktree has checked out before Git records the rebasing branch. At startup, the queue looks for a rebase start in the latest HEAD reflog entry of detached worktrees. An interrupted startup or a fast-forward rebase from detached HEAD can leave that entry in place after Git exits, so the merge can remain held while the target stays absent. Disabled reflogs or custom reflog actions can hide the startup. A held merge stays queued, and the queue is checked again every `poll_interval` milliseconds (default `30000`).
+A merge runs these steps, showing their output in a hidden term:
+
+1. In the task worktree, it rebases the task onto the current commit of the merge target. Only the commit the task was marked mergeable at is merged; a task that moved since is not.
+2. It turns the task into one commit with the task message, running the commit hooks in the task worktree. A task without changes left makes no commit.
+3. It fast-forwards the merge target and its worktree. This needs the worktree to be still clean, on the target branch and at the commit of step 1, without an untracked or ignored file where the task adds one. Git cannot switch, commit or stage there meanwhile.
+4. It writes the hash of the merge target to `merged.txt`.
+5. It removes the task worktree, then the local and remote branches of the task, without prompting. The remote branch is the one with the name of the task branch, on the remote that the task branch tracks or else on `origin`. It stays when it has commits that the task branch never had, or when the merge target tracks it. A branch with another name that the task branch tracks always stays. A notification names each remote branch kept because of its name or because the merge target tracks it.
+
+   Git refuses to remove a worktree with initialised submodules, so neoplane checks it and then forces the removal. The worktree and its submodules must have no change and no untracked file. Every commit in a branch, HEAD, stash or reflog of a submodule, even one no longer checked out, must be in a remote-tracking branch of that submodule. Otherwise the worktree and the branches stay, and the warning says why. A commit that only a tag holds is not checked, and is deleted with the worktree. Ignored files are deleted without notice, as in any worktree. The check does not contact the remotes, so it trusts what the submodule last fetched or pushed.
+
+`on_success(vars, output)` is then called once. `vars` holds `target_branch`, `branch`, `message` and `cwd`.
+
+A failure in steps 1 to 3 leaves the merge target as it was, except for files that others changed meanwhile or that Git cannot write back or compare, which the error names. It skips the merge until the task is marked mergeable again. The term stays, and so does the progress in the task worktree: a stopped rebase, or the staged changes when a hook rejects the commit. Finish there by hand, then mark the new commit mergeable. When the merge target moved a submodule that the task worktree has initialised, the rebase leaves that worktree dirty, which skips the merge: run `git submodule update` there, then mark the task mergeable again. If `merged.txt` cannot be written in step 4, the error gives the hash: the target already has the task, but the task counts as skipped and nothing is removed. Write that hash to `merged.txt` in the task directory, then remove the worktree and branches by hand.
+
+A failure in step 5 is a warning that says what is left; the task is merged and its term stays.
+
+Killing the term, or deleting its buffer, stops the running rebase, agent or commit and skips the merge. It does not interrupt steps 3 to 5. Quitting Neovim interrupts any step but 3 and 4, which it waits for, up to 10 seconds. No merge or automatic step starts meanwhile. A quit that ends within the 10 seconds leaves nothing to repair. When it runs past them, or when Neovim is killed or crashes during step 3, the target can be left half updated and locked: remove `index.lock` and `index.neoplane-*` from its Git directory, then restore its files with `git reset --hard`, and delete the files the task added.
+
+#### Conflicts
+
+When a rebase stops at conflicts, the default agent resolves them without a user, with the launch options, `env` and middlewares of its configuration. Only `claude`, `codex` and `pi` can, and only without a `cmd` of their own. Before the rebase continues, neoplane checks that every conflict is staged as resolved, without the closing `>>>>>>>` marker of that conflict in the staged file. It does not look for other leftovers, such as a lone `=======`. When the agent fails, leaves conflicts or cannot resolve them, the rebase stays as it is in the task worktree.
+
+#### Scheduling
+
+`max_parallel` limits the merges running at once (default `4`), with at most one per target branch of each project. A merge is held while its task worktree or the target worktree is in a rebase or has uncommitted changes. An apply-backend rebase can also hold a merge into a target that no worktree has checked out before Git records the rebasing branch. At startup, the queue looks for a rebase start in the latest HEAD reflog entry of detached worktrees. An interrupted startup or a fast-forward rebase from detached HEAD can leave that entry in place after Git exits, so the merge can remain held while the target stays absent. Disabled reflogs or custom reflog actions can hide the startup. A held merge stays queued, and the queue is checked again every `poll_interval` milliseconds (default `30000`).
 
 ## Terminals
 

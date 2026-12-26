@@ -198,16 +198,32 @@ local T = MiniTest.new_set({
 					assert(vim.wait(3000, function() return merge_state(path) == state end, 5), vim.inspect({ path, merge_state(path), notifications }))
 				end
 				function merge_term(path)
-					local command = ": merge " .. vim.fs.basename(worktree(path)) .. ";"
+					local name = "/merge:" .. vim.fs.basename(worktree(path))
 					return vim.iter(vim.api.nvim_list_bufs()):find(function(bufnr)
-						return vim.bo[bufnr].buftype == "terminal" and vim.api.nvim_buf_get_name(bufnr):find(command, 1, true)
+						return vim.startswith(vim.api.nvim_buf_get_name(bufnr), "neoplane://workflow/")
+							and vim.endswith(vim.api.nvim_buf_get_name(bufnr), name)
 					end)
 				end
+				local merges = {}
 				function end_merge(path, code)
-					vim.api.nvim_chan_send(vim.bo[merge_term(path)].channel, code .. "\n")
+					local checkout = worktree(path)
+					assert(vim.wait(3000, function() return merges[checkout] ~= nil end))
+					merges[checkout](code)
+					merges[checkout] = nil
 				end
 				function occupied() return require("neoplane.terms.artifacts.active").occupancy().count end
-				merge_cmd = ": merge {branch}; read -r code; [ $code = 0 ] && git rev-parse HEAD"
+				package.loaded["neoplane.terms.artifacts.rebase_workflow"] = {
+					merge = function(opts, _, record)
+						local code = merge_exit_code or vim.async.await(function(done)
+							merges[opts.cwd] = done
+						end)
+						if code ~= 0 then
+							error("Test merge failed with code " .. code, 0)
+						end
+						record(git(opts.cwd, "rev-parse", "HEAD"))
+					end,
+					cleanup = function() return {}, {} end,
+				}
 				replaced = {}
 				function replace(module, name, value)
 					local loaded = require(module)
@@ -676,7 +692,6 @@ end
 T["a merge reservation and its retained term share capacity with a discounted manual term"] = function()
 	child.lua([[
 		local a, b = "alpha/one/a/task.md", "beta/one/b/task.md"
-		config.merge = { cmd = merge_cmd }
 		init("alpha")
 		add(a, b)
 		start_manually(a)
@@ -1088,7 +1103,7 @@ each("only a user removing a worktree dismisses the task of a term in it", { "me
 		local action = ...
 		init("alpha")
 		config.steps[1].fork = "fork"
-		config.merge = { cmd = "exit 1" }
+		merge_exit_code = 1
 		local failures = 0
 		middleware("report", function(item)
 			if item.auto_launch then
@@ -1104,7 +1119,7 @@ each("only a user removing a worktree dismisses the task of a term in it", { "me
 			write("alpha/one/a/mergeable.txt", { git(worktree, "rev-parse", "HEAD") })
 			refresh()
 			assert(vim.wait(3000, function()
-				return #notifications == 1 and notifications[1].message:find("the command exited with code 1", 1, true) ~= nil
+				return #notifications == 1 and notifications[1].message:find("Test merge failed with code 1", 1, true) ~= nil
 			end, 10), vim.inspect(notifications))
 			expect_running()
 			delete("alpha/one/a/mergeable.txt")
@@ -1826,7 +1841,6 @@ end
 
 T["task files directly in the artifacts directory reach no presence step, merge queue or auto mode"] = function()
 	child.lua([[
-		config.merge = { cmd = "exit 1" }
 		config.task_commands = { { name = "watch", source = "task.md", auto = { "go.txt" }, command = { cmd = "read -r code" } } }
 		write("task.md")
 		write("stray.task.md")
@@ -1941,7 +1955,6 @@ each(
 
 T["terms of every origin keep their task active, counted once, until they are removed, ended or not"] = function()
 	child.lua([[
-		config.merge = { cmd = merge_cmd }
 		config.max_parallel_flows = 4
 		config.steps[1].command.exit_policy = "keep"
 		config.task_commands = {
@@ -2156,7 +2169,6 @@ each(
 each("merges start at a full cap in every mode but off", { "merge", "project", "scope", "max" }, function(mode)
 	child.lua(
 		[[
-		config.merge = { cmd = merge_cmd }
 		init("alpha")
 		add("alpha/one/a/task.md", "beta/one/b/task.md", "gamma/one/c/task.md")
 		start_manually("beta/one/b/task.md")
@@ -2180,7 +2192,6 @@ each("merges reserve their place before the tasks that compete with them", { "se
 	child.lua(
 		[[
 		local ready = ...
-		config.merge = { cmd = merge_cmd }
 		init("alpha")
 		local ensure_worktree = require("neoplane.git").ensure_worktree
 		replace("neoplane.git", "ensure_worktree", function(path, callback)
@@ -2243,7 +2254,6 @@ end
 
 T["a merge takes the place its task already has, and its ended term keeps it"] = function()
 	child.lua([[
-		config.merge = { cmd = merge_cmd }
 		config.steps[1].command.exit_policy = "keep"
 		init("alpha")
 		add("alpha/one/a/task.md", "beta/one/b/task.md")
@@ -2342,7 +2352,6 @@ each(
 
 T["the stalled term policy spares merge terms"] = function()
 	child.lua([[
-		config.merge = { cmd = merge_cmd }
 		init("alpha")
 		mergeable("alpha/one/a/task.md")
 		set_status("alpha/one/a/task.md", "review")
@@ -2362,7 +2371,6 @@ end
 
 T["another session holding the auto lock keeps merges, not the stalled term policy"] = function()
 	child.lua([[
-		config.merge = { cmd = merge_cmd }
 		init("alpha")
 		mergeable("alpha/one/m/task.md")
 		add("alpha/one/m/task.md", "beta/one/b/task.md")
@@ -2539,4 +2547,37 @@ each(
 		)
 	end
 )
+T["nothing starts once Neovim exits"] = function()
+	local evidence = vim.fn.tempname()
+	child.lua(
+		[[
+		local evidence = ...
+		table.insert(config.steps, { name = "present", auto = { "ready.md" }, source = "task.md", command = { cmd = "cat" } })
+		auto.start()
+		select_mode("project")
+		vim.wait(100)
+		vim.api.nvim_create_autocmd("VimLeavePre", {
+			callback = function()
+				add("one/a/task.md", "two/a/task.md")
+				write("two/a/plan.md")
+				write("two/a/ready.md")
+				refresh()
+				auto.wake()
+				vim.wait(300)
+				vim.fn.writefile(vim.list_extend({ "launched:" }, launched), evidence)
+			end,
+		})
+	]],
+		{ evidence }
+	)
+	child.api_notify.nvim_command("qall!")
+	assert(vim.wait(10000, function()
+		return vim.uv.fs_stat(evidence) ~= nil
+	end, 10))
+	vim.uv.sleep(50)
+	child.restart({ "-u", "NONE" })
+	child.lua("root = vim.fn.tempname()")
+	assert.same({ "launched:" }, vim.fn.readfile(evidence))
+end
+
 return T

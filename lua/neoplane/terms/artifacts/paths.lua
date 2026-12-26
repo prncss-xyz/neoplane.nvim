@@ -161,6 +161,13 @@ function M.in_apply_rebase(checkout)
 	return vim.v.shell_error == 0 and vim.fn.filereadable(vim.trim(marker)) == 1
 end
 
+---Whether `checkout` has a rebase of either backend in progress.
+---@param checkout string
+---@return boolean
+function M.in_rebase(checkout)
+	return M.rebase_head(checkout) ~= nil or M.in_apply_rebase(checkout)
+end
+
 ---Branch checked out in `checkout`, or the one being rebased while a rebase has HEAD detached. Nil for any other
 ---detached HEAD, including while `rebase_head` has yet to name the branch, and outside a repository.
 ---@param checkout string

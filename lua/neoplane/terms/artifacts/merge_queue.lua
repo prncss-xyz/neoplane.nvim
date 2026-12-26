@@ -2,7 +2,6 @@ local M = {}
 local text_lock = require("neoplane.helpers.text_lock")
 
 ---@class neoplane.MergeConfig
----@field cmd? string|string[] Command run in the task worktree; enables the merge queue. Its strings may use `{target_branch}`, `{branch}`, `{message}` and `{cwd}`.
 ---@field max_parallel? integer Running merges across all merge targets; defaults to 4.
 ---@field poll_interval? integer Milliseconds between re-evaluations while a merge is held; defaults to 30000.
 ---@field on_success? fun(vars: { target_branch: string, branch: string, message: string, cwd: string }, output: table) Called after `merged.txt` is written.
@@ -15,6 +14,7 @@ local text_lock = require("neoplane.helpers.text_lock")
 ---@field target? string
 ---@field mtime { sec: integer, nsec: integer }
 ---@field status? "running"|"skipped"
+---@field approved? string approved commit hash, not read by `schedule`
 ---@field cwd? string task worktree, not read by `schedule`
 ---@field target_cwd? string worktree with the target checked out or being rebased, else one with signs of an apply-backend rebase whose branch Git has yet to record, not read by `schedule`
 ---@field rebasing? string `cwd` or `target_cwd` when a rebase or signs of one hold the entry, not read by `schedule`
@@ -37,7 +37,7 @@ local last_targets = {}
 local waiting_for_lock = false
 
 ---Merge settings from `config.merge`, with defaults applied.
----@return { cmd?: string|string[], max_parallel: integer, poll_interval: integer, on_success?: function }
+---@return { max_parallel: integer, poll_interval: integer, on_success?: function }
 function M.settings()
 	---@type neoplane.MergeConfig
 	local merge = require("neoplane.config").merge or {}
@@ -45,23 +45,12 @@ function M.settings()
 		local value = merge[name] == nil and default or merge[name]
 		return require("neoplane.helpers.positive_integer")(value, "merge." .. name)
 	end
-	assert(
-		merge.cmd == nil or type(merge.cmd) == "string" or vim.islist(merge.cmd),
-		"merge.cmd must be a string or an array"
-	)
 	assert(merge.on_success == nil or type(merge.on_success) == "function", "merge.on_success must be a function")
 	return {
-		cmd = merge.cmd,
 		max_parallel = positive("max_parallel", 4),
 		poll_interval = positive("poll_interval", 30000),
 		on_success = merge.on_success,
 	}
-end
-
----Whether the merge queue can run merges: `merge.cmd` is configured. The auto mode decides whether it does.
----@return boolean
-function M.enabled()
-	return M.settings().cmd ~= nil
 end
 
 ---Whether the task at `task_path` is in the merge queue: a folder task whose folder has `mergeable.txt` and no
@@ -229,19 +218,6 @@ local function is_hash(text)
 	return (#text == 40 or #text == 64) and not text:find("%X")
 end
 
----Whether a merge into `target` is running in `project`. Its command may leave the target checked out in no worktree
----meanwhile.
-local function is_merging_into(project, target)
-	return vim.iter(running):any(function(_, entry)
-		return entry.project == project and entry.target == target
-	end)
-end
-
-local function in_rebase(checkout)
-	local paths = require("neoplane.terms.artifacts.paths")
-	return paths.rebase_head(checkout) ~= nil or paths.in_apply_rebase(checkout)
-end
-
 ---Queue entry of a queued `task`, with the problem that prevents merging it, if any, or the reason this machine
 ---leaves it to another one.
 local function resolve_target(task)
@@ -266,9 +242,10 @@ local function resolve_target(task)
 	if not paths.is_directory(entry.cwd) then
 		return entry, nil, "no worktree " .. entry.cwd
 	end
-	entry.rebasing = in_rebase(entry.cwd) and entry.cwd or nil
+	entry.approved = wanted
+	entry.rebasing = paths.in_rebase(entry.cwd) and entry.cwd or nil
 	if not entry.rebasing and git.head(entry.cwd) ~= wanted then
-		if not in_rebase(entry.cwd) then
+		if not paths.in_rebase(entry.cwd) then
 			return entry, nil, entry.cwd .. " is not at " .. wanted
 		end
 		entry.rebasing = entry.cwd
@@ -280,10 +257,10 @@ local function resolve_target(task)
 	entry.target = target
 	local target_rebasing
 	entry.target_cwd, target_rebasing = git.worktree(entry.cwd, target)
-	if not entry.rebasing and entry.target_cwd and (target_rebasing or in_rebase(entry.target_cwd)) then
+	if not entry.rebasing and entry.target_cwd and (target_rebasing or paths.in_rebase(entry.target_cwd)) then
 		entry.rebasing = entry.target_cwd
 	end
-	if not entry.rebasing and not entry.target_cwd and not is_merging_into(entry.project, target) then
+	if not entry.rebasing and not entry.target_cwd then
 		return entry, "no worktree has " .. target .. " checked out"
 	end
 	return entry
@@ -323,32 +300,36 @@ local function fail(entry, reason)
 	end
 end
 
-local function finish(entry, settings, vars, output)
-	if running[entry.path] ~= entry then
-		return
-	end
-	local line = vim.trim(output.last_line() or "")
-	if not is_hash(line) then
-		return fail(entry, "the last output line is not a commit hash: " .. line)
-	end
-	local merged = vim.fs.joinpath(entry.task.cwd, "merged.txt")
-	assert(vim.fn.writefile({ line }, merged) == 0, "Could not write " .. merged)
+---End the merge of `entry`, recorded in `merged.txt`. What the cleanup could not remove is only a warning.
+local function finish(entry, settings, vars, output, leftovers, kept)
 	end_running(entry)
 	notify_listeners()
+	refresh()
+	if #leftovers > 0 then
+		vim.notify(
+			string.format("%s is merged, but its cleanup failed:\n%s", entry.task.path, table.concat(leftovers, "\n")),
+			vim.log.levels.WARN,
+			{ title = "Merge queue" }
+		)
+	end
+	if #kept > 0 then
+		vim.notify(table.concat(kept, "\n"), vim.log.levels.INFO, { title = "Merge queue" })
+	end
 	if settings.on_success then
 		settings.on_success(vars, output)
 	end
-	refresh()
 end
 
-local function expand_cmd(cmd, vars)
-	local apply_template = require("neoplane.terms.artifacts.commands").apply_template
-	if type(cmd) == "table" then
-		return vim.tbl_map(function(item)
-			return apply_template(item, vars)
-		end, cmd)
+---Record that the merge target of `entry` is at `hash` with its task merged.
+local function record(entry, hash)
+	local merged = vim.fs.joinpath(entry.task.cwd, "merged.txt")
+	local ok, err = pcall(vim.fn.writefile, { hash }, merged)
+	if not ok then
+		error(
+			string.format("%s has the task at %s, but %s could not be written: %s", entry.target, hash, merged, err),
+			0
+		)
 	end
-	return apply_template(cmd, vars)
 end
 
 ---Start the merge of `entry`, which occupies its task from now on until it ends; its term does so until removed.
@@ -371,12 +352,24 @@ local function launch(entry, settings)
 		return fail(entry, "could not vacate " .. entry.cwd .. ": " .. tostring(problem))
 	end
 	local name = "merge:" .. entry.branch
+	local opts = vim.tbl_extend("force", vars, {
+		target_cwd = entry.target_cwd,
+		approved = entry.approved,
+		artifact_dir = entry.task.cwd,
+	})
+	local leftovers, kept
 	local ok, err = pcall(require("neoplane.terms").start, {
 		name = name,
 		key = name,
 		display_name = name,
-		cmd = expand_cmd(settings.cmd, vars),
-		cmd_expanded = true,
+		workflow = function(console)
+			local workflow = require("neoplane.terms.artifacts.rebase_workflow")
+			local hash = workflow.merge(opts, console, function(commit)
+				record(entry, commit)
+			end)
+			leftovers, kept = workflow.cleanup(opts, hash, console)
+			return #leftovers > 0
+		end,
 		cwd = entry.cwd,
 		hidden = true,
 		exit_policy = "keep_on_error",
@@ -385,10 +378,10 @@ local function launch(entry, settings)
 		task_path = entry.path,
 		task_project = entry.project,
 		on_success = function(output)
-			finish(entry, settings, vars, output)
+			finish(entry, settings, vars, output, leftovers, kept)
 		end,
 		on_failure = function(code, reason)
-			fail(entry, reason and "the command could not start: " .. reason or "the command exited with code " .. code)
+			fail(entry, code and reason or "the merge could not start: " .. reason)
 		end,
 	})
 	if not ok then
@@ -418,7 +411,6 @@ end
 ---@param processing boolean
 function M.evaluate(tasks, processing)
 	local settings = M.settings()
-	assert(settings.cmd, "The merge queue requires merge.cmd")
 	local dirty = {}
 	local function is_dirty(path)
 		if dirty[path] == nil then
