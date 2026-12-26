@@ -706,6 +706,57 @@ T["deferred submission survives hiding and ignores completion after cancellation
 	]])
 end
 
+local function run_then_wait_while_detaching(action)
+	child.lua(
+		[[
+		local detaching = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(detaching, false, { on_detach = function() vim.wait(50) end })
+		local action = assert(loadstring(...))
+		action()
+		vim.api.nvim_buf_delete(detaching, { force = true })
+	]],
+		{ action }
+	)
+end
+
+local function assert_ended()
+	eventually("input_buffers() == 0 and not shown_input()")
+	assert.same("", child.lua_get("vim.v.errmsg"))
+end
+
+T["opens in insert mode after a callback waited while a buffer detached"] = function()
+	run_then_wait_while_detaching("item = open_input()")
+	wait_insert()
+	assert.same("", child.lua_get("vim.v.errmsg"))
+end
+
+T["submits after a callback waited while a buffer detached"] = function()
+	child.lua([[item = open_input()]])
+	wait_insert()
+	child.type_keys("draft", "<Esc>")
+	run_then_wait_while_detaching("vim.cmd.write()")
+	assert_ended()
+	assert.same({ "draft" }, child.lua_get("submitted"))
+end
+
+T["a deferred submission that succeeds while a buffer detaches closes the input afterwards"] = function()
+	child.lua([[
+		item = open_input({ deferred_submit = true, on_submit = function(_, callback) finish = callback end })
+	]])
+	wait_insert()
+	child.type_keys("draft", "<C-CR>")
+	eventually("finish ~= nil")
+	run_then_wait_while_detaching("vim.schedule(function() finish(true) end)")
+	assert_ended()
+end
+
+T["unloading it wipes it after a callback waited while a buffer detached"] = function()
+	child.lua([[item = open_input()]])
+	wait_insert()
+	run_then_wait_while_detaching([[vim.cmd("bunload! " .. host.current().bufnr)]])
+	assert_ended()
+end
+
 T["submits with :w"] = function()
 	child.lua([[item = open_input()]])
 	wait_insert()

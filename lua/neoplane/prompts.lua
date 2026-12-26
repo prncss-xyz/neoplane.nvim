@@ -1,6 +1,7 @@
 local M = {}
 local config = require("neoplane.config")
 local region = require("neoplane.helpers.region")
+local text_lock = require("neoplane.helpers.text_lock")
 
 local function ui_input(prompt, callback)
 	vim.ui.input({ prompt = prompt }, callback)
@@ -114,7 +115,7 @@ end
 
 function M.run(contents, prompt, new_agent)
 	local input = input_for_current_mode()
-	vim.schedule(function()
+	text_lock.schedule(function()
 		contents(input, prompt, new_agent)
 	end)
 end
@@ -136,7 +137,7 @@ function M.prompt(new_agent)
 		if not contents then
 			return
 		end
-		vim.schedule(function()
+		text_lock.schedule(function()
 			if type(contents) == "string" then
 				return require("neoplane.terms").put(query, contents, { new = new_agent })
 			end

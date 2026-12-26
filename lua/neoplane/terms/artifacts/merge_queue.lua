@@ -1,4 +1,5 @@
 local M = {}
+local text_lock = require("neoplane.helpers.text_lock")
 
 ---@class neoplane.MergeConfig
 ---@field cmd? string|string[] Command run in the task worktree; enables the merge queue. Its strings may use `{target_branch}`, `{branch}`, `{message}` and `{cwd}`.
@@ -33,6 +34,7 @@ local timer
 local target_tasks
 local targets = {}
 local last_targets = {}
+local waiting_for_lock = false
 
 ---Merge settings from `config.merge`, with defaults applied.
 ---@return { cmd?: string|string[], max_parallel: integer, poll_interval: integer, on_success?: function }
@@ -204,6 +206,23 @@ end
 
 local function refresh()
 	vim.schedule(require("neoplane.terms.artifacts.auto").wake)
+end
+
+---Whether a merge that could start waits until Neovim accepts changes again. `auto.wake` then decides anew what starts.
+---@return boolean
+function M.is_waiting_for_lock()
+	return waiting_for_lock
+end
+
+local function wait_for_lock()
+	if waiting_for_lock then
+		return
+	end
+	waiting_for_lock = true
+	text_lock.schedule(function()
+		waiting_for_lock = false
+		require("neoplane.terms.artifacts.auto").wake()
+	end)
 end
 
 local function is_hash(text)
@@ -394,7 +413,7 @@ end
 
 ---Update the queue for `tasks` and, when `processing`, start every merge the scheduler allows. Call it only in the
 ---instance holding the auto lock. While a merge is held by a rebase or a dirty worktree, the queue is re-evaluated
----every `merge.poll_interval`.
+---every `merge.poll_interval`. While Neovim refuses changes, nothing starts: see `M.is_waiting_for_lock`.
 ---@param tasks table[] indexed tasks
 ---@param processing boolean
 function M.evaluate(tasks, processing)
@@ -419,6 +438,10 @@ function M.evaluate(tasks, processing)
 		end
 	end)
 	local starting = processing and result.start or {}
+	if #starting > 0 and text_lock.is_locked() then
+		starting = {}
+		wait_for_lock()
+	end
 	local changed = not vim.deep_equal(held, result.held) or not vim.deep_equal(previous, elsewhere) or #starting > 0
 	held = result.held
 	for _, entry in ipairs(starting) do

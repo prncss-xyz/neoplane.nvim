@@ -532,7 +532,7 @@ local function retire_paused()
 end
 
 advance = function()
-	if refreshing > 0 then
+	if refreshing > 0 or require("neoplane.terms.artifacts.merge_queue").is_waiting_for_lock() then
 		return
 	end
 	local active = require("neoplane.terms.artifacts.active")

@@ -2212,6 +2212,35 @@ each("merges reserve their place before the tasks that compete with them", { "se
 	)
 end)
 
+T["a merge due while a buffer detaches still starts before the tasks that compete with it"] = function()
+	child.lua([[
+		config.merge = { cmd = merge_cmd }
+		init("alpha")
+		select_mode("max")
+		refresh()
+		mergeable("alpha/one/a/task.md")
+		vim.fn.bufload(vim.fn.bufadd(worktree("alpha/one/a/task.md") .. "/file.txt"))
+		local detaching, seen = vim.api.nvim_create_buf(false, true), nil
+		vim.api.nvim_buf_attach(detaching, false, {
+			on_detach = function()
+				add("alpha/one/a/task.md", "beta/one/b/task.md")
+				vim.wait(50)
+				seen = { merge = merge_state("alpha/one/a/task.md"), occupied = occupied(), launched = #launched }
+			end,
+		})
+		vim.api.nvim_buf_delete(detaching, { force = true })
+		assert(vim.deep_equal(seen, { merge = "waiting", occupied = 0, launched = 0 }), vim.inspect({ seen, notifications }))
+		expect_merge("alpha/one/a/task.md", "running")
+		assert(vim.wait(1000, function() return merge_term("alpha/one/a/task.md") ~= nil end), vim.inspect(notifications))
+		expect_running()
+		expect_launched()
+		end_merge("alpha/one/a/task.md", 0)
+		expect_running("beta/one/b/task.md")
+		expect_launched("beta/one/b/task.md")
+		assert(auto.mode() == "max" and vim.v.errmsg == "", vim.inspect({ auto.mode(), vim.v.errmsg, notifications }))
+	]])
+end
+
 T["a merge takes the place its task already has, and its ended term keeps it"] = function()
 	child.lua([[
 		config.merge = { cmd = merge_cmd }

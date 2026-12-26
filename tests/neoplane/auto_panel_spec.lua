@@ -101,6 +101,25 @@ T["lists upcoming auto steps in order and opens the latest file of the task"] = 
 	]])
 end
 
+T["redraws after a callback waited while a buffer detached"] = function()
+	child.lua([[
+		require("neoplane.auto_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		local buffer = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(buffer, false, {
+			on_detach = function()
+				mode = "max"
+				tasks_listener()
+				vim.wait(50)
+			end,
+		})
+		vim.api.nvim_buf_delete(buffer, { force = true })
+		assert(vim.wait(1000, function()
+			return vim.api.nvim_buf_get_lines(panel, 0, 1, false)[1] == "auto mode: max"
+		end, 5))
+	]])
+end
+
 T["shows the current default agent on the first line while open"] = function()
 	child.lua([[
 		package.loaded["neoplane.config"].agents = { { name = "claude" }, { name = "codex" } }

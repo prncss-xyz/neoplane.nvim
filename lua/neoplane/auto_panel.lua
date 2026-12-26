@@ -1,6 +1,7 @@
 local M = {}
 local panel_utils = require("neoplane.helpers.panel")
 local task_actions = require("neoplane.helpers.task_actions")
+local text_lock = require("neoplane.helpers.text_lock")
 
 local state
 local namespace = vim.api.nvim_create_namespace("neoplane-auto-panel")
@@ -218,9 +219,11 @@ function M.toggle()
 	local config = require("neoplane.config")
 	local win, buf = panel_utils.open_window(config.auto_panel.width, "neoplane-auto-panel")
 	local function refresh()
-		if state and state.buf == buf then
-			render()
-		end
+		text_lock.run(function()
+			if state and state.buf == buf then
+				render()
+			end
+		end)
 	end
 	local unsubscribers = {
 		require("neoplane.terms.artifacts.tasks").subscribe(refresh),

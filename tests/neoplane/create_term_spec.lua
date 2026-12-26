@@ -194,6 +194,16 @@ local closed_file_fixture = [[
 			data = { sequence = "\27]7;file://localhost" .. path .. "\7" },
 		})
 	end
+	function wait_while_detaching(action)
+		local bufnr = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(bufnr, false, {
+			on_detach = function()
+				action()
+				vim.wait(50)
+			end,
+		})
+		vim.api.nvim_buf_delete(bufnr, { force = true })
+	end
 	function layout()
 		return {
 			current = vim.api.nvim_get_current_win(),
@@ -227,6 +237,17 @@ T["create_term"]["a focused terminal opens a closed file of its directory as bef
 		assert(vim.fn.getcwd() == dir, vim.fn.getcwd())
 		assert(instance.terminal:is_open())
 		assert(vim.api.nvim_get_current_win() == instance.terminal.window)
+	]])
+end
+
+T["create_term"]["a terminal focused right before a callback waits while a buffer detaches opens a closed file afterwards"] = function()
+	child.lua(closed_file_fixture .. [[
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = dir }, function() end)
+		instance:focus()
+		wait_while_detaching(function() end)
+		wait_for(function() return vim.api.nvim_win_get_buf(file_win) == closed end)
+		assert(vim.api.nvim_get_current_win() == instance.terminal.window)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
 	]])
 end
 
@@ -269,6 +290,19 @@ T["create_term"]["an OSC 7 directory change of a visible terminal opens its file
 		assert(vim.deep_equal(cwd_events, { dir }), vim.inspect(cwd_events))
 		assert(vim.fn.getcwd() == dir, vim.fn.getcwd())
 		assert(vim.api.nvim_get_current_win() == instance.terminal.window)
+	]])
+end
+
+T["create_term"]["an OSC 7 directory change opens its file after a callback waited while a buffer detached"] = function()
+	child.lua(closed_file_fixture .. [[
+		vim.cmd.badd(vim.fn.fnameescape(vim.fs.joinpath(dir, "closed.txt")))
+		local instance = require("neoplane.terms.create_term"):new({ cmd = "cat", cwd = elsewhere }, function() end)
+		instance:focus()
+		vim.wait(50)
+		wait_while_detaching(function() report_dir(instance, dir) end)
+		wait_for(function() return vim.api.nvim_win_get_buf(file_win) == closed end)
+		assert(vim.api.nvim_get_current_win() == instance.terminal.window)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
 	]])
 end
 

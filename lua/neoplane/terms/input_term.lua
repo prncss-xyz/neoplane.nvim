@@ -1,6 +1,7 @@
 local M = {}
 
 local host = require("neoplane.terms.host")
+local text_lock = require("neoplane.helpers.text_lock")
 local window = require("neoplane.terms.window")
 
 local submit_key = "<C-CR>"
@@ -28,7 +29,8 @@ end
 
 ---Create an input term item; it is not displayed until its `term:focus()` is called.
 ---Submit wipes the buffer unless deferred submission is pending or fails; Cancel wipes it. Wiping sends the
----`detach` event; an unloaded buffer is wiped on the next tick, while `:edit!` keeps the input term alive.
+---`detach` event; an unloaded buffer is wiped on the next tick, or once Neovim accepts changes again, while
+---`:edit!` keeps the input term alive.
 ---@param opts neoplane.InputTermOpts
 ---@param send fun(event: table)
 ---@return table item
@@ -111,7 +113,7 @@ function M.create(opts, send)
 		if opts.deferred_submit then
 			vim.bo[bufnr].modifiable = false
 		end
-		vim.schedule(function()
+		text_lock.schedule(function()
 			if ended then return end
 			if not opts.deferred_submit then
 				ended = true
@@ -119,14 +121,16 @@ function M.create(opts, send)
 				return opts.on_submit(contents)
 			end
 			opts.on_submit(contents, function(success)
-				if ended then return end
-				if success then
-					ended = true
-					teardown()
-				else
-					submitting = false
-					vim.bo[bufnr].modifiable = true
-				end
+				text_lock.run(function()
+					if ended then return end
+					if success then
+						ended = true
+						teardown()
+					else
+						submitting = false
+						vim.bo[bufnr].modifiable = true
+					end
+				end)
 			end)
 		end)
 	end
@@ -155,7 +159,7 @@ function M.create(opts, send)
 	function term:focus(insert)
 		show()
 		if insert then
-			vim.schedule(function()
+			text_lock.schedule(function()
 				if view:is_open() then
 					vim.api.nvim_set_current_win(view.window)
 					enter_insert_at_cursor()
@@ -217,7 +221,7 @@ function M.create(opts, send)
 	vim.api.nvim_create_autocmd("BufUnload", {
 		buffer = bufnr,
 		callback = function()
-			vim.schedule(function()
+			text_lock.schedule(function()
 				if vim.api.nvim_buf_is_valid(bufnr) and not vim.api.nvim_buf_is_loaded(bufnr) then
 					vim.api.nvim_buf_delete(bufnr, { force = true })
 				end

@@ -815,6 +815,20 @@ T["the float host keeps the options set on the terminal when it is resized"] = f
 	]])
 end
 
+T["a buffer that replaces the terminal in the float host moves to a split after a callback waited while a buffer detached"] = function()
+	child.lua([[
+		configure("float")
+		local term = Term:new({ cmd = "cat" }, function() end)
+		term:focus()
+		local detaching = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(detaching, false, { on_detach = function() vim.wait(50) end })
+		vim.cmd.enew()
+		vim.api.nvim_buf_delete(detaching, { force = true })
+		wait_for(function() return #floats() == 0 end)
+		assert(visible() == 1 and vim.v.errmsg == "", vim.v.errmsg)
+	]])
+end
+
 T["a fixed size set on the former split host is kept when other buffers open"] = function()
 	child.lua(settle_fixture .. [[
 		open_host_in("split", "bottom")

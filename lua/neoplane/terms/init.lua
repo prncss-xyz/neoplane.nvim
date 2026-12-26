@@ -11,6 +11,7 @@ local format_item = require("neoplane.terms.format_item").format_item
 local create_pseudo_terminal = require("neoplane.terms.pseudo_terminal").create
 local create_input_term = require("neoplane.terms.input_term").create
 local start_guard = require("neoplane.terms.start_guard")
+local text_lock = require("neoplane.helpers.text_lock")
 
 local history = create_history("instance_count")
 local instance_owners = {}
@@ -200,14 +201,15 @@ local function notify(event, item)
 	if not unseen then
 		return
 	end
+	local function report()
+		if item.status_token == token then
+			config.on_status(item)
+		end
+	end
 	if event.notify_later then
-		vim.schedule(function()
-			if item.status_token == token then
-				config.on_status(item)
-			end
-		end)
-	elseif item.status_token == token and not token.detached then
-		config.on_status(item)
+		text_lock.schedule(report)
+	elseif not token.detached then
+		text_lock.run(report)
 	end
 end
 

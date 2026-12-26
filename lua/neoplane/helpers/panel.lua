@@ -1,4 +1,5 @@
 local M = {}
+local text_lock = require("neoplane.helpers.text_lock")
 
 ---Open a panel window on the left, focused, with a new scratch buffer it keeps: `winfixbuf` makes `:edit` and
 ---`:buffer` raise E1513 there, so code that may run from a panel shows buffers with `file_windows.show`. The window
@@ -213,7 +214,7 @@ function M.open_filter(panel, options)
 		end,
 	})
 	local function close_popup()
-		vim.schedule(function()
+		text_lock.schedule(function()
 			if vim.api.nvim_win_is_valid(popup) then
 				vim.api.nvim_win_close(popup, true)
 			end
@@ -243,7 +244,7 @@ function M.open_filter(panel, options)
 				timer:close()
 				panel.filter = nil
 				panel.filter_index = nil
-				vim.schedule(function()
+				text_lock.schedule(function()
 					if options.valid() and vim.api.nvim_win_is_valid(panel.win) then
 						render()
 						restore_panel()
@@ -260,15 +261,13 @@ function M.open_filter(panel, options)
 			end
 			pending = true
 			timer:stop()
-			timer:start(
-				100,
-				0,
-				vim.schedule_wrap(function()
+			timer:start(100, 0, function()
+				text_lock.schedule(function()
 					if not finished and options.valid() and vim.api.nvim_buf_is_valid(input) then
 						apply_filter()
 					end
 				end)
-			)
+			end)
 		end,
 	})
 	vim.keymap.set({ "n", "i" }, "<Esc>", function()

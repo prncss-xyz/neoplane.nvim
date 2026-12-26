@@ -171,6 +171,20 @@ T["reuses a repository holding a directory named after a default branch"] = func
 	]])
 end
 
+T["opens a repository found while a buffer detaches once that is over"] = function()
+	child.lua([[
+		init("https://github.com/me/sample")
+		local detaching = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(detaching, false, { on_detach = function() vim.wait(300) end })
+		vim.ui.input = function(_, callback) callback("me/sample") end
+		require("neoplane.git").clone_github()
+		vim.api.nvim_buf_delete(detaching, { force = true })
+		assert(vim.wait(5000, function() return vim.api.nvim_buf_get_name(0) ~= "" end), vim.inspect(notifications))
+		assert_reused()
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]])
+end
+
 T["reuse keeps the branch and local changes without fetching"] = function()
 	child.lua([[
 		init("git@github.com:me/sample.git")

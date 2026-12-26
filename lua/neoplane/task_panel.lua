@@ -1,6 +1,7 @@
 local M = {}
 local panel_utils = require("neoplane.helpers.panel")
 local task_actions = require("neoplane.helpers.task_actions")
+local text_lock = require("neoplane.helpers.text_lock")
 
 local get_last_file_win = require("neoplane.helpers.win_history").get_last_file_win
 
@@ -194,7 +195,7 @@ local function leaf_tasks(tasks)
 	end, tasks)
 end
 
-local function render()
+local function draw()
 	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
 		return
 	end
@@ -241,6 +242,10 @@ local function render()
 			})
 		end
 	end
+end
+
+local function render()
+	text_lock.run(draw)
 end
 
 function M.list_tasks()

@@ -8,6 +8,7 @@ local window = require("neoplane.terms.window")
 
 local ensure_dir = require("neoplane.helpers.ensure_dir").ensure_dir
 local project_dir = require("neoplane.rooter").project_dir
+local text_lock = require("neoplane.helpers.text_lock")
 
 local function has_open_buffer(dir)
 	local artifact_cwd = require("neoplane.terms.artifacts.cwd")
@@ -146,8 +147,6 @@ local closes_on_exit = {
 	end,
 }
 
-local deletion_poll_ms = 10
-
 local shutting_down = false
 
 vim.api.nvim_create_autocmd("ExitPre", {
@@ -246,12 +245,20 @@ local function has_dead_buffer(terminal)
 	return terminal:has_buffer() and not terminal_indicator(terminal.bufnr)
 end
 
----Whether Neovim may still be deleting the terminal's buffer, so that deleting it again would raise `E937`: an autocmd is
----running the event loop. Once none is, the deletion is over or was stopped.
+---The autocmds and scripts that are running, or "" for none: `expand()` then raises `E489` while 'verbose' is set.
+---@return string
+local function call_stack()
+	local ok, stack = pcall(vim.fn.expand, "<stack>")
+	return ok and stack or ""
+end
+
+---Whether deleting the terminal's buffer would raise because a deletion is not over: that of any buffer while Neovim
+---detaches from it (`E565`), or that of this buffer while an autocmd runs the event loop (`E937`). Once neither is the case,
+---the deletion is over or was stopped.
 ---@param terminal neoplane.Terminal
 ---@return boolean
-local function is_deleting_buffer(terminal)
-	return vim.fn.expand("<stack>") ~= "" and has_dead_buffer(terminal)
+local function is_deletion_blocked(terminal)
+	return text_lock.is_locked() or call_stack() ~= "" and has_dead_buffer(terminal)
 end
 
 ---The events whose autocmds are running, outermost first. In the call stack, Neovim names an autocmd with a translated
@@ -260,7 +267,7 @@ end
 local function running_events()
 	local before, between = vim.fn.gettext('%s Autocommands for "%s"'):match("^(.-)%%s(.-)%%s")
 	local frame = "%.%." .. vim.pesc(before) .. "(%w+)" .. vim.pesc(between)
-	return vim.iter((".." .. vim.fn.expand("<stack>")):gmatch(frame)):totable()
+	return vim.iter((".." .. call_stack()):gmatch(frame)):totable()
 end
 
 ---The events during which Neovim refuses to delete the buffer they are for, whether it is being deleted or only hidden.
@@ -328,7 +335,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 			if instance:is_restarting() or not closes(exit_code) then
 				return false
 			end
-			if not is_deleting_buffer(instance.terminal) and not is_leaving_last_window(instance.terminal) then
+			if not is_deletion_blocked(instance.terminal) and not is_leaving_last_window(instance.terminal) then
 				return true
 			end
 			if not instance.follow_up then
@@ -375,7 +382,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		end
 	end
 	constructed = true
-	vim.schedule(function()
+	text_lock.schedule(function()
 		local terminal = instance.terminal
 		if terminal:has_buffer() then
 			if not prepare then
@@ -575,7 +582,7 @@ function Term:handle_osc(generation, sequence)
 	self.cwd = resolved_dir
 	self.send({ type = "cwd", value = resolved_dir })
 	-- Leave TermRequest so opening a file can trigger BufRead and FileType autocmds.
-	vim.schedule(function()
+	text_lock.schedule(function()
 		if generation ~= self.attachment_generation or self.cwd ~= resolved_dir or not self.terminal:is_open() then
 			return
 		end
@@ -671,25 +678,17 @@ function Term:on_detach()
 	end)
 end
 
----Run `action` on the next tick, after an exit, or once the deletion of the buffer or the start of a job is over: an autocmd
----that runs the event loop meanwhile lets that tick come first. Except for an automatic restart, which reuses the buffer,
----`action` also waits for the autocmds of the buffer leaving its last window. It replaces the action an earlier exit, kill or
----restart scheduled, and is dropped when a job starts first.
+---Run `action` on the next tick, after an exit, or once the deletion of a buffer or the start of a job is over: an autocmd or
+---an `on_detach` callback that runs the event loop meanwhile lets that tick come first. Except for an automatic restart,
+---which reuses the buffer, `action` also waits for the autocmds of the buffer leaving its last window. It replaces the action
+---an earlier exit, kill or restart scheduled, and is dropped when a job starts first.
 ---@param action fun()
 ---@param automatic_restart? boolean whether `action` starts again a job that failed by itself
 function Term:schedule_follow_up(action, automatic_restart)
 	local follow_up = { run = action, automatic_restart = automatic_restart == true }
 	self.follow_up = follow_up
-	local function run()
+	text_lock.schedule(function()
 		if self.follow_up ~= follow_up then
-			return
-		end
-		if
-			self.terminal.start_phase
-			or is_deleting_buffer(self.terminal)
-			or not follow_up.automatic_restart and is_leaving_last_window(self.terminal)
-		then
-			vim.defer_fn(run, deletion_poll_ms)
 			return
 		end
 		self.follow_up = nil
@@ -697,8 +696,11 @@ function Term:schedule_follow_up(action, automatic_restart)
 			vim.bo[self.terminal.bufnr].modified = false
 		end
 		follow_up.run()
-	end
-	vim.schedule(run)
+	end, function()
+		return self.terminal.start_phase ~= nil
+			or is_deletion_blocked(self.terminal)
+			or not follow_up.automatic_restart and is_leaving_last_window(self.terminal)
+	end)
 end
 
 ---Report that no job follows a `detach` sent with `restarting`: the restart failed, or a kill replaced it.

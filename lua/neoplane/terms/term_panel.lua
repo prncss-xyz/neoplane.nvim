@@ -6,6 +6,7 @@ local config = neoterm_config.term_panel
 local ensure_dir = require("neoplane.helpers.ensure_dir").ensure_dir
 local format_item = require("neoplane.terms.format_item").format_item(false, false)
 local get_query_fn = require("neoplane.terms.get_query_fn").get_query_fn
+local text_lock = require("neoplane.helpers.text_lock")
 
 local states = {}
 local highlight_namespace = vim.api.nvim_create_namespace("neoplane-panel")
@@ -505,7 +506,7 @@ refresh = function(state)
 		return
 	end
 	state.refresh_pending = true
-	vim.schedule(function()
+	text_lock.schedule(function()
 		state.refresh_pending = false
 		render(state)
 	end)

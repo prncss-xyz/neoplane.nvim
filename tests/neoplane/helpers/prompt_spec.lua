@@ -445,6 +445,44 @@ T["deletes the original selection only after successful task creation"] = functi
 	]])
 end
 
+T["deletes the selection of a task named while a buffer detaches once that is over"] = function()
+	child.lua([[
+		artifacts = vim.fn.tempname()
+		local config = require("neoplane.config")
+		config.dirs = { projects = vim.fn.tempname(), artifacts = artifacts }
+		config.default_branches = { "main" }
+		config.queries = { default = "name-task" }
+		config.tasks = { create_task_name = "{input}" }
+		stub_cwd({ resolve = function() return nil end })
+		local system = vim.system
+		vim.system = function(command, opts, callback)
+			if command[1] ~= "name-task" then
+				return system(command, opts, callback)
+			end
+			name_task = function() callback({ code = 0, stdout = "named", stderr = "" }) end
+		end
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "first", "selected", "last" })
+		vim.api.nvim_win_set_cursor(0, { 2, 0 })
+	]])
+	child.type_keys("V")
+	child.lua([[
+		local source, scope = vim.api.nvim_get_current_buf(), artifacts .. "/project/misc"
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, scope, "/root", "ready"))
+		wait_for(function() return name_task ~= nil end)
+		local detaching = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(detaching, false, {
+			on_detach = function()
+				name_task()
+				vim.wait(50)
+			end,
+		})
+		vim.api.nvim_buf_delete(detaching, { force = true })
+		wait_for(function() return vim.api.nvim_buf_line_count(source) == 2 end)
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(source, 0, -1, false), { "first", "last" }))
+		assert(vim.fn.filereadable(scope .. "/named/task.md") == 1 and vim.v.errmsg == "", vim.v.errmsg)
+	]])
+end
+
 T["preserves virtual columns when deleting a block selection"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()

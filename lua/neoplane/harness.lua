@@ -3,6 +3,7 @@ local M = {}
 local artifact_cwd = require("neoplane.terms.artifacts.cwd")
 local config = require("neoplane.config")
 local paths = require("neoplane.terms.artifacts.paths")
+local text_lock = require("neoplane.helpers.text_lock")
 local last_created_artifact
 
 local function sanitize_branch(summary)
@@ -89,7 +90,7 @@ local function task_name(input, callback, root, on_failure)
 		end
 	end
 	local function on_result(result)
-		vim.schedule(function()
+		text_lock.schedule(function()
 			local message = result.code ~= 0 and (result.stderr and result.stderr ~= "" and result.stderr or "Task naming query failed")
 				or (vim.trim(result.stdout) == "" and "create-task-name returned an empty name")
 			if message then

@@ -1,5 +1,6 @@
 local M = {}
 local last_window = require("neoplane.helpers.last_window")
+local text_lock = require("neoplane.helpers.text_lock")
 
 local group = vim.api.nvim_create_augroup("neoplane-terminal-host", { clear = true })
 
@@ -379,7 +380,7 @@ vim.api.nvim_create_autocmd("BufWinEnter", {
 		if not entered then
 			return
 		end
-		vim.schedule(function()
+		text_lock.schedule(function()
 			local displayed = displays(entered.window, entered.item)
 			if vim.api.nvim_win_is_valid(entered.window) and displayed ~= entered.settled_displayed then
 				entered.settled_displayed = displayed

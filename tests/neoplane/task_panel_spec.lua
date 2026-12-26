@@ -210,6 +210,47 @@ local filter_fixture = [[
 	end
 ]]
 
+T["is redrawn after a callback waited while a buffer detached"] =
+	MiniTest.new_set({ parametrize = { { "tasks" }, { "merges" }, { "directory" } } })
+T["is redrawn after a callback waited while a buffer detached"]["when the change is in the"] = function(source)
+	child.lua(filter_fixture .. [[
+		require("neoplane.task_panel").toggle()
+		local tasks_listener
+		index.subscribe = function(listener)
+			tasks_listener = listener
+			return function() end
+		end
+		require("neoplane.task_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		local other = checkout("other", "main")
+		local change, expected = unpack(({
+			tasks = { function() add("3-third"); tasks_listener() end, "3-third" },
+			merges = {
+				function()
+					merge_states[vim.fs.joinpath(artifacts, "sample", "1-first")] = { state = "running" }
+					merge_listener()
+				end,
+				"[merge running]",
+			},
+			directory = { function() vim.cmd.cd(other) end, "other [focus]" },
+		})[...])
+		local function text()
+			return table.concat(vim.api.nvim_buf_get_lines(panel, 0, -1, false), "\n")
+		end
+		local detaching = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(detaching, false, {
+			on_detach = function()
+				change()
+				vim.wait(50)
+			end,
+		})
+		assert(not text():find(expected, 1, true))
+		vim.api.nvim_buf_delete(detaching, { force = true })
+		assert(vim.wait(1000, function() return text():find(expected, 1, true) ~= nil end, 5), text())
+		assert(not vim.bo[panel].modifiable and vim.v.errmsg == "", vim.v.errmsg)
+	]], { source })
+end
+
 T["accepting a filtered row finds it after its merge marker changes"] = function()
 	child.lua(filter_fixture .. [[
 		local first = vim.fs.joinpath(artifacts, "sample", "1-first")

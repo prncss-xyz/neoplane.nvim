@@ -50,6 +50,26 @@ T["typed input preserves the nil selection argument and forwards completion"] = 
 	]])
 end
 
+T["prompts run after a callback waited while a buffer detached"] =
+	MiniTest.new_set({ parametrize = { { "run" }, { "prompt" } } })
+T["prompts run after a callback waited while a buffer detached"]["from"] = function(operation)
+	child.lua(
+		[[
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. package.path
+		local function contents() vim.cmd("new") end
+		package.loaded["neoplane.config"] = { prompts = { window = contents } }
+		vim.ui.select = function(choices, _, callback) callback(choices[1]) end
+		local detaching = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(detaching, false, { on_detach = function() vim.wait(50) end })
+		require("neoplane.prompts")[...](contents)
+		vim.api.nvim_buf_delete(detaching, { force = true })
+		assert(vim.wait(1000, function() return #vim.api.nvim_list_wins() == 2 end, 5), vim.v.errmsg)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]],
+		{ operation }
+	)
+end
+
 local lines = { "abcdefgh", "abcdefghijklmnop", "a", "abcde", "", "abcdefghijk" }
 local pad = string.rep(" ", 15)
 local full = { "cdefgh", "cdefghijklmnop", pad, "cde", pad, "cdefghijk" }

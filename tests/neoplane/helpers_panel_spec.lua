@@ -338,6 +338,50 @@ T["closing or moving the panel closes its popup and cancels pending input"] = fu
 	end
 end
 
+local function run_then_wait_while_detaching(action)
+	child.lua(
+		[=[
+		local detaching = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(detaching, false, { on_detach = function() vim.wait(200) end })
+		assert(loadstring(...))()
+		vim.api.nvim_buf_delete(detaching, { force = true })
+	]=],
+		{ action }
+	)
+end
+
+T["the filter applies after a callback waited while a buffer detached"] = function()
+	setup()
+	run_then_wait_while_detaching('query("other")')
+	child.lua([=[
+		assert(vim.wait(500, function() return #panel.rows == 1 end), vim.inspect(panel.rows))
+		assert(vim.api.nvim_buf_get_lines(panel.buf, 0, -1, false)[1] == "other")
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]=])
+end
+
+T["closing the panel closes its popup after a callback waited while a buffer detached"] = function()
+	setup_beside_window()
+	run_then_wait_while_detaching("vim.api.nvim_win_close(panel.win, false)")
+	child.lua([=[
+		assert(vim.wait(500, function() return not vim.api.nvim_win_is_valid(popup) end))
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]=])
+end
+
+T["closing the popup shows every row after a callback waited while a buffer detached"] = function()
+	setup()
+	child.lua([=[
+		query("other")
+		assert(vim.wait(500, function() return #panel.rows == 1 end))
+	]=])
+	run_then_wait_while_detaching("vim.api.nvim_win_close(panel.filter_popup, true)")
+	child.lua([=[
+		assert(vim.wait(500, function() return #panel.rows == 3 end), vim.inspect(panel.rows))
+		assert(vim.api.nvim_buf_line_count(panel.buf) == 3 and vim.v.errmsg == "", vim.v.errmsg)
+	]=])
+end
+
 T["the selected row stays above the popup through every selection move"] = function()
 	for _, winbar in ipairs({ "", "bar" }) do
 		for _, scrolloff in ipairs({ 0, 999 }) do

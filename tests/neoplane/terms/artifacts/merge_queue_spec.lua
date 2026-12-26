@@ -317,6 +317,159 @@ T["queue"]["mergeable starts the merge command without a prompt, and success rec
 	]])
 end
 
+T["queue"]["a merge that ends while a buffer detaches calls on_success and refreshes the queue with the task panel open"] = function()
+	child.lua([[
+		local config = package.loaded["neoplane.config"]
+		config.open_files_do_not_replace_types = {}
+		config.task_panel = { width = 30, keybindings = {} }
+		config.tasks = { default_mode = "all", status = { { name = "ready" } } }
+		local first, second = folder_task("sample", "first"), folder_task("sample", "second")
+		for _, task in ipairs({ first, second }) do
+			task.status, task.logical_status = "ready", "ready"
+		end
+		index = { first, second }
+		mark(first, nil, 1)
+		mark(second, nil, 2)
+		require("neoplane.task_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		check()
+		assert(#started == 1)
+		local detaching = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_attach(detaching, false, {
+			on_detach = function()
+				started[1].on_success(output(hash))
+				assert(#successes == 1)
+				vim.wait(50)
+			end,
+		})
+		vim.api.nvim_buf_delete(detaching, { force = true })
+		assert(vim.wait(1000, function() return #started == 2 end, 5), vim.inspect(started))
+		vim.wait(50)
+		local text = table.concat(vim.api.nvim_buf_get_lines(panel, 0, -1, false), "\n")
+		assert(not text:find("first  [merge", 1, true) and text:find("second  [merge running]", 1, true), text)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
+	]])
+end
+
+T["queue"]["while a buffer detaches"] = MiniTest.new_set({
+	hooks = {
+		pre_case = function()
+			child.lua([[
+				local stub = package.loaded["neoplane.git"]
+				package.loaded["neoplane.git"] = nil
+				stub.vacate_worktree = require("neoplane.git").vacate_worktree
+				package.loaded["neoplane.git"] = stub
+				package.loaded["neoplane.terms"].kill_in_dir = function() end
+				function open_file(task)
+					local bufnr = vim.fn.bufadd(vim.fs.joinpath(projects, task.project, task.branch, "file.txt"))
+					vim.fn.bufload(bufnr)
+					return bufnr
+				end
+				function while_detaching(action)
+					local result
+					local detaching = vim.api.nvim_create_buf(false, true)
+					vim.api.nvim_buf_attach(detaching, false, { on_detach = function() result = action() end })
+					vim.api.nvim_buf_delete(detaching, { force = true })
+					return result
+				end
+				function started_paths()
+					return vim.tbl_map(function(definition) return definition.task_path end, started)
+				end
+			]])
+		end,
+	},
+})
+
+T["queue"]["while a buffer detaches"]["a merge waits until that is over and starts once"] = MiniTest.new_set({
+	parametrize = { { "auto.wake" }, { "a poll" }, { "the end of another merge" }, { "all of them" } },
+})
+T["queue"]["while a buffer detaches"]["a merge waits until that is over and starts once"]["after"] = function(source)
+	child.lua(
+		[[
+		local source = ...
+		local first, feature, held = folder_task("sample", "first"), folder_task("sample", "feature"), folder_task("other", "held")
+		local held_main = vim.fs.joinpath(projects, "other", "main")
+		local file, held_file = open_file(feature), open_file(held)
+		index = { first, feature, held }
+		mark(first, nil, 1)
+		mark(held, nil, 3)
+		dirty[held_main] = true
+		check()
+		assert(#started == 1 and timers[1].running)
+		mark(feature, nil, 2)
+		local triggers = {
+			["auto.wake"] = function()
+				dirty[held_main] = nil
+				auto.wake()
+			end,
+			["a poll"] = function()
+				dirty[held_main] = nil
+				timers[1].callback()
+			end,
+			["the end of another merge"] = function() started[1].on_success(output(hash)) end,
+		}
+		local due = source == "the end of another merge" and { feature.path } or { held.path }
+		if source == "all of them" then due = { feature.path, held.path } end
+		local seen = while_detaching(function()
+			for _ = 1, 2 do
+				for name, trigger in pairs(triggers) do
+					if name == source or source == "all of them" then trigger() end
+				end
+				vim.wait(50)
+			end
+			local states = vim.tbl_map(function(path)
+				return { queue.state({ path = path }).state, require("neoplane.terms.artifacts.active").occupies(path) }
+			end, due)
+			return { started = #started, states = states, errors = errors() }
+		end)
+		assert(vim.deep_equal(seen, {
+			started = 1,
+			states = vim.tbl_map(function() return { "waiting", false } end, due),
+			errors = {},
+		}), vim.inspect(seen))
+		assert(vim.wait(1000, function() return #started > #due end, 5), vim.inspect({ started_paths(), notifications }))
+		vim.wait(50)
+		assert(vim.deep_equal(started_paths(), vim.list_extend({ first.path }, due)), vim.inspect(started_paths()))
+		for _, path in ipairs(due) do
+			assert(queue.state({ path = path }).state == "running")
+			assert(not vim.api.nvim_buf_is_valid(path == held.path and held_file or file))
+		end
+		assert(#errors() == 0 and vim.v.errmsg == "", vim.inspect({ notifications, vim.v.errmsg }))
+	]],
+		{ source }
+	)
+end
+
+T["queue"]["while a buffer detaches"]["the merge to start is chosen once that is over"] =
+	MiniTest.new_set({ parametrize = { { "off" }, { "unmarked" }, { "older" } } })
+T["queue"]["while a buffer detaches"]["the merge to start is chosen once that is over"]["with"] = function(change)
+	child.lua(
+		[[
+		local change = ...
+		local feature, older = folder_task("sample", "feature"), folder_task("sample", "older")
+		local file = open_file(feature)
+		index = { feature, older }
+		mark(feature, nil, 2)
+		local changes = {
+			off = function() select_mode("off") end,
+			unmarked = function() vim.fn.delete(vim.fs.joinpath(feature.cwd, "mergeable.txt")) end,
+			older = function() mark(older, nil, 1) end,
+		}
+		while_detaching(function()
+			auto.wake()
+			vim.wait(50)
+			changes[change]()
+		end)
+		vim.wait(100)
+		assert(vim.deep_equal(started_paths(), change == "older" and { older.path } or {}), vim.inspect(started_paths()))
+		local state = queue.state(indexed(feature))
+		assert(change == "unmarked" and state == nil or state.state == "waiting", vim.inspect(state))
+		assert(vim.api.nvim_buf_is_valid(file) and #errors() == 0, vim.inspect(notifications))
+	]],
+		{ change }
+	)
+end
+
 T["queue"]["a non-hash last line or a failed exit skips until mergeable is touched"] = function()
 	child.lua([[
 		local feature = folder_task("sample", "feature")
