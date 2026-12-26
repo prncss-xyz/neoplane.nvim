@@ -701,7 +701,7 @@ In the picker, `<C-e>`, `<C-f>`, `<C-g>` and `<C-r>` open the explorer, or pick 
 | Function | Effect |
 | --- | --- |
 | `require("neoplane.helpers.edit_file_under_cursor")()` | Opens the path under the cursor in the last file window. A `:line` or `:line:column` suffix sets the cursor. |
-| `require("neoplane.helpers.win_history").focus_last_win()` | Goes back to the last window that is not floating. It needs the `WinEnter` autocommand of [Setup](#setup). |
+| `require("neoplane.helpers.win_history").focus_last_win()` | Goes back to the last window that is not floating, entering terminal mode in a terminal. A terminal buffer left without its terminal does not enter insert mode unless it is `modifiable`. It needs the `WinEnter` autocommand of [Setup](#setup). |
 | `require("neoplane.helpers.win_history").get_last_file_win()` | Returns the current window when it shows a file, or else the last one that did, or nil. |
 | `require("neoplane.helpers.toggle_index_file")()` | Renames the current file between its flat and nested forms: `a.lua` and `a/init.lua`, or `a.b.md` and `a/b.md`. `a/index.md` becomes `a.md`. It does not flatten a directory that holds other files. |
 | `require("neoplane.helpers.project_file").get_project_file(dir, exclude)` | Returns the last used file under `dir`, or else, when `dir` is a repository, a changed or tracked one, or else its `README.md`. `exclude` lists files and directories to leave out. |

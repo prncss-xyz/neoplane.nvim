@@ -1,6 +1,7 @@
 local M = {}
 
 local file_windows = require("neoplane.helpers.file_windows")
+local terminal_buffer = require("neoplane.helpers.terminal_buffer")
 
 local function is_non_floating(win_id)
 	return vim.api.nvim_win_is_valid(win_id) and vim.api.nvim_win_get_config(win_id).relative == ""
@@ -43,9 +44,18 @@ end
 function M.focus_last_win()
 	local target = get_last_win()
 	if target then
+		local from_terminal = vim.api.nvim_get_mode().mode == "t"
 		vim.api.nvim_set_current_win(target)
 		if vim.bo.buftype == "terminal" then
-			vim.cmd.startinsert()
+			local bufnr = vim.api.nvim_get_current_buf()
+			local function start_insert()
+				terminal_buffer.start_insert(bufnr)
+			end
+			if from_terminal and not terminal_buffer.indicator(bufnr) then
+				vim.schedule(start_insert)
+			else
+				start_insert()
+			end
 		end
 	end
 end

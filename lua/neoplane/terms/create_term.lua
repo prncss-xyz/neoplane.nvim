@@ -9,6 +9,7 @@ local window = require("neoplane.terms.window")
 local ensure_dir = require("neoplane.helpers.ensure_dir").ensure_dir
 local project_dir = require("neoplane.rooter").project_dir
 local text_lock = require("neoplane.helpers.text_lock")
+local terminal_buffer = require("neoplane.helpers.terminal_buffer")
 
 local function has_open_buffer(dir)
 	local artifact_cwd = require("neoplane.terms.artifacts.cwd")
@@ -210,21 +211,12 @@ local function report_failed_end(term, exit_code, reason)
 	end, exit_code, reason)
 end
 
----The indicator of `:ls` for the terminal of a buffer: "R" until its `TermClose`, even once its process was stopped or has
----exited, then "F" when the program ended by itself; nil when the buffer closed. The listing starts without a line break when
----a UI handles the messages (`ext_messages`).
----@param bufnr integer
----@return "R"|"F"|nil
-local function terminal_indicator(bufnr)
-	return ("\n" .. vim.fn.execute("ls!")):match("\n *" .. bufnr .. "...([RF])")
-end
-
 ---Whether the terminal's buffer lost its terminal, which Neovim closes first when it deletes the buffer. Such a buffer stays
 ---when an autocmd that raises stops the deletion.
 ---@param terminal neoplane.Terminal
 ---@return boolean
 local function has_dead_buffer(terminal)
-	return terminal:has_buffer() and not terminal_indicator(terminal.bufnr)
+	return terminal:has_buffer() and not terminal_buffer.indicator(terminal.bufnr)
 end
 
 ---The autocmds and scripts that are running, or "" for none: `expand()` then raises `E489` while 'verbose' is set.
@@ -377,19 +369,10 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 	return instance
 end
 
----Enter terminal or insert mode only if the terminal's buffer is current and accepts it: a buffer without its terminal
----does so only while it is `modifiable`.
----@param terminal neoplane.Terminal
-local function start_insert_in(terminal)
-	if vim.api.nvim_get_current_buf() == terminal.bufnr and (vim.bo.modifiable or not has_dead_buffer(terminal)) then
-		vim.cmd.startinsert()
-	end
-end
-
 function Term:on_open()
 	self.send({ type = "focus" })
 	vim.schedule(function()
-		start_insert_in(self.terminal)
+		terminal_buffer.start_insert(self.terminal.bufnr)
 	end)
 end
 
@@ -444,7 +427,7 @@ function Term:sync_job()
 	local job = self.job
 	local status = vim.v.event.status
 	if status and tonumber(vim.fn.expand("<abuf>")) == job.bufnr then
-		local indicator = terminal_indicator(job.bufnr)
+		local indicator = terminal_buffer.indicator(job.bufnr)
 		if status == -1 and not indicator then
 			mark_closing(job)
 		elseif status ~= -1 and (indicator == "F" or not indicator and is_handling_term_close()) then
@@ -836,7 +819,7 @@ function Term:put(str, start_insert)
 		vim.api.nvim_chan_send(self.terminal.job_id, "\27[200~" .. str .. "\27[201~")
 		if start_insert then
 			vim.schedule(function()
-				start_insert_in(self.terminal)
+				terminal_buffer.start_insert(self.terminal.bufnr)
 			end)
 		end
 	end)
