@@ -1983,6 +1983,84 @@ T["ending a term"]["a stopped job whose on_success is not called keeps no output
 	)
 end
 
+local idle_reports = { "status idle", "on_working_change false", "on_status idle" }
+T["ending a term"]["a job that ends before a kill or restart stops it keeps no output"] = MiniTest.new_set({
+	parametrize = {
+		{ "restart, wiped by on_status", vim.list_extend(vim.list_slice(idle_reports), { "detach", "create" }) },
+		{ "restart, exit during on_status", vim.list_extend(vim.list_slice(idle_reports), { "detach", "create" }) },
+		{ "kill from TermClose", { "status success ended", "on_status success", "detach" } },
+		{
+			"kill from TermClose, then restart",
+			{ "status success ended", "status idle", "on_status idle", "detach", "create" },
+		},
+	},
+})
+T["ending a term"]["a job that ends before a kill or restart stops it keeps no output"]["when its buffer is deleted"] = function(
+	ordering,
+	expected
+)
+	child.lua(
+		[==[
+		local ordering, expected = ...
+		local killed_from_term_close = vim.startswith(ordering, "kill from TermClose")
+		local item
+		if killed_from_term_close then
+			vim.api.nvim_create_autocmd("TermClose", {
+				callback = function(event)
+					if item and event.buf == item.term.terminal.bufnr then
+						item.term:kill(true)
+						return true
+					end
+				end,
+			})
+		end
+		local cmd = "trap 'exit 0' HUP; " .. print_lines .. exit_with
+		item = start({ cmd = cmd, on_success = read_output, osc_status = true })
+		local bufnr, job_id = item.term.terminal.bufnr, item.term.terminal.job_id
+		wait_for_line(bufnr, "two")
+		local job = item.term.job
+		if ordering == "kill from TermClose" then
+			log = {}
+			finish(item, 0)
+		elseif killed_from_term_close then
+			local other = start({ key = "other", on_failure = false })
+			vim.api.nvim_buf_attach(other.term.terminal.bufnr, false, {
+				on_detach = function()
+					log = {}
+					finish(item, 0)
+					wait_for_exit(item, pause_with.wait)
+					item.term:restart()
+				end,
+			})
+			delete_with.delete(other.term.terminal.bufnr)
+		else
+			local during_report = {
+				["restart, wiped by on_status"] = function() close(item, "bwipeout!") end,
+				["restart, exit during on_status"] = function()
+					finish(item, 0)
+					assert(vim.wait(3000, function() return item.term.jobs[job_id] == false end, 5))
+				end,
+			}
+			report(item, "working")
+			log = {}
+			on_status = function()
+				on_status = nil
+				during_report[ordering]()
+			end
+			item.term:restart()
+		end
+		wait_for(expected[#expected])
+		assert(vim.wait(3000, function()
+			return job.exit_status == 0 and not vim.api.nvim_buf_is_valid(bufnr)
+		end, 5))
+		vim.wait(50)
+		expect(log, expected)
+		assert(not pcall(job.output.last_line), "the output was kept")
+	]==],
+		{ ordering, expected }
+	)
+end
+
 local reports = { "working", "on_status working", "blocked", "on_status blocked" }
 local function after_reports(...)
 	return vim.list_extend(vim.list_slice(reports), { ... })
