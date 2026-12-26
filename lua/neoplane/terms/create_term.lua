@@ -254,6 +254,32 @@ local function is_deleting_buffer(terminal)
 	return vim.fn.expand("<stack>") ~= "" and has_dead_buffer(terminal)
 end
 
+---The events whose autocmds are running, outermost first. In the call stack, Neovim names an autocmd with a translated
+---message that holds its event, then its pattern. The text around the event tells it from patterns, functions and scripts.
+---@return string[]
+local function running_events()
+	local before, between = vim.fn.gettext('%s Autocommands for "%s"'):match("^(.-)%%s(.-)%%s")
+	local frame = "%.%." .. vim.pesc(before) .. "(%w+)" .. vim.pesc(between)
+	return vim.iter((".." .. vim.fn.expand("<stack>")):gmatch(frame)):totable()
+end
+
+---The events during which Neovim refuses to delete the buffer they are for, whether it is being deleted or only hidden.
+local window_leave_events = { BufWinLeave = true, BufHidden = true }
+
+---Whether the terminal's buffer may be leaving its last window, so that deleting it would raise `E937`: an autocmd of that
+---event is running the event loop. `<abuf>` only tells the buffer of the innermost event, so an outer one always counts.
+---@param terminal neoplane.Terminal
+---@return boolean
+local function is_leaving_last_window(terminal)
+	local events = running_events()
+	for index, event in ipairs(events) do
+		if window_leave_events[event] and (index < #events or tonumber(vim.fn.expand("<abuf>")) == terminal.bufnr) then
+			return true
+		end
+	end
+	return false
+end
+
 ---Record that the buffer of `job` closes while it runs, which stops it.
 ---@param job neoplane.Job
 local function mark_closing(job)
@@ -302,7 +328,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 			if instance:is_restarting() or not closes(exit_code) then
 				return false
 			end
-			if not is_deleting_buffer(instance.terminal) then
+			if not is_deleting_buffer(instance.terminal) and not is_leaving_last_window(instance.terminal) then
 				return true
 			end
 			if not instance.follow_up then
@@ -403,14 +429,13 @@ function Term:register_job(terminal, job_id)
 	return job
 end
 
----Whether no `TermRequest` is nested in the innermost `TermClose` being handled. Neovim translates the text around the names
----of the events in the call stack.
+---Whether no `TermRequest` is nested in the innermost `TermClose` being handled.
 ---@return boolean
 local function is_handling_term_close()
 	local innermost
-	for word in vim.fn.expand("<stack>"):gmatch("%w+") do
-		if word == "TermClose" or word == "TermRequest" then
-			innermost = word
+	for _, event in ipairs(running_events()) do
+		if event == "TermClose" or event == "TermRequest" then
+			innermost = event
 		end
 	end
 	return innermost == "TermClose"
@@ -647,8 +672,9 @@ function Term:on_detach()
 end
 
 ---Run `action` on the next tick, after an exit, or once the deletion of the buffer or the start of a job is over: an autocmd
----that runs the event loop meanwhile lets that tick come first. It replaces the action an earlier exit, kill or restart
----scheduled, and is dropped when a job starts first.
+---that runs the event loop meanwhile lets that tick come first. Except for an automatic restart, which reuses the buffer,
+---`action` also waits for the autocmds of the buffer leaving its last window. It replaces the action an earlier exit, kill or
+---restart scheduled, and is dropped when a job starts first.
 ---@param action fun()
 ---@param automatic_restart? boolean whether `action` starts again a job that failed by itself
 function Term:schedule_follow_up(action, automatic_restart)
@@ -658,7 +684,11 @@ function Term:schedule_follow_up(action, automatic_restart)
 		if self.follow_up ~= follow_up then
 			return
 		end
-		if self.terminal.start_phase or is_deleting_buffer(self.terminal) then
+		if
+			self.terminal.start_phase
+			or is_deleting_buffer(self.terminal)
+			or not follow_up.automatic_restart and is_leaving_last_window(self.terminal)
+		then
 			vim.defer_fn(run, deletion_poll_ms)
 			return
 		end
