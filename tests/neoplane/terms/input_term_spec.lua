@@ -368,8 +368,9 @@ local blockwise_dollar_lines = { "abcdefgh", "abcdefghijklmnop", "abcde" }
 ---@param source string[]
 ---@param cursor integer[]
 ---@param keys string
+---@param last? boolean
 ---@return string[] inserted lines of the input term, the span first
-local function put_selection(source, cursor, keys)
+local function put_selection(source, cursor, keys, last)
 	child.lua([[item = open_input()]])
 	wait_insert()
 	child.type_keys("<Esc>", "q")
@@ -380,16 +381,134 @@ local function put_selection(source, cursor, keys)
 		vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, source)
 		vim.api.nvim_win_set_cursor(0, cursor)
-		vim.keymap.set({ "x", "s" }, "Z", function()
+		vim.keymap.set({ "x", "s", "n" }, "Z", function()
 			terms.put({ instance_count = item.instance_count }, "{selection_span}\n{selection_contents}")
 			put_done = true
 		end)
 	]],
 		{ source, cursor }
 	)
-	child.type_keys(keys, "Z")
+	child.type_keys(keys, last and "<Esc>" or "", "Z")
 	eventually([[put_done]])
 	return child.lua_get("lines(host.current().bufnr)")
+end
+
+T["put expands the last blockwise selection from Insert mode"] = function()
+	child.lua([[
+		vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
+		vim.wo.virtualedit = "insert"
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "abcdefghijklmnop", "abcde" })
+		vim.api.nvim_win_set_cursor(0, { 1, 2 })
+		vim.keymap.set("i", "<F5>", function()
+			result = require("neoplane.put").expand("{selection_span}\n{selection_contents}", { bufnr = vim.api.nvim_get_current_buf() })
+		end)
+	]])
+	child.type_keys("<C-v>2j$", "<Esc>", "i", "<F5>")
+	assert.same("@source.txt:L1C:3-L3C:5\ncdefgh\ncdefghijklmnop\ncde\n", child.lua_get("result"))
+	assert.same("i", child.lua_get("vim.fn.mode()"))
+end
+
+for mode, keys in pairs({ n = "", i = "i" }) do
+	T["put reads the saved Visual marks from an expression mapping in mode " .. mode] = function()
+		child.lua([[
+			vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "abcdefghijklmnop", "abcde" })
+			vim.api.nvim_win_set_cursor(0, { 1, 2 })
+			local function context()
+				return { vim.fn.mode(), vim.api.nvim_get_current_win(), vim.fn.winsaveview(), vim.api.nvim_list_bufs() }
+			end
+			vim.keymap.set({ "n", "i" }, "<F5>", function()
+				local before = context()
+				result = require("neoplane.put").expand("{selection_span}\n{selection_contents}", { bufnr = vim.api.nvim_get_current_buf() })
+				preserved = vim.deep_equal(before, context())
+				return ""
+			end, { expr = true })
+		]])
+		child.type_keys("<C-v>2j$", "<Esc>", keys, "<F5>")
+		assert.same("@source.txt:L1C:3-L3C:6\ncdefgh\nabcdefghijklmnop\nabcde\n", child.lua_get("result"))
+		assert.same(true, child.lua_get("preserved"))
+		assert.same(mode, child.lua_get("vim.fn.mode()"))
+	end
+end
+
+T["put can expand the current blockwise selection directly from Visual mode"] = function()
+	child.lua([[
+		vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "abcdefghijklmnop", "abcde" })
+		vim.api.nvim_win_set_cursor(0, { 1, 2 })
+		vim.keymap.set("x", "<F5>", function()
+			result = require("neoplane.put").expand("{selection_contents}", { bufnr = vim.api.nvim_get_current_buf() })
+		end)
+	]])
+	child.type_keys("<C-v>2j$", "<F5>")
+	assert.same("cdefgh\ncdefghijklmnop\ncde\n", child.lua_get("result"))
+end
+
+T["put expands the last blockwise selection from Terminal mode"] = function()
+	child.lua([[
+		vim.cmd("terminal printf 'abcdefgh\\nabcdefghijklmnop\\nabcde\\n'; cat")
+		wait_for(function() return vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == "abcdefgh" end)
+		vim.api.nvim_win_set_cursor(0, { 1, 2 })
+		local function context()
+			return { vim.fn.mode(), vim.api.nvim_get_current_win(), vim.fn.winsaveview(), vim.api.nvim_list_bufs() }
+		end
+		vim.keymap.set("t", "<F5>", function()
+			local before = context()
+			events = {}
+			local observer = vim.api.nvim_create_autocmd({ "BufNew", "BufWipeout", "ModeChanged", "TermEnter", "TermLeave" }, {
+				callback = function(ev) table.insert(events, ev.event) end,
+			})
+			result = require("neoplane.put").expand("{selection_contents}", { bufnr = vim.api.nvim_get_current_buf() })
+			preserved = vim.deep_equal(before, context())
+			vim.api.nvim_del_autocmd(observer)
+		end)
+	]])
+	child.type_keys("<C-v>2j$", "<Esc>", "i", "<F5>")
+	assert.same("cdefgh\ncdefghijklmnop\ncde\n", child.lua_get("result"))
+	assert.same(true, child.lua_get("preserved"))
+	assert.same({}, child.lua_get("events"))
+	assert.same("t", child.lua_get("vim.fn.mode()"))
+end
+
+for mode, keys in pairs({ Visual = "", Select = "<C-g>" }) do
+	T["put preserves " .. mode .. " mode while reading another buffer's last block"] = function()
+		child.lua([[
+			vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "abcdefghijklmnop", "abcde" })
+			vim.api.nvim_win_set_cursor(0, { 1, 2 })
+			source = vim.api.nvim_get_current_buf()
+		]])
+		child.type_keys("<C-v>2j$", "<Esc>")
+		child.lua([[
+			vim.cmd.new()
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { "caller text", "caller selection" })
+			vim.api.nvim_win_set_cursor(0, { 1, 1 })
+			local function context()
+				return { vim.fn.mode(), vim.fn.getpos("v"), vim.fn.winsaveview(), vim.api.nvim_get_current_win() }
+			end
+			vim.keymap.set({ "x", "s" }, "<F5>", function()
+				local before = context()
+				result = require("neoplane.put").expand("{selection_span}\n{selection_contents}", { bufnr = source })
+				preserved = vim.deep_equal(before, context())
+			end)
+		]])
+		child.type_keys("vj2l", keys, "<F5>")
+		assert.same("@source.txt:L1C:3-L3C:5\ncdefgh\ncdefghijklmnop\ncde\n", child.lua_get("result"))
+		assert.same(true, child.lua_get("preserved"))
+	end
+end
+
+for name, case in pairs({
+	downwards = { { 1, 2 }, "<C-v>2j$", "L1C:3-L3C:5", { "cdefgh", "cdefghijklmnop", "cde" } },
+	upwards = { { 3, 2 }, "<C-v>2k$", "L1C:3-L3C:5", { "cdefgh", "cdefghijklmnop", "cde" } },
+	blockwise = { { 1, 2 }, "<C-v>2j2l", "L1C:3-L3C:5", { "cde", "cde", "cde" } },
+	["left dollar"] = { { 1, 2 }, "<C-v>2j$h", "L1C:3-L3C:5", { "cde", "cde", "cde" } },
+}) do
+	T["put sends the last blockwise selection: " .. name] = function()
+		local expected = vim.list_extend({ "@source.txt:" .. case[3] }, case[4])
+		table.insert(expected, "")
+		assert.same(expected, put_selection(blockwise_dollar_lines, case[1], case[2], true))
+	end
 end
 
 for name, case in pairs({
@@ -457,10 +576,12 @@ for name, case in pairs({
 		contents = { "éé", " 語語" },
 	},
 }) do
-	T["put reports byte columns for a blockwise $ selection with " .. name] = function()
-		local expected = vim.list_extend({ "@source.txt:" .. case.span }, case.contents)
-		table.insert(expected, "")
-		assert.same(expected, put_selection(case.source, case.cursor, case.keys))
+	for _, last in ipairs({ false, true }) do
+		T["put reports byte columns for a " .. (last and "last " or "") .. "blockwise $ selection with " .. name] = function()
+			local expected = vim.list_extend({ "@source.txt:" .. case.span }, case.contents)
+			table.insert(expected, "")
+			assert.same(expected, put_selection(case.source, case.cursor, case.keys, last))
+		end
 	end
 end
 

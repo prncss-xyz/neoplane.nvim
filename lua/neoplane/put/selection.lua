@@ -45,15 +45,84 @@ function M.capture()
 	return selection(path, type_, start, end_, lines)
 end
 
+local function can_reselect()
+	local ok, err = pcall(vim.api.nvim_set_current_buf, 0)
+	if not ok and not err:match("^E565:") then
+		error(err, 0)
+	end
+	return ok
+end
+
+local function capture_last_block(restore)
+	local view = vim.fn.winsaveview()
+	vim.cmd("noautocmd normal! gv")
+	local ok, value = pcall(M.capture)
+	if not restore then
+		vim.cmd("noautocmd normal! \27")
+	end
+	vim.fn.winrestview(view)
+	if restore then
+		restore()
+	end
+	assert(ok, value)
+	return assert(value, "last blockwise selection could not be reselected")
+end
+
+local function capture_block_from_other_mode(bufnr)
+	local scratch = assert(
+		tonumber(vim.api.nvim_exec2("noautocmd echo nvim_create_buf(v:false, v:true)", { output = true }).output)
+	)
+	local key = "<Plug>(neoplane-read-last-block)"
+	local value
+	local ok, err = pcall(function()
+		vim.keymap.set("n", key, function()
+			value = vim.api.nvim_buf_call(bufnr, capture_last_block)
+		end, { buffer = scratch, nowait = true })
+		vim.api.nvim_buf_call(scratch, function()
+			vim.cmd("noautocmd normal " .. vim.keycode(key))
+		end)
+	end)
+	vim.cmd("noautocmd bwipeout! " .. scratch)
+	assert(ok, err)
+	return assert(value)
+end
+
+local function restore_visual(mode, type_)
+	local win = vim.api.nvim_get_current_win()
+	local anchor = vim.fn.getpos("v")
+	local view = vim.fn.winsaveview()
+	local keys = mode == type_ and type_ or type_ .. "\7"
+	return function()
+		vim.api.nvim_win_call(win, function()
+			vim.fn.setpos(".", anchor)
+			vim.cmd("noautocmd normal! " .. keys)
+			vim.fn.winrestview(view)
+		end)
+	end
+end
+
 function M.get(ctx)
 	-- exit visual/select mode in the target buffer so marks are set
-	if vim.api.nvim_get_current_buf() == ctx.bufnr and vim.fn.mode():match("[vV\22sS\19]") then
-		vim.cmd([[noautocmd normal! \<Esc>]])
+	local mode = vim.fn.mode()
+	local active_type = visual_types[mode]
+	if vim.api.nvim_get_current_buf() == ctx.bufnr and active_type then
+		vim.cmd("noautocmd normal! \27")
+		mode, active_type = "n", nil
+	end
+
+	local type_ = vim.api.nvim_buf_call(ctx.bufnr, vim.fn.visualmode)
+	if type_ == "\22" and can_reselect() then
+		if mode ~= "n" and not active_type then
+			return capture_block_from_other_mode(ctx.bufnr)
+		end
+		local restore = active_type and restore_visual(mode, active_type)
+		return vim.api.nvim_buf_call(ctx.bufnr, function()
+			return capture_last_block(restore)
+		end)
 	end
 
 	local start_mark = vim.api.nvim_buf_get_mark(ctx.bufnr, "<")
 	local end_mark = vim.api.nvim_buf_get_mark(ctx.bufnr, ">")
-	local type_ = vim.api.nvim_buf_call(ctx.bufnr, vim.fn.visualmode)
 	local start_row, start_col = start_mark[1] - 1, start_mark[2]
 	local end_row, end_col = end_mark[1] - 1, end_mark[2] + 1
 	if type_ == "V" then
