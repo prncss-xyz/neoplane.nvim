@@ -7,12 +7,11 @@ local fired = {}
 ---@type table<string, true>
 local dismissed = {}
 
----@alias neoplane.AutoMode "off"|"merge"|"project"|"scope"|"max"
+---@alias neoplane.AutoMode "off"|"merge"|"project"|"scope"|"max"|"isolate"
 
 ---@type neoplane.AutoMode
 local mode = "off"
 
----Last tier of new tasks each mode admits, see `tier`. A mode without one starts no task step.
 ---@type table<neoplane.AutoMode, integer>
 local admitted_tiers = { project = 1, scope = 2, max = 3 }
 
@@ -30,13 +29,34 @@ local stalled_term = "keep"
 ---@field started? boolean whether a term other than the preparing one was created
 ---@field held? boolean whether it keeps its task active for a while without ever having run a terminal
 ---@field failed? boolean
+---@field presence? boolean whether this is a presence trigger
+---@field starting? boolean whether its definitions are still being launched
 
----Terms of each launch, ended or not.
----@type table<neoplane.AutoLaunch, table<table, true>>
+---Terms of each launch, with true for preparing or running and false for ended.
+---@type table<neoplane.AutoLaunch, table<table, boolean>>
 local launches = {}
 local refreshing = 0
 local refresh_scheduled = false
+local fresh_barrier = false
 local auto_listeners = {}
+local isolation
+local reconsider
+local settle
+
+local function isolated(task)
+	return require("neoplane.terms.artifacts.tasks").field(task.path, "isolate") == "true"
+end
+
+local function eligible(task)
+	return isolated(task) == (mode == "isolate")
+end
+
+local function release_isolation(launch)
+	if isolation == launch then
+		isolation = nil
+		reconsider(nil, true)
+	end
+end
 
 local function lock_path()
 	return vim.fs.joinpath(vim.fn.stdpath("state"), "neoterm-auto.lock")
@@ -123,7 +143,7 @@ local function ready_source(step, task)
 	end
 end
 
-local function trigger(step, task, source)
+local function trigger(step, task, source, launch)
 	local checkouts = require("neoplane.terms.artifacts.paths").checkouts(source)
 	if #checkouts ~= 1 then
 		vim.notify(
@@ -144,6 +164,10 @@ local function trigger(step, task, source)
 		definition.confirm = false
 		definition.hidden = true
 		definition.auto_step = true
+		if launch then
+			definition.auto_launch = launch
+			launch.terminal = commands.has_terminal(definition)
+		end
 		commands.run(definition)
 	end
 end
@@ -178,7 +202,7 @@ local function process_merges(tasks)
 		leading = holder(lock_path()) == vim.uv.os_getpid()
 	end
 	if leading then
-		merge_queue.evaluate(tasks, processing)
+		merge_queue.evaluate(tasks, processing and not isolation)
 	end
 end
 
@@ -189,7 +213,7 @@ end
 ---A writable step refused because its project has a queued or running merge keeps its fired mark as it was.
 ---@param tasks table[] indexed tasks
 function M.check(tasks)
-	if exiting() then
+	if fresh_barrier or exiting() then
 		return
 	end
 	local steps = auto_steps()
@@ -209,14 +233,40 @@ function M.check(tasks)
 			for _, step in ipairs(steps) do
 				local source = ready_source(step, task)
 				local key = task.path .. "\0" .. step.name
-				if source and queued and (step.fork == "fork" or step.fork == "required") then
+				if
+					source
+					and (
+						fresh_barrier
+						or not eligible(task)
+						or isolation
+						or (mode == "isolate" and (active.any_busy() or merge_queue.is_waiting_for_lock()))
+					)
+				then
+					next_fired[key] = fired[key]
+				elseif source and queued and (step.fork == "fork" or step.fork == "required") then
 					next_fired[key] = fired[key]
 				elseif source then
 					local due = leading and not fired[key]
 					if not (due and active.auto_step_count() >= limit) then
 						next_fired[key] = true
 						if due then
-							local ok, err = pcall(trigger, step, task, source)
+							local launch
+							if mode == "isolate" then
+								launch = {
+									path = task.path,
+									project = task.project,
+									step = step.name,
+									presence = true,
+									starting = true,
+								}
+								isolation = launch
+								launches[launch] = {}
+							end
+							local ok, err = pcall(trigger, step, task, source, launch)
+							if launch then
+								launch.starting = false
+								settle(launch)
+							end
 							if not ok then
 								vim.notify(
 									string.format("Auto step %s failed for %s: %s", step.name, task.cwd, err),
@@ -230,12 +280,18 @@ function M.check(tasks)
 		end
 	end
 	fired = next_fired
+	if fresh_barrier then
+		return
+	end
 	process_merges(tasks)
 	advance()
 end
 
 ---Reconsider everything `M.check` does for the indexed tasks, without the presence-based steps before `M.start`.
 function M.wake()
+	if fresh_barrier then
+		return
+	end
 	local tasks = require("neoplane.terms.artifacts.tasks").get()
 	if started then
 		return M.check(tasks)
@@ -459,10 +515,19 @@ local function tier(task, occupancy)
 	return not occupancy.projects[task.project] and 1 or not occupancy.scopes[scope] and 2 or 3
 end
 
----Next step to start: that of an active task that is not busy, which keeps its place whatever the limits, else that of
----the new task the mode prefers. Tasks of the same preference go in task order.
 local function next_item(limit)
 	local active = require("neoplane.terms.artifacts.active")
+	local function available(task)
+		for launch in pairs(launches) do
+			if launch.path == task.path and launch.held then
+				return false
+			end
+		end
+		return eligible(task) and not active.is_busy(task.path)
+	end
+	if mode == "isolate" then
+		return select_upcoming(available)[1]
+	end
 	local occupancy = active.occupancy()
 	local function rank(task)
 		return active.occupies(task.path) and 0 or tier(task, occupancy)
@@ -471,7 +536,7 @@ local function next_item(limit)
 	local best
 	for _, item in
 		ipairs(select_upcoming(function(task)
-			return not active.is_busy(task.path) and rank(task) <= last_rank
+			return available(task) and rank(task) <= last_rank
 		end))
 	do
 		if best == nil or rank(item.task) < rank(best.task) then
@@ -488,15 +553,26 @@ end
 
 ---Forget `launch`, which stops occupying its task apart from its terms.
 local function release(launch, report)
+	release_isolation(launch)
 	launches[launch] = nil
 	require("neoplane.terms.artifacts.active").remove(launch.path, launch, report)
 end
 
 ---Release a launch left without any term. A launch that never had one is a failure when its step runs a terminal;
 ---otherwise it keeps its task active for a while, so that a step that changed nothing does not run again at once.
-local function settle(launch, report)
+settle = function(launch, report)
 	local items = launches[launch]
-	if items == nil or next(items) ~= nil then
+	if items == nil or launch.starting then
+		return
+	end
+	if not vim.tbl_contains(vim.tbl_values(items), true) then
+		release_isolation(launch)
+	end
+	if next(items) ~= nil then
+		return
+	end
+	if launch.presence then
+		launches[launch] = nil
 		return
 	end
 	if launch.terminal and not launch.started and not launch.failed then
@@ -506,8 +582,10 @@ local function settle(launch, report)
 		release(launch, report)
 	elseif not launch.held then
 		launch.held = true
+		require("neoplane.terms.artifacts.active").set_busy(launch.path, launch, false)
 		vim.defer_fn(function()
 			release(launch)
+			reconsider()
 		end, 30000)
 	end
 end
@@ -517,6 +595,9 @@ end
 local function start(item)
 	local launch = { path = item.task.path, project = item.task.project, step = item.step.name }
 	launches[launch] = {}
+	if mode == "isolate" then
+		isolation = launch
+	end
 	local ok, err = pcall(function()
 		require("neoplane.terms.artifacts.active").add(launch.path, launch.project, launch)
 		run(item, launch)
@@ -531,7 +612,7 @@ end
 local function retire_paused()
 	local paused_tasks = paused_paths()
 	for launch, items in pairs(launches) do
-		if paused_tasks[launch.path] then
+		if not launch.presence and paused_tasks[launch.path] then
 			for item in pairs(items) do
 				item.term:kill(true)
 			end
@@ -550,18 +631,23 @@ advance = function()
 	if stalled_term == "kill" then
 		retire_paused()
 	end
-	if not admitted_tiers[mode] then
+	if
+		fresh_barrier
+		or isolation
+		or (mode == "isolate" and active.any_busy())
+		or (mode ~= "isolate" and not admitted_tiers[mode])
+	then
 		return
 	end
-	local limit = positive_integer_option("max_parallel_flows")
+	local limit = mode ~= "isolate" and positive_integer_option("max_parallel_flows") or 0
 	local launched = false
-	while admitted_tiers[mode] do
+	while not fresh_barrier and (admitted_tiers[mode] or mode == "isolate") do
 		local ok, result = pcall(function()
 			local item = next_item(limit)
-			if item then
+			if item and not fresh_barrier then
 				start(item)
+				return item
 			end
-			return item
 		end)
 		if not ok then
 			return stop(tostring(result))
@@ -570,17 +656,21 @@ advance = function()
 			break
 		end
 		launched = true
+		if mode == "isolate" then
+			break
+		end
 	end
 	if launched then
 		notify_auto()
 	end
 end
 
----Advance once the task index reflects what is on disk now, such as what an ended term just wrote. The refreshed index
----wakes its subscribers first, so the merges it allows have started by then.
-local function reconsider(report)
+reconsider = function(report, force)
+	if force then
+		fresh_barrier = true
+	end
 	notify_auto(report)
-	if mode == "off" and stalled_term == "keep" or refresh_scheduled then
+	if mode == "off" and stalled_term == "keep" and not force or refresh_scheduled then
 		return
 	end
 	refresh_scheduled = true
@@ -589,7 +679,15 @@ local function reconsider(report)
 		refresh_scheduled = false
 		require("neoplane.terms.artifacts.tasks").refresh(function()
 			refreshing = refreshing - 1
-			advance()
+			if refreshing == 0 then
+				local wake = fresh_barrier
+				fresh_barrier = false
+				if wake then
+					M.wake()
+				else
+					advance()
+				end
+			end
 		end)
 	end)
 end
@@ -608,16 +706,27 @@ function M.track(event, item)
 			require("neoplane.terms.artifacts.active").remove(launch.path, launch)
 		end
 	elseif event.type == "detach" and launches[launch] then
-		if event.dismissed then
+		if event.dismissed and not launch.presence then
 			dismissed[launch.path] = true
 		end
+		if event.restarting then
+			launches[launch][item] = true
+			return
+		end
 		launches[launch][item] = nil
-		if event.failure then
+		if event.failure and not launch.presence then
 			fail(launch, event.failure)
 		end
 		settle(launch)
-	elseif event.type == "restart_failed" and event.dismissed then
-		dismissed[launch.path] = true
+	elseif event.type == "status" and launches[launch] then
+		launches[launch][item] = not event.ended
+		settle(launch)
+	elseif event.type == "restart_failed" and launches[launch] then
+		if event.dismissed and not launch.presence then
+			dismissed[launch.path] = true
+		end
+		launches[launch][item] = nil
+		settle(launch)
 	else
 		return
 	end
@@ -645,17 +754,19 @@ end
 local function pick(prompt, values, apply)
 	vim.ui.select(values, { prompt = prompt }, function(choice)
 		if choice then
-			apply(choice)
+			local force = apply(choice)
 			watch()
-			reconsider()
+			reconsider(nil, force)
 		end
 	end)
 end
 
 ---Select the auto mode with `vim.ui.select`; cancelling keeps the current one.
 function M.auto_trigger_next()
-	pick("Auto mode: ", { "off", "merge", "project", "scope", "max" }, function(choice)
+	pick("Auto mode: ", { "off", "merge", "project", "scope", "max", "isolate" }, function(choice)
+		local leaving_isolate = mode == "isolate" and choice == "off"
 		mode = choice
+		return leaving_isolate
 	end)
 end
 

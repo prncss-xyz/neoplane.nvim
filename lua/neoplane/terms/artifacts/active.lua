@@ -30,6 +30,17 @@ function M.has(path)
 	return tasks[path] ~= nil
 end
 
+---Whether any task runs or prepares a job, regardless of retained idle terms.
+---@return boolean
+function M.any_busy()
+	for path in pairs(tasks) do
+		if M.is_busy(path) then
+			return true
+		end
+	end
+	return false
+end
+
 ---Whether an owner of the task runs or prepares a job.
 ---@param path string
 ---@return boolean
