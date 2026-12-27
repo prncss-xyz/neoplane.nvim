@@ -148,6 +148,7 @@ vim.api.nvim_create_autocmd("ExitPre", {
 ---@field result? "success"|"failure"|"killed" how it ended, once reported; nil again when a restart resets the status
 ---@field request? "restart"|"kill" what `Term:restart` or `Term:kill` asked for, until its exit is handled
 ---@field stopped? boolean whether `Term:kill`, `Term:restart` or the deletion of its buffer stopped it
+---@field shutdown_accepted? boolean a kill's `jobstop` succeeded or the term is already scheduling that shutdown
 ---@field requested_before_exit? boolean whether `Term:kill` or `Term:restart` was accepted before its exit was handled; its `on_success` is never called then
 ---@field closing? boolean whether its buffer closes, or closed, while it ran or was about to be restarted on request; `on_status` is not called then
 ---@field retired? boolean whether the kill skips `on_failure`
@@ -627,6 +628,11 @@ function Term:is_restarting()
 	return self.job.request == "restart" or self.follow_up ~= nil and not self.job.result
 end
 
+---Whether a kill is stopping the job or is already shutting down its terminal, rather than restarting it.
+function Term:has_accepted_shutdown()
+	return self.job.shutdown_accepted == true and not self:is_restarting()
+end
+
 ---Report how a job ended whose buffer closed before its exit was handled, then the detachment. Neovim allows no window
 ---change here, so `on_status` waits when the job ended by itself; it is not called when the closing stopped the job. A first
 ---start whose buffer closes reports only its failure.
@@ -719,6 +725,7 @@ function Term:follow_request(terminal, job, exit_code)
 		return
 	end
 	local first_start_failed = failed_first_start(self, terminal)
+	job.shutdown_accepted = true
 	self:schedule_follow_up(function()
 		job.request = nil
 		terminal:shutdown()
@@ -866,7 +873,11 @@ function Term:end_job()
 		self:follow_request(self.terminal, job, 0)
 	elseif vim.fn.jobwait({ job.id }, 0)[1] == -1 then
 		job.stopped = true
-		vim.fn.jobstop(job.id)
+		local killing = job.request == "kill"
+		local stopped = vim.fn.jobstop(job.id)
+		if killing and stopped == 1 then
+			job.shutdown_accepted = true
+		end
 	end
 end
 

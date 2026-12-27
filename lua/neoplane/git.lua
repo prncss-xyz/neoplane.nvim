@@ -576,13 +576,22 @@ local function wipe_buffer(bufnr)
 	end
 end
 
----Whether `bufnr` is named after a path inside `worktree_path`.
----@param bufnr integer
----@param worktree_path string
----@return boolean
-local function belongs_to(bufnr, worktree_path)
+local function belongs_to(bufnr, worktree_path, contains_path)
 	local path = vim.api.nvim_buf_get_name(bufnr)
-	return path ~= "" and vim.startswith(vim.fs.normalize(path), worktree_path .. "/")
+	if path == "" then
+		return false
+	end
+	if contains_path then
+		return contains_path(path)
+	end
+	return vim.startswith(vim.fs.normalize(path), worktree_path .. "/")
+end
+
+local function unsaved_buffers(worktree_path, contains_path)
+	local unsaved = vim.tbl_filter(function(bufnr)
+		return vim.bo[bufnr].modified and belongs_to(bufnr, worktree_path, contains_path)
+	end, vim.api.nvim_list_bufs())
+	return vim.tbl_map(vim.api.nvim_buf_get_name, unsaved)
 end
 
 --- Names of the buffers inside the worktree with unsaved changes, which `vacate_worktree` would have to discard.
@@ -591,15 +600,15 @@ end
 --- @param worktree_path string
 --- @return string[]
 function M.unsaved_buffers(worktree_path)
-	local unsaved = vim.tbl_filter(function(bufnr)
-		return vim.bo[bufnr].modified and belongs_to(bufnr, worktree_path)
-	end, vim.api.nvim_list_bufs())
-	return vim.tbl_map(vim.api.nvim_buf_get_name, unsaved)
+	return unsaved_buffers(worktree_path)
 end
 
-local function move_out_and_close(worktree_path)
+local function move_out_and_close(worktree_path, contains_path)
 	local fallback_dir = vim.fs.dirname(worktree_path)
 	local function inside(dir)
+		if contains_path then
+			return contains_path(dir)
+		end
 		dir = vim.fs.normalize(dir)
 		return dir == worktree_path or vim.startswith(dir, worktree_path .. "/")
 	end
@@ -617,16 +626,39 @@ local function move_out_and_close(worktree_path)
 	if inside(vim.fn.getcwd(-1, -1)) then
 		change_dir(vim.api.nvim_get_current_win(), "cd", fallback_dir)
 	end
+	if contains_path and #unsaved_buffers(worktree_path, contains_path) ~= 0 then
+		return false
+	end
 	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-		if belongs_to(bufnr, worktree_path) then
-			wipe_buffer(bufnr)
+		if (not contains_path or vim.api.nvim_buf_is_valid(bufnr)) and belongs_to(bufnr, worktree_path, contains_path) then
+			if contains_path then
+				if vim.bo[bufnr].modified then
+					return false
+				end
+				-- Even a non-forced wipe can discard edits made by an autocmd during that wipe.
+				vim.cmd.bwipeout({ args = { tostring(bufnr) }, mods = { noautocmd = true } })
+			else
+				wipe_buffer(bufnr)
+			end
 		end
 	end
+	return true
 end
 
 ---True while `vacate_worktree` moves directories and closes buffers, so the task panel ignores the resulting
 ---`DirChanged` events.
 M.vacating = false
+
+local function vacate_worktree(worktree_path, merging, contains_path)
+	require("neoplane.terms").kill_in_dir(worktree_path, merging, contains_path)
+	M.vacating = true
+	local ok, vacated = pcall(move_out_and_close, worktree_path, contains_path)
+	M.vacating = false
+	if not ok then
+		error(vacated, 0)
+	end
+	return vacated
+end
 
 --- Prepare a worktree for removal by another process: kill its non-artifact terminals, move the window, tab and
 --- global working directories set inside it to its parent directory, and wipe its buffers. A file buffer is first
@@ -637,30 +669,16 @@ M.vacating = false
 --- @param worktree_path string
 --- @param merging boolean|nil  Vacated by the merge queue, whose kills dismiss no auto mode task
 function M.vacate_worktree(worktree_path, merging)
-	require("neoplane.terms").kill_in_dir(worktree_path, merging)
-	M.vacating = true
-	local ok, err = pcall(move_out_and_close, worktree_path)
-	M.vacating = false
-	if not ok then
-		error(err, 0)
-	end
+	vacate_worktree(worktree_path, merging)
 end
 
---- Remove a worktree after vacating it (see `vacate_worktree`). When the current buffer is then unnamed and
---- not modifiable, it is replaced with an empty buffer, unless its window has `winfixbuf`, such as a panel.
---- @param worktree_path string
---- @param on_success fun(worktree_path: string)|nil
---- @param force boolean|nil  Remove even with tracked changes or untracked files
-function M.remove_worktree(worktree_path, on_success, force)
-	M.vacate_worktree(worktree_path)
+local function replace_unmodifiable_buffer()
 	if vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modifiable and not vim.wo.winfixbuf then
 		vim.cmd.enew()
 	end
-	local command = { "git", "-C", worktree_path, "worktree", "remove" }
-	if force then
-		table.insert(command, "--force")
-	end
-	table.insert(command, worktree_path)
+end
+
+local function remove_vacated_worktree(worktree_path, on_success, command)
 	run(command, function(removed, result)
 		if not removed then
 			vim.notify("Failed to remove worktree: " .. result, vim.log.levels.ERROR)
@@ -670,6 +688,220 @@ function M.remove_worktree(worktree_path, on_success, force)
 			on_success(worktree_path)
 		end
 	end)
+end
+
+--- Remove a worktree after vacating it (see `vacate_worktree`). When the current buffer is then unnamed and
+--- not modifiable, it is replaced with an empty buffer, unless its window has `winfixbuf`, such as a panel.
+--- @param worktree_path string
+--- @param on_success fun(worktree_path: string)|nil
+--- @param force boolean|nil  Remove even with tracked changes or untracked files
+function M.remove_worktree(worktree_path, on_success, force)
+	local command = { "git", "-C", worktree_path, "worktree", "remove" }
+	if force then
+		table.insert(command, "--force")
+	end
+	table.insert(command, worktree_path)
+	M.vacate_worktree(worktree_path)
+	replace_unmodifiable_buffer()
+	remove_vacated_worktree(worktree_path, on_success, command)
+end
+
+local function removal_output(cwd, ...)
+	local started, process = pcall(vim.system, { "git", "-C", cwd, ... })
+	if started then
+		local result = process:wait()
+		if result.code == 0 then
+			return result.stdout
+		end
+	end
+end
+
+local function removal_worktree(path)
+	if path == "" then
+		return nil
+	end
+	path = vim.fs.abspath(path)
+	local stat = vim.uv.fs_stat(path)
+	if not stat then
+		return nil
+	end
+	local directory = stat.type == "directory"
+	local artifact = path
+	if not vim.fs.relpath(dirs.artifacts, path) then
+		local root, real_path = vim.uv.fs_realpath(dirs.artifacts), vim.uv.fs_realpath(path)
+		local relative = root and real_path and vim.fs.relpath(root, real_path)
+		artifact = relative and vim.fs.joinpath(dirs.artifacts, relative)
+	end
+	if artifact then
+		local project = not directory and paths.artifact_project(vim.fs.dirname(artifact))
+		if not project then
+			return nil
+		end
+		local checkouts = paths.checkouts(artifact)
+		if #checkouts == 1 and checkouts[1] ~= paths.default_checkout(project) then
+			return vim.uv.fs_realpath(checkouts[1])
+		end
+		return nil
+	end
+	local root = removal_output(directory and path or vim.fs.dirname(path), "rev-parse", "--show-toplevel")
+	return root and vim.uv.fs_realpath(root:sub(1, -2)) or nil
+end
+
+local function worktree_contains(worktree_path, path)
+	if path:match("^%a[%w+.-]*://") then
+		return false
+	end
+	local function inside(name)
+		return name ~= nil and (name == worktree_path or vim.startswith(name, worktree_path .. "/"))
+	end
+	if inside(vim.fs.normalize(path, { expand_env = false })) or inside(vim.uv.fs_realpath(path)) then
+		return true
+	end
+	-- New buffers may not exist on disk yet; their first existing parent can still resolve into the worktree.
+	for parent in vim.fs.parents(path) do
+		local real = vim.uv.fs_realpath(parent)
+		if real then
+			return inside(real)
+		end
+	end
+	return false
+end
+
+local function removable_checkout(worktree_path)
+	local output = removal_output(worktree_path, "worktree", "list", "--porcelain", "-z")
+	if output == nil then
+		return false
+	end
+	-- Git lists the main worktree first, even when it is bare.
+	for index, record in ipairs(vim.split(output, "\0\0", { plain = true })) do
+		local fields = vim.split(record, "\0", { plain = true })
+		if index > 1 and fields[1] == "worktree " .. worktree_path then
+			for _, field in ipairs(fields) do
+				local branch = field:match("^branch refs/heads/(.+)$")
+				if vim.startswith(field, "locked") or (branch and vim.tbl_contains(config.default_branches, branch)) then
+					return false
+				end
+			end
+			return true
+		end
+	end
+	return false
+end
+
+local function idle_checkout(worktree_path)
+	if paths.in_rebase(worktree_path) then
+		return false
+	end
+	local git_dir = removal_output(worktree_path, "rev-parse", "--absolute-git-dir")
+	if not git_dir then
+		return false
+	end
+	git_dir = git_dir:sub(1, -2)
+	-- A cherry-pick or revert sequence can still be pending after one step is committed by hand.
+	for _, marker in ipairs({ "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "sequencer", "rebase-apply" }) do
+		local _, _, errname = vim.uv.fs_lstat(vim.fs.joinpath(git_dir, marker))
+		if errname ~= "ENOENT" then
+			return false
+		end
+	end
+	return true
+end
+
+local function verifiable_index(worktree_path)
+	local output = removal_output(worktree_path, "ls-files", "-v", "--stage", "-z")
+	if output == nil then
+		return false
+	end
+	for _, entry in ipairs(vim.split(output, "\0", { plain = true, trimempty = true })) do
+		-- Lowercase means assume-unchanged; S means skip-worktree. Status can miss edits in either case.
+		if entry:match("^[a-zS] ") then
+			return false
+		end
+		local submodule = entry:match("^. 160000 [^\t]+\t(.+)$")
+		if submodule and vim.uv.fs_lstat(vim.fs.joinpath(worktree_path, submodule, ".git")) then
+			-- Git refuses a populated submodule even when the checkout is clean.
+			return false
+		end
+	end
+	return true
+end
+
+local function eligible_for_removal(worktree_path, contains_path)
+	if not removable_checkout(worktree_path) or not idle_checkout(worktree_path) then
+		return false
+	end
+	local default = M.default_branch_ref(worktree_path)
+	if not default then
+		return false
+	end
+	local ancestor = removal_output(worktree_path, "merge-base", "--is-ancestor", "HEAD", "refs/heads/" .. default)
+	if ancestor == nil or not verifiable_index(worktree_path) then
+		return false
+	end
+	local status = removal_output(
+		worktree_path,
+		"-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"
+	)
+	return status == "" and #unsaved_buffers(worktree_path, contains_path) == 0
+end
+
+local function checkout_is_vacated(worktree_path, contains_path)
+	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+		if belongs_to(bufnr, worktree_path, contains_path) then
+			return false
+		end
+	end
+	if contains_path(vim.fn.getcwd(-1, -1)) then
+		return false
+	end
+	for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+		local tabnr = vim.api.nvim_tabpage_get_number(tab)
+		if contains_path(vim.fn.getcwd(-1, tabnr)) then
+			return false
+		end
+		for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+			if contains_path(vim.fn.getcwd(win, tabnr)) then
+				return false
+			end
+		end
+	end
+	return #require("neoplane.terms").panel_history.filter(function(item)
+		return not item.artifact
+			and item.status ~= "preparing"
+			and contains_path(item.cwd)
+			and not (item.term.has_accepted_shutdown and item.term:has_accepted_shutdown())
+	end) == 0
+end
+
+---Remove the linked checkout for an artifact with one non-default checkout, or for a file or directory inside it.
+---Check eligibility before vacating and again before removal, without asking. The checkout must be unlocked, have no
+---pending merge, rebase, cherry-pick, revert, bisect or `git am`, have no unsaved or uncommitted changes except
+---ignored files, and have its HEAD in the default branch. An index that can hide edits, or a populated submodule, prevents
+---removal. Symlink spellings count when checking and vacating. Keep the checkout if buffers, working directories, or
+---non-artifact terminals that are not shutting down remain after vacating.
+---@param path string
+---@param on_success? fun(worktree_path: string)
+function M.remove_clean_worktree(path, on_success)
+	local worktree_path = removal_worktree(path)
+	if not worktree_path then
+		return
+	end
+	local function contains_path(candidate)
+		return worktree_contains(worktree_path, candidate)
+	end
+	if not eligible_for_removal(worktree_path, contains_path) or not vacate_worktree(worktree_path, nil, contains_path) then
+		return
+	end
+	replace_unmodifiable_buffer()
+	if not eligible_for_removal(worktree_path, contains_path) or not checkout_is_vacated(worktree_path, contains_path) then
+		return
+	end
+	-- Git's final check must also see untracked files even when the user's status configuration hides them.
+	remove_vacated_worktree(worktree_path, on_success, {
+		"git", "-C", worktree_path,
+		"-c", "status.showUntrackedFiles=all", "-c", "core.fsmonitor=false",
+		"worktree", "remove", "--", worktree_path,
+	})
 end
 
 --- Remove the worktree containing the current buffer, confirming only when it has unique commits.

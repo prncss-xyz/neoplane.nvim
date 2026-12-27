@@ -22,10 +22,10 @@ local T = MiniTest.new_set({
 					callback(answer)
 				end
 				vim.notify = function(message) table.insert(notifications, message) end
-				local system = vim.system
+				real_system = vim.system
 				vim.system = function(command, opts, callback)
 					if command[1] ~= "gh" and command[1] ~= "git" then
-						return system(command, opts, callback)
+						return real_system(command, opts, callback)
 					end
 					table.insert(calls, table.concat(command, " "))
 					local code, stdout, stderr = 0, "", ""
@@ -491,6 +491,667 @@ T["remove_worktree forcibly removes the given worktree"] = function()
 		assert(vim.wait(1000, function() return removed ~= nil end))
 		assert(removed == worktree)
 		assert(vim.tbl_contains(calls, "git -C " .. worktree .. " worktree remove --force " .. worktree))
+	]])
+end
+
+T.remove_clean_worktree = MiniTest.new_set({
+	hooks = {
+		pre_case = function()
+			child.lua([[
+				vim.system = real_system
+				vim.env.GIT_CONFIG_GLOBAL = "/dev/null"
+				function git_cli(cwd, ...)
+					local output = vim.fn.system({ "git", "-C", cwd, "-c", "user.name=test", "-c", "user.email=test@example.test", ... })
+					assert(vim.v.shell_error == 0, output)
+					return vim.trim(output)
+				end
+				function write(path, text)
+					vim.fn.mkdir(vim.fs.dirname(path), "p")
+					assert(vim.fn.writefile({ text }, path) == 0)
+				end
+				main = vim.fs.joinpath(projects, "sample", "main")
+				worktree = vim.fs.joinpath(projects, "sample", "linked tree")
+				write(main .. "/.gitignore", "ignored.txt")
+				write(main .. "/deep/tracked.txt", "base")
+				git_cli(main, "init", "-qb", "main")
+				git_cli(main, "add", ".")
+				git_cli(main, "commit", "-qm", "base")
+				git_cli(main, "worktree", "add", "-qb", "topic", worktree)
+				vacated, successes = {}, {}
+				package.loaded["neoplane.terms"] = {
+					kill_in_dir = function(path) table.insert(vacated, path) end,
+					panel_history = { filter = function() return {} end },
+				}
+				package.loaded["neoplane.helpers.confirm"] = function() error("Unexpected confirmation") end
+				function show_unmodifiable_panel()
+					local panel = vim.api.nvim_create_buf(false, true)
+					vim.api.nvim_win_set_buf(0, panel)
+					vim.api.nvim_buf_set_lines(panel, 0, -1, false, { "panel" })
+					vim.bo[panel].modifiable = false
+				end
+				function use_real_terms()
+					local config = require("neoplane.config")
+					config.middlewares, config.commands, config.agents = {}, {}, {}
+					config.on_status = function() end
+					package.loaded["neoplane.terms"] = nil
+					return require("neoplane.terms")
+				end
+				function remove(path)
+					git.remove_clean_worktree(path, function(removed) table.insert(successes, removed) end)
+				end
+				function attempted_removal(path)
+					local attempted = false
+					vim.system = function(command, ...)
+						if command[1] == "git" and vim.tbl_contains(command, "worktree") and vim.tbl_contains(command, "remove") then
+							attempted = true
+						end
+						return real_system(command, ...)
+					end
+					remove(path)
+					vim.system = real_system
+					return attempted
+				end
+				function assert_kept(path)
+					assert(vim.uv.fs_stat(path), path)
+					assert(#vacated == 0 and #successes == 0 and #prompts == 0 and #notifications == 0, vim.inspect({ vacated, successes, prompts, notifications }))
+				end
+				function await_removal(path)
+					assert(vim.wait(1000, function() return #successes > 0 end), vim.inspect(notifications))
+					assert(vim.deep_equal(vacated, { path }) and vim.deep_equal(successes, { path }))
+					assert(not vim.uv.fs_stat(path) and #prompts == 0 and #notifications == 0)
+				end
+				cancellation = vim.fs.joinpath(artifacts, "sample", "misc", "example task", "cancellation.md")
+			]])
+		end,
+	},
+})
+
+T.remove_clean_worktree["removes the checkout for a direct file when its HEAD is an ancestor of the default branch"] = function()
+	child.lua([[
+		git_cli(main, "commit", "--allow-empty", "-qm", "default advanced")
+		write(worktree .. "/ignored.txt", "disposable")
+		vim.cmd.cd(vim.fn.fnameescape(worktree))
+		vim.cmd.edit("deep/tracked.txt")
+		local was_open = vim.api.nvim_get_current_buf()
+		remove("deep/tracked.txt")
+		await_removal(worktree)
+		assert(not vim.api.nvim_buf_is_valid(was_open) and vim.fn.getcwd() == vim.fs.dirname(worktree))
+		assert(git_cli(main, "rev-parse", "topic") ~= git_cli(main, "rev-parse", "main"))
+	]])
+end
+
+T.remove_clean_worktree["uses the checkout linked to the cancellation artifact"] = function()
+	child.lua([[
+		write(cancellation, "cancelled")
+		local paths = require("neoplane.terms.artifacts.paths")
+		local other = vim.fs.joinpath(projects, "sample", "not-associated")
+		git_cli(main, "worktree", "add", "-qb", "other", other)
+		paths.link(worktree, vim.fs.dirname(cancellation), cancellation)
+		assert(vim.deep_equal(paths.checkouts(cancellation), { worktree }))
+		remove(cancellation)
+		await_removal(worktree)
+		assert(vim.uv.fs_stat(other) and vim.fn.filereadable(cancellation) == 1)
+	]])
+end
+
+T.remove_clean_worktree["resolves both spellings of an artifact under a symlinked artifacts root"] = MiniTest.new_set({
+	parametrize = { { "configured" }, { "real" } },
+}, {
+	test = function(spelling)
+		child.lua([[
+			local spelling = ...
+			local holding_artifacts = vim.fn.tempname()
+			git_cli(main, "worktree", "add", "-qb", "holding-artifacts", holding_artifacts)
+			local real_root = holding_artifacts .. "/records"
+			local relative = "/sample/misc/example task/cancellation.md"
+			write(real_root .. relative, "cancelled")
+			local configured_root = vim.fn.tempname()
+			assert(vim.uv.fs_symlink(real_root, configured_root))
+			package.loaded["neoplane.config"].dirs.artifacts = configured_root
+			local source = configured_root .. relative
+			require("neoplane.terms.artifacts.paths").link(worktree, vim.fs.dirname(source), source)
+
+			remove(spelling == "real" and real_root .. relative or source)
+			await_removal(worktree)
+			assert(vim.fn.filereadable(real_root .. relative) == 1)
+		]], { spelling })
+	end,
+})
+
+T.remove_clean_worktree["leaves ambiguous artifacts and the default fallback alone"] = function()
+	child.lua([[
+		write(cancellation, "cancelled")
+		local paths = require("neoplane.terms.artifacts.paths")
+		remove(cancellation)
+		assert_kept(main)
+		local other = vim.fs.joinpath(projects, "sample", "other")
+		git_cli(main, "worktree", "add", "-qb", "other", other)
+		paths.link(worktree, vim.fs.dirname(cancellation), cancellation)
+		paths.link(other, vim.fs.dirname(cancellation), cancellation)
+		assert(#paths.checkouts(cancellation) == 2)
+		remove(cancellation)
+		assert_kept(worktree)
+		assert_kept(other)
+	]])
+end
+
+T.remove_clean_worktree["leaves unverifiable and non-removable checkouts untouched"] = MiniTest.new_set({
+	parametrize = {
+		{ "unstaged" }, { "staged" }, { "hidden untracked" }, { "unique commits" }, { "missing default" },
+		{ "unsaved" }, { "main" }, { "linked default" }, { "locked" }, { "assume unchanged" },
+		{ "skip worktree" }, { "populated submodule" }, { "outside Git" },
+	},
+}, {
+	test = function(reason)
+		child.lua([[
+			local reason = ...
+			local path = worktree
+			local file = worktree .. "/deep/tracked.txt"
+			if reason == "unstaged" or reason == "staged" then
+				write(file, "modified")
+				if reason == "staged" then git_cli(worktree, "add", file) end
+			elseif reason == "hidden untracked" then
+				write(worktree .. "/untracked.txt", "keep me")
+				git_cli(worktree, "config", "status.showUntrackedFiles", "no")
+				assert(git_cli(worktree, "status", "--porcelain") == "")
+			elseif reason == "unique commits" then
+				git_cli(worktree, "commit", "--allow-empty", "-qm", "local")
+			elseif reason == "missing default" then
+				git_cli(main, "branch", "-m", "trunk")
+			elseif reason == "unsaved" then
+				vim.cmd.edit(vim.fn.fnameescape(file))
+				vim.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
+			elseif reason == "main" then
+				git_cli(main, "switch", "-qc", "other")
+				path = main
+			elseif reason == "linked default" then
+				git_cli(main, "switch", "-qc", "other")
+				git_cli(worktree, "switch", "-q", "main")
+			elseif reason == "locked" then
+				git_cli(main, "worktree", "lock", "--reason", "keep this checkout", worktree)
+			elseif reason == "assume unchanged" or reason == "skip worktree" then
+				git_cli(worktree, "update-index", reason == "assume unchanged" and "--assume-unchanged" or "--skip-worktree", file)
+				write(file, "modified")
+				assert(git_cli(worktree, "status", "--porcelain") == "")
+			elseif reason == "populated submodule" then
+				local lib = vim.fs.joinpath(projects, "lib")
+				vim.fn.mkdir(lib, "p")
+				git_cli(lib, "init", "-qb", "main")
+				git_cli(lib, "commit", "--allow-empty", "-qm", "base")
+				git_cli(main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib")
+				git_cli(main, "commit", "-qam", "submodule")
+				git_cli(worktree, "merge", "--ff-only", "main")
+				git_cli(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--quiet")
+				assert(git_cli(worktree, "status", "--porcelain") == "")
+			elseif reason == "outside Git" then
+				path = projects
+			end
+			vim.cmd.cd(vim.fn.fnameescape(path))
+			local cwd, bufnr = vim.fn.getcwd(), vim.api.nvim_get_current_buf()
+			remove(path)
+			assert_kept(path)
+			assert(vim.fn.getcwd() == cwd and vim.api.nvim_get_current_buf() == bufnr)
+			if reason == "unsaved" then assert(vim.bo[bufnr].modified) end
+		]], { reason })
+	end,
+})
+
+T.remove_clean_worktree["keeps an unsaved buffer under a worktree alias, including a new file"] = MiniTest.new_set({
+	parametrize = { { "deep/tracked.txt" }, { "new/directory/draft.txt" } },
+}, {
+	test = function(relative)
+		child.lua([[
+			local relative = ...
+			local alias = vim.fn.tempname()
+			vim.fn.mkdir(alias, "p")
+			local file = alias .. "/" .. relative
+			vim.cmd.edit(vim.fn.fnameescape(file))
+			local buffer = vim.api.nvim_get_current_buf()
+			-- Keep the original spelling in the buffer name when it becomes a symlink.
+			assert(vim.uv.fs_rmdir(alias))
+			assert(vim.uv.fs_symlink(worktree, alias))
+			vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "keep my changes" })
+			assert(vim.api.nvim_buf_get_name(buffer) == file)
+			assert(git_cli(worktree, "status", "--porcelain") == "")
+
+			remove(alias)
+			assert_kept(worktree)
+			assert(vim.api.nvim_get_current_buf() == buffer and vim.bo[buffer].modified)
+			assert(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)[1] == "keep my changes")
+		]], { relative })
+	end,
+})
+
+T.remove_clean_worktree["vacates a clean aliased buffer, tab cwd and terminal but keeps an outside terminal"] = function()
+	child.lua([[
+		local alias = vim.fn.tempname()
+		write(alias .. "/deep/tracked.txt", "base")
+		vim.cmd.edit(vim.fn.fnameescape(alias .. "/deep/tracked.txt"))
+		local buffer = vim.api.nvim_get_current_buf()
+		vim.cmd.tcd(vim.fn.fnameescape(alias .. "/deep"))
+		assert(vim.uv.fs_rename(alias, vim.fn.tempname()))
+		assert(vim.uv.fs_symlink(worktree, alias))
+		assert(vim.fn.getcwd(-1, 0) == alias .. "/deep")
+		assert(vim.api.nvim_buf_get_name(buffer) == alias .. "/deep/tracked.txt")
+
+		local terms = use_real_terms()
+		local killed = {}
+		local function terminal(key)
+			return terms.panel_history.filter(function(item) return item.key == key end)[1]
+		end
+		local function start(key, directory)
+			terms.start({
+				key = key, cwd = directory, cmd = { "sleep", "60" }, hidden = true,
+				on_failure = function() killed[key] = (killed[key] or 0) + 1 end,
+			})
+			assert(vim.wait(1000, function() return terminal(key) ~= nil end), vim.inspect(notifications))
+		end
+		start("target", alias .. "/deep")
+		local outside = vim.fn.tempname()
+		vim.fn.mkdir(outside, "p")
+		start("outside", outside)
+		assert(terminal("target").cwd == alias .. "/deep")
+
+		remove(worktree)
+		assert(vim.wait(1000, function() return #successes > 0 and killed.target end), vim.inspect({ successes, killed }))
+		assert(vim.deep_equal(successes, { worktree }) and killed.target == 1)
+		assert(not vim.uv.fs_stat(worktree) and not terminal("target"))
+		assert(terminal("outside") and not killed.outside)
+		assert(not vim.api.nvim_buf_is_valid(buffer) and vim.fn.getcwd(-1, 0) == vim.fs.dirname(worktree))
+		assert(#notifications == 0 and #prompts == 0)
+		terms.kill_in_dir(outside)
+		assert(vim.wait(1000, function() return not terminal("outside") end))
+	]])
+end
+
+T.remove_clean_worktree["keeps a clean rebase paused at the default revision"] = function()
+	child.lua([[
+		git_cli(worktree, "commit", "--allow-empty", "-qm", "topic commit")
+		local editor = vim.fn.tempname()
+		vim.fn.writefile({ "#!/bin/sh", "{ echo break; cat \"$1\"; } > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"" }, editor)
+		assert(vim.uv.fs_chmod(editor, 448))
+		vim.env.GIT_SEQUENCE_EDITOR = editor
+		git_cli(worktree, "rebase", "-i", "main")
+		assert(git_cli(worktree, "rev-parse", "HEAD") == git_cli(main, "rev-parse", "HEAD"))
+		assert(git_cli(worktree, "status", "--porcelain") == "")
+		assert(git_cli(worktree, "branch", "--show-current") == "")
+
+		remove(worktree)
+		assert_kept(worktree)
+		git_cli(worktree, "rebase", "--continue")
+		assert(git_cli(worktree, "branch", "--show-current") == "topic")
+	]])
+end
+
+T.remove_clean_worktree["removes a genuinely clean detached checkout"] = function()
+	child.lua([[
+		git_cli(worktree, "switch", "--detach", "main")
+		remove(worktree)
+		await_removal(worktree)
+	]])
+end
+
+T.remove_clean_worktree["keeps a clean checkout with a pending Git operation"] = MiniTest.new_set({
+	parametrize = {
+		{ "merge" }, { "cherry-pick" }, { "revert" }, { "cherry-pick sequence" }, { "revert sequence" }, { "am" },
+		{ "bisect" },
+	},
+}, {
+	test = function(operation)
+		child.lua([[
+			local operation = ...
+			local function stops(code, ...)
+				local result = real_system({ "git", "-C", worktree, "-c", "user.name=test", "-c", "user.email=test@example.test", ... }):wait()
+				assert(result.code == code, vim.inspect(result))
+			end
+			local marker
+			if operation == "bisect" then
+				for commit = 1, 4 do
+					git_cli(main, "commit", "--allow-empty", "-qm", "bisect history " .. commit)
+				end
+				git_cli(worktree, "bisect", "start", "main", "main~4")
+				marker = "BISECT_START"
+			elseif operation == "revert" or operation == "am" then
+				git_cli(main, "switch", "-qc", "incoming")
+				write(main .. "/deep/tracked.txt", "incoming")
+				git_cli(main, "commit", "-qam", "incoming edit")
+				git_cli(main, "switch", "main")
+				write(main .. "/deep/tracked.txt", "default edit")
+				git_cli(main, "commit", "-qam", "default edit")
+				git_cli(worktree, "merge", "--ff-only", "main")
+				if operation == "am" then
+					local patch = git_cli(main, "format-patch", "-1", "-o", vim.fn.tempname(), "incoming")
+					stops(128, "am", "--no-3way", patch)
+					marker = "rebase-apply/applying"
+				else
+					stops(1, "revert", "--no-edit", "incoming")
+					git_cli(worktree, "checkout", "--ours", "--", "deep/tracked.txt")
+					git_cli(worktree, "add", "deep/tracked.txt")
+					marker = "REVERT_HEAD"
+				end
+			else
+				git_cli(main, "switch", "-qc", "incoming")
+				git_cli(main, "commit", "--allow-empty", "-qm", "first")
+				local first = git_cli(main, "rev-parse", "HEAD")
+				git_cli(main, "commit", "--allow-empty", "-qm", "second")
+				git_cli(main, "switch", "main")
+				if operation == "merge" then
+					git_cli(worktree, "merge", "--no-ff", "--no-commit", "incoming")
+					marker = "MERGE_HEAD"
+				elseif operation == "cherry-pick" then
+					stops(1, "cherry-pick", first)
+					marker = "CHERRY_PICK_HEAD"
+				else
+					if operation == "cherry-pick sequence" then
+						stops(1, "cherry-pick", first, "incoming")
+					else
+						stops(1, "revert", "--no-edit", first, "incoming")
+					end
+					git_cli(worktree, "commit", "--allow-empty", "--no-edit")
+					git_cli(main, "merge", "--ff-only", "topic")
+					marker = "sequencer"
+				end
+			end
+			local git_dir = git_cli(worktree, "rev-parse", "--absolute-git-dir")
+			if marker == "sequencer" then
+				assert(not vim.uv.fs_stat(git_dir .. "/CHERRY_PICK_HEAD") and not vim.uv.fs_stat(git_dir .. "/REVERT_HEAD"))
+			else
+				assert(not vim.uv.fs_stat(git_dir .. "/sequencer"))
+			end
+			assert(vim.uv.fs_stat(git_dir .. "/" .. marker))
+			assert(git_cli(worktree, "status", "--porcelain") == "")
+			if operation == "bisect" then
+				assert(git_cli(worktree, "branch", "--show-current") == "")
+				assert(git_cli(worktree, "rev-parse", "HEAD") ~= git_cli(main, "rev-parse", "HEAD"))
+				git_cli(worktree, "merge-base", "--is-ancestor", "HEAD", "main")
+			else
+				assert(git_cli(worktree, "rev-parse", "HEAD") == git_cli(main, "rev-parse", "HEAD"))
+			end
+
+			remove(worktree)
+			assert_kept(worktree)
+			assert(vim.uv.fs_stat(git_dir .. "/" .. marker))
+			if operation == "bisect" then
+				git_cli(worktree, "bisect", "reset")
+				assert(git_cli(worktree, "branch", "--show-current") == "topic")
+			end
+		]], { operation })
+	end,
+})
+
+T.remove_clean_worktree["rechecks commits, index flags and linked checkout protections after vacating events"] = MiniTest.new_set({
+	parametrize = {
+		{ "DirChanged", "unique commit" }, { "BufEnter", "unique commit" }, { "DirChanged", "hidden tracked edit" },
+		{ "DirChanged", "lock" }, { "DirChanged", "default branch" },
+	},
+}, {
+	test = function(event, change)
+		child.lua([[
+			local event, change = ...
+			if event == "DirChanged" then
+				vim.cmd.cd(vim.fn.fnameescape(worktree))
+			else
+				show_unmodifiable_panel()
+			end
+			local function setup_change()
+				if change == "unique commit" then
+					git_cli(worktree, "commit", "--allow-empty", "-qm", "late commit")
+				elseif change == "hidden tracked edit" then
+					git_cli(worktree, "update-index", "--assume-unchanged", "deep/tracked.txt")
+					write(worktree .. "/deep/tracked.txt", "late hidden edit")
+				elseif change == "lock" then
+					git_cli(main, "worktree", "lock", worktree)
+				else
+					git_cli(main, "switch", "-qc", "elsewhere")
+					git_cli(worktree, "switch", "main")
+				end
+			end
+			vim.api.nvim_create_autocmd(event, { once = true, callback = setup_change })
+
+			assert(not attempted_removal(worktree))
+			assert(git_cli(worktree, "status", "--porcelain") == "")
+			if change == "unique commit" then
+				assert(git_cli(worktree, "rev-list", "--count", "main..HEAD") == "1")
+			elseif change == "hidden tracked edit" then
+				assert(vim.fn.readfile(worktree .. "/deep/tracked.txt")[1] == "late hidden edit")
+			elseif change == "lock" then
+				assert(git_cli(worktree, "worktree", "list", "--porcelain"):find("\nlocked", 1, true))
+			else
+				assert(git_cli(worktree, "branch", "--show-current") == "main")
+			end
+			assert(vim.uv.fs_stat(worktree) and #successes == 0 and #notifications == 0 and #prompts == 0)
+		]], { event, change })
+	end,
+})
+
+T.remove_clean_worktree["keeps a merge started by DirChanged while vacating"] = function()
+	child.lua([[
+		git_cli(main, "switch", "-qc", "incoming")
+		git_cli(main, "commit", "--allow-empty", "-qm", "incoming")
+		git_cli(main, "switch", "main")
+		vim.cmd.cd(vim.fn.fnameescape(worktree))
+		vim.api.nvim_create_autocmd("DirChanged", {
+			once = true,
+			callback = function() git_cli(worktree, "merge", "--no-ff", "--no-commit", "incoming") end,
+		})
+
+		assert(not attempted_removal(worktree))
+		assert(git_cli(worktree, "rev-parse", "MERGE_HEAD") == git_cli(main, "rev-parse", "incoming"))
+		assert(git_cli(worktree, "status", "--porcelain") == "")
+		assert(#successes == 0 and #notifications == 0 and #prompts == 0)
+	]])
+end
+
+T.remove_clean_worktree["keeps edits made by DirChanged while vacating"] = function()
+	child.lua([[
+		vim.cmd.cd(vim.fn.fnameescape(worktree))
+		vim.cmd.edit("deep/tracked.txt")
+		local buffer = vim.api.nvim_get_current_buf()
+		vim.api.nvim_create_autocmd("DirChanged", {
+			once = true,
+			callback = function() vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "edited on DirChanged" }) end,
+		})
+
+		assert(not attempted_removal(worktree))
+		assert(vim.api.nvim_buf_is_valid(buffer) and vim.bo[buffer].modified)
+		assert(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)[1] == "edited on DirChanged")
+		assert(vim.uv.fs_stat(worktree) and #successes == 0 and #notifications == 0 and #prompts == 0)
+	]])
+end
+
+T.remove_clean_worktree["does not run callbacks that could edit a buffer during its own wipe"] = function()
+	child.lua([[
+		vim.cmd.edit(vim.fn.fnameescape(worktree .. "/deep/tracked.txt"))
+		local buffer = vim.api.nvim_get_current_buf()
+		local edits, custom_deletes = 0, 0
+		require("neoplane.config").bdelete = function(bufnr)
+			custom_deletes = custom_deletes + 1
+			vim.api.nvim_buf_delete(bufnr, {})
+		end
+		vim.api.nvim_create_autocmd("BufWinLeave", {
+			buffer = buffer,
+			callback = function()
+				edits = edits + 1
+				vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "edited during wipe" })
+			end,
+		})
+
+		remove(worktree)
+		await_removal(worktree)
+		assert(not vim.api.nvim_buf_is_valid(buffer) and edits == 0 and custom_deletes == 0)
+	]])
+end
+
+T.remove_clean_worktree["keeps a new unsaved buffer created when entering the replacement buffer"] = function()
+	child.lua([[
+		show_unmodifiable_panel()
+		local draft
+		vim.api.nvim_create_autocmd("BufEnter", {
+			once = true,
+			callback = function()
+				draft = vim.api.nvim_create_buf(true, false)
+				vim.api.nvim_buf_set_name(draft, worktree .. "/draft.txt")
+				vim.api.nvim_buf_set_lines(draft, 0, -1, false, { "new draft" })
+			end,
+		})
+
+		assert(not attempted_removal(worktree))
+		assert(draft and vim.api.nvim_buf_is_valid(draft) and vim.bo[draft].modified)
+		assert(vim.api.nvim_buf_get_lines(draft, 0, -1, false)[1] == "new draft")
+		assert(vim.uv.fs_stat(worktree) and #successes == 0 and #notifications == 0 and #prompts == 0)
+	]])
+end
+
+T.remove_clean_worktree["keeps a clean worktree buffer reopened when entering the replacement buffer"] = MiniTest.new_set({
+	parametrize = { { "loaded" }, { "aliased" }, { "unloaded" } },
+}, {
+	test = function(kind)
+		child.lua([[
+			local kind = ...
+			local checkout = worktree
+			if kind == "aliased" then
+				checkout = vim.fn.tempname()
+				write(checkout .. "/deep/tracked.txt", "base")
+			end
+			local file = checkout .. "/deep/tracked.txt"
+			show_unmodifiable_panel()
+			local reopened
+			vim.api.nvim_create_autocmd("BufEnter", {
+				once = true,
+				callback = function()
+					reopened = vim.fn.bufadd(file)
+					if kind ~= "unloaded" then vim.fn.bufload(reopened) end
+					if kind == "aliased" then
+						assert(vim.uv.fs_rename(checkout, vim.fn.tempname()))
+						assert(vim.uv.fs_symlink(worktree, checkout))
+					end
+				end,
+			})
+
+			assert(not attempted_removal(worktree))
+			assert(vim.api.nvim_buf_get_name(reopened) == file and not vim.bo[reopened].modified)
+			assert(vim.api.nvim_buf_is_loaded(reopened) == (kind ~= "unloaded"))
+			assert(git_cli(worktree, "status", "--porcelain") == "")
+			assert(#successes == 0 and #notifications == 0 and #prompts == 0)
+		]], { kind })
+	end,
+})
+
+T.remove_clean_worktree["keeps a checkout used as a cwd when entering the replacement buffer"] = MiniTest.new_set({
+	parametrize = { { "cd" }, { "tcd" }, { "lcd" } },
+}, {
+	test = function(scope)
+		child.lua([[
+			local scope = ...
+			local outside = vim.fn.getcwd()
+			show_unmodifiable_panel()
+			vim.api.nvim_create_autocmd("BufEnter", {
+				once = true,
+				callback = function()
+					vim.cmd[scope](vim.fn.fnameescape(worktree))
+					if scope ~= "lcd" then vim.cmd.lcd(vim.fn.fnameescape(outside)) end
+				end,
+			})
+
+			assert(not attempted_removal(worktree))
+			local cwd = scope == "cd" and vim.fn.getcwd(-1, -1) or scope == "tcd" and vim.fn.getcwd(-1, 0) or vim.fn.getcwd()
+			assert(cwd == worktree)
+			assert(vim.uv.fs_stat(worktree) and #successes == 0 and #notifications == 0 and #prompts == 0)
+		]], { scope })
+	end,
+})
+
+T.remove_clean_worktree["keeps a checkout used by a terminal started when entering the replacement buffer"] = function()
+	child.lua([[
+		local terms = use_real_terms()
+		local alias = vim.fn.tempname()
+		assert(vim.uv.fs_symlink(worktree, alias))
+		local function terminal()
+			return terms.panel_history.filter(function(item) return item.key == "late" end)[1]
+		end
+		show_unmodifiable_panel()
+		vim.api.nvim_create_autocmd("BufEnter", {
+			once = true,
+			callback = function()
+				terms.start({ key = "late", cwd = alias, cmd = { "sleep", "60" }, hidden = true })
+			end,
+		})
+
+		local attempted = attempted_removal(worktree)
+		local live = terminal()
+		terms.kill_in_dir(alias)
+		assert(vim.wait(1000, function() return not terminal() end))
+		assert(live and live.cwd == alias and not attempted)
+		assert(vim.uv.fs_stat(worktree) and #successes == 0 and #notifications == 0 and #prompts == 0)
+	]])
+end
+
+T.remove_clean_worktree["a command's checkout reservation is not a leftover terminal"] = function()
+	child.lua([[
+		local terms = use_real_terms()
+		local reservation = terms.fork({ name = "remove-worktree", cwd = worktree })
+		remove(worktree)
+		assert(vim.wait(1000, function() return #successes > 0 end), vim.inspect(notifications))
+		assert(vim.deep_equal(successes, { worktree }) and not vim.uv.fs_stat(worktree))
+		assert(#notifications == 0 and #prompts == 0)
+		terms.finish_fork(reservation)
+	]])
+end
+
+T.remove_clean_worktree["keeps the checkout when Neovim refuses to stop a terminal job"] = function()
+	child.lua([[
+		local terms = use_real_terms()
+		local alias = vim.fn.tempname()
+		assert(vim.uv.fs_symlink(worktree, alias))
+		local function terminal()
+			return terms.panel_history.filter(function(item) return item.key == "will-not-stop" end)[1]
+		end
+		terms.start({ key = "will-not-stop", cwd = alias, cmd = { "sleep", "60" }, hidden = true })
+		assert(vim.wait(1000, function() return terminal() ~= nil end))
+		local running = terminal()
+		local job = running.term.terminal.job_id
+		local real_stop = vim.fn.jobstop
+		local refusals = 0
+		vim.fn.jobstop = function(id)
+			if id ~= job then return real_stop(id) end
+			refusals = refusals + 1
+			return 0
+		end
+
+		local attempted = attempted_removal(worktree)
+		local still_running = terminal() == running and vim.fn.jobwait({ job }, 0)[1] == -1
+		vim.fn.jobstop = real_stop
+		assert(real_stop(job) == 1)
+		assert(vim.wait(1000, function() return not terminal() end))
+		assert(refusals == 1 and still_running and not attempted)
+		assert(vim.uv.fs_stat(worktree) and #successes == 0 and #notifications == 0 and #prompts == 0)
+	]])
+end
+
+T.remove_clean_worktree["keeps an untracked file created while vacating even when status hides it"] = function()
+	child.lua([[
+		git_cli(worktree, "config", "status.showUntrackedFiles", "no")
+		local new_file = worktree .. "/late.txt"
+		package.loaded["neoplane.terms"].kill_in_dir = function() write(new_file, "keep me") end
+		assert(not attempted_removal(worktree))
+		assert(vim.fn.filereadable(new_file) == 1 and #successes == 0 and #notifications == 0 and #prompts == 0)
+	]])
+end
+
+T.remove_clean_worktree["Git still refuses an untracked file created just before removal"] = function()
+	child.lua([[
+		git_cli(worktree, "config", "status.showUntrackedFiles", "no")
+		local new_file = worktree .. "/late.txt"
+		vim.system = function(command, ...)
+			if command[1] == "git" and vim.tbl_contains(command, "worktree") and vim.tbl_contains(command, "remove") then
+				write(new_file, "keep me")
+			end
+			return real_system(command, ...)
+		end
+		remove(worktree)
+		assert(vim.wait(1000, function() return #notifications > 0 end))
+		assert(#successes == 0 and #prompts == 0 and vim.fn.filereadable(new_file) == 1, vim.inspect(notifications))
+		assert(notifications[1]:find("Failed to remove worktree", 1, true), vim.inspect(notifications))
 	]])
 end
 

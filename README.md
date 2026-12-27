@@ -438,6 +438,11 @@ These functions help in `on_success`:
 | `require("neoplane.helpers.project_file").get_diff_file(cwd, base)` | Returns the first readable file that differs from the branch `base`, or nil. |
 | `require("neoplane.helpers.file_windows").open(path)` | Opens `path` in the last file window and focuses it. Returns false when there is no such window, unlike `show`, which makes one. |
 | `require("neoplane.git").remove_worktree(path, on_success, force)` | Removes a worktree, its terminals and its buffers without asking. `force` also discards uncommitted changes. |
+| `require("neoplane.git").remove_clean_worktree(path, on_success)` | Removes a linked worktree without asking. `path` can be a file or directory in the worktree, or a file in the artifacts directory with exactly one associated non-default checkout. Calls `on_success(worktree_path)` only after removal. |
+
+`remove_clean_worktree` leaves main, locked and default-branch checkouts alone. It does not vacate an initially ineligible worktree: a pending merge, rebase, cherry-pick, revert, bisect or `git am`, unsaved edits, uncommitted changes (including non-ignored untracked files), commits absent from the local default branch, a populated submodule, or index flags that can hide edits all prevent removal. Artifact lookup accepts either spelling of a symlinked artifacts directory. Worktree aliases count both when checking unsaved buffers and when vacating buffers, working directories and terminals. Ignored files do not prevent removal and are deleted with the worktree.
+
+Before invoking Git, the function checks eligibility again. It keeps a worktree that still has a buffer, a Neovim working directory, or a non-artifact terminal that is not shutting down. A late hold does not undo terminal kills, buffer closures, or working-directory changes already made. Safe removal wipes clean buffers without force, without calling `config.bdelete`, and without firing autocommands during those wipes. Directory-change events still run.
 
 ### Running steps
 

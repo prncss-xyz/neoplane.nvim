@@ -782,12 +782,19 @@ M.panel_history = {
 ---Kill every terminal whose directory is `dir` or inside it, except the artifact one.
 ---@param dir string
 ---@param merging? boolean the merge queue ends them
-function M.kill_in_dir(dir, merging)
+---@param contains_path? fun(path: string): boolean Overrides the directory match for safe worktree removal.
+function M.kill_in_dir(dir, merging, contains_path)
 	dir = vim.fs.normalize(dir)
+	local function inside(path)
+		if contains_path then
+			return contains_path(path)
+		end
+		local cwd = vim.fs.normalize(path)
+		return cwd == dir or vim.startswith(cwd, dir .. "/")
+	end
 	for _, item in
 		ipairs(history.filter(function(candidate)
-			local cwd = candidate.cwd and vim.fs.normalize(candidate.cwd)
-			return not candidate.artifact and cwd and (cwd == dir or vim.startswith(cwd, dir .. "/"))
+			return not candidate.artifact and candidate.cwd and inside(candidate.cwd)
 		end))
 	do
 		item.term:kill(false, merging)
