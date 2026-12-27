@@ -3,130 +3,8 @@ local M = {}
 local artifact_cwd = require("neoplane.terms.artifacts.cwd")
 local config = require("neoplane.config")
 local paths = require("neoplane.terms.artifacts.paths")
-local text_lock = require("neoplane.helpers.text_lock")
 local last_created_artifact
-
-local function sanitize_branch(summary)
-	local branch = summary:lower():gsub("[^%w%s._-]", ""):gsub("%s+", "-")
-	return branch:gsub("^-+", ""):gsub("-+$", "")
-end
-
-local function existing_branches(root, callback)
-	vim.system({ "git", "branch", "-a" }, { cwd = root, text = true }, function(result)
-		if result.code ~= 0 then
-			callback({})
-			return
-		end
-
-		local seen = {}
-		for line in result.stdout:gmatch("[^\n]+") do
-			local name = line:sub(3) -- strip leading 2-char marker ('* ', '  ')
-			name = name:gsub("^remotes/[^/]+/", "") -- strip remotes/<remote>/
-			if name ~= "" and not name:match(" -> ") then
-				seen[name] = true
-			end
-		end
-		callback(seen)
-	end)
-end
-
-local function find_free_name(name, seen, directory)
-	local function taken(name)
-		return seen[name] or (directory and vim.uv.fs_stat(vim.fs.joinpath(directory, name)) ~= nil)
-	end
-	if not taken(name) then
-		return name
-	end
-	for n = 0, 999 do
-		local candidate = string.format("%s-%03d", name, n)
-		if not taken(candidate) then
-			return candidate
-		end
-	end
-	error("No available task name for " .. name)
-end
-
----Assert that the default agent has a one-shot command, its own or else `queries.default`, and return it.
----@return string
-function M.assert_query_command()
-	local agent = require("neoplane.agent_selection").default()
-	local queries = config.queries or {}
-	return assert(
-		queries[agent] or queries.default,
-		agent and "No query command for agent " .. agent or "No query command: no agent is configured"
-	)
-end
-
----`name` with its leading commit type replaced by `todo`, which is prepended when `name` starts with neither.
----@param name string Trimmed, non-empty task name.
----@return string todo
----@return string? replaced The commit type taken out of `name`.
-local function todo_name(name)
-	local word, rest = name:match("^(%S+)(.*)$")
-	local lower = word:lower()
-	if paths.is_commit_type(lower) then
-		return "todo" .. rest, lower
-	end
-	if lower == "todo" then
-		return "todo" .. rest
-	end
-	return "todo " .. name
-end
-
-local function task_name(input, callback, root, on_failure)
-	root = root or vim.fs.root(0, ".git") or vim.uv.cwd()
-	local command = vim.split(M.assert_query_command(), "%s+", { trimempty = true })
-	vim.notify("Naming task...", vim.log.levels.INFO)
-	local prompt = config.tasks.create_task_name:gsub("{input}", function()
-		return input
-	end)
-	local stdin = prompt
-	for index, argument in ipairs(command) do
-		if argument:find("{prompt}", 1, true) then
-			command[index] = argument:gsub("{prompt}", function()
-				return prompt
-			end)
-			stdin = nil
-		end
-	end
-	local function on_result(result)
-		text_lock.schedule(function()
-			local message = result.code ~= 0 and (result.stderr and result.stderr ~= "" and result.stderr or "Task naming query failed")
-				or (vim.trim(result.stdout) == "" and "create-task-name returned an empty name")
-			if message then
-				if on_failure then
-					vim.notify(message, vim.log.levels.ERROR)
-					return on_failure(false)
-				end
-				error(message)
-			end
-			local name = vim.trim(result.stdout)
-			callback(name, root)
-		end)
-	end
-	local opts = { cwd = root, text = true, stdin = stdin }
-	if not on_failure then
-		return vim.system(command, opts, on_result)
-	end
-	local ok, result = pcall(vim.system, command, opts, on_result)
-	if not ok then
-		vim.notify(result, vim.log.levels.ERROR)
-		on_failure(false)
-	end
-end
-
-local function branch_name(input, callback, root)
-	task_name(input, function(name, project_root)
-		local branch = sanitize_branch(name)
-		assert(branch ~= "", "create-branch-name returned an empty name")
-		existing_branches(
-			project_root,
-			vim.schedule_wrap(function(seen)
-				callback(find_free_name(branch, seen), project_root)
-			end)
-		)
-	end, root)
-end
+local pending_scopes = {}
 
 ---Pick the scope a new task goes in, offering those of `root`'s checkout first; deeper folders are offered as their
 ---scope.
@@ -185,55 +63,181 @@ function M.select_artifact_directory(root, callback)
 	end)
 end
 
-function M.create_artifact(input, filename, root, directory, status, finish)
-	local artifacts = config.dirs.artifacts
+local function task_directory_exists(artifacts, directory)
+	local path = artifacts
+	for part in directory:sub(#artifacts + 1):gmatch("[^/]+") do
+		path = vim.fs.joinpath(path, part)
+		local stat, err, code = vim.uv.fs_lstat(path)
+		if not stat then
+			assert(code == "ENOENT", err)
+			return false
+		end
+		assert(stat.type == "directory", "Task destination component is not a directory visible in the task panel: " .. path)
+	end
+	return true
+end
 
-	local function create(target, project_root)
-		vim.fn.mkdir(target, "p")
-		task_name(input, function(name)
-			if name == "." or name == ".." or name:find("/") then
-				local message = "Task name must be a single directory name"
-				if finish then
-					vim.notify(message, vim.log.levels.ERROR)
-					return finish(false)
+local function task_files(artifacts, directory)
+	local files = {}
+	if not task_directory_exists(artifacts, directory) then
+		return files
+	end
+	local scan, err, code = vim.uv.fs_scandir(directory)
+	if not scan then
+		assert(code == "ENOENT", err)
+		return files
+	end
+	for name, kind in vim.uv.fs_scandir_next, scan do
+		if not vim.startswith(name, ".") then
+			local path = vim.fs.joinpath(directory, name)
+			if kind == "file" and name:match("^.+%.task%.md$") then
+				files[path] = true
+			elseif kind == "directory" then
+				local task = vim.fs.joinpath(path, "task.md")
+				local stat, stat_error, stat_code = vim.uv.fs_lstat(task)
+				assert(stat or stat_code == "ENOENT", stat_error)
+				if stat and stat.type == "file" then
+					files[task] = true
 				end
-				error(message)
 			end
-			local commit_type
-			if status == "todo" then
-				name, commit_type = todo_name(name)
-			end
-			local directory = vim.fs.joinpath(target, find_free_name(name, {}, target))
-			vim.fn.mkdir(directory, "p")
-			local path = vim.fs.joinpath(directory, filename)
-			assert(vim.fn.writefile(vim.split(input, "\n", { plain = true }), path) == 0, "Failed to write " .. path)
-			if status then
-				local yaml = require("neoplane.yaml")
-				local frontmatter = yaml.read_file(path)
-				frontmatter.status = status
-				if commit_type then
-					frontmatter.type = commit_type
+		end
+	end
+	return files
+end
+
+local function task_request(draft, directory, status)
+	assert(not directory:find("[\r\n]"), "Task destination cannot contain line breaks")
+	assert(type(status) == "string" and status ~= "", "A task status is required")
+	assert(not status:find("[\r\n]"), "Task status cannot contain line breaks")
+	local skill = config.tasks.create_task_skill
+	assert(type(skill) == "string" and skill ~= "", "Invalid tasks.create_task_skill")
+	local artifacts = vim.fs.normalize(vim.fs.abspath(config.dirs.artifacts), { plain = true })
+	directory = vim.fs.normalize(vim.fs.abspath(directory), { plain = true })
+	local prefix = artifacts:gsub("/+$", "") .. "/"
+	assert(vim.startswith(directory, prefix) and directory ~= artifacts, "Task destination must be inside a project")
+	local relative = directory:sub(#prefix + 1)
+	assert(not relative:find("^%.") and not relative:find("/%."), "Task destination must be visible in the task panel")
+	local parts = vim.split(relative, "/", { plain = true })
+	local project, scope = parts[1], parts[2] or "misc"
+	local target = parts[2] and directory or vim.fs.joinpath(directory, scope)
+	local name = require("neoplane.agent_selection").default()
+	assert(name, "No default agent is configured to create tasks")
+	local agent = vim.iter(config.agents):find(function(candidate)
+		return candidate.name == name
+	end)
+	local adapter = require("neoplane.agents." .. name)
+	local command = agent.command or {}
+	if not adapter.headless or not adapter.skill or command.cmd then
+		error("The default agent " .. name .. " does not support headless task creation", 0)
+	end
+	local cwd = artifact_cwd.resolve(target) or paths.default_checkout(project)
+	if not cwd then
+		local project_dir = vim.fs.joinpath(artifacts, project)
+		cwd = target
+		while not paths.is_directory(cwd) do
+			assert(cwd ~= project_dir, "No checkout or artifact directory for " .. project)
+			cwd = vim.fs.dirname(cwd)
+		end
+	end
+	local item = vim.tbl_extend("force", { writable_dirs = adapter.writable_dirs }, command, {
+		tag = "agent",
+		agent = name,
+		cwd = cwd,
+		artifact_dir = target,
+		artifacts_dir = artifacts,
+		skip_git_repo_check = true,
+		prompt = string.format(adapter.skill, skill) .. " " .. table.concat({ relative, status, draft }, "\n"),
+	})
+	item.cmd = adapter.headless(item)
+	return project .. "/" .. scope, item
+end
+
+local function run_task_skill(item)
+	local cwd, target, artifacts = item.cwd, item.artifact_dir, item.artifacts_dir
+	for _, middleware in ipairs(config.middlewares or {}) do
+		if middleware ~= "agents" then
+			local result, err = vim.async.await(function(done)
+				local next_item = require("neoplane.middlewares." .. middleware)(item, done)
+				if next_item then
+					done(next_item)
 				end
-				yaml.write_file(path, frontmatter)
+			end)
+			assert(result, err)
+			item = result
+		end
+	end
+	assert(vim.islist(item.cmd) and #item.cmd > 0, "Headless task creation requires a command argument list")
+	local ctx = { cwd = cwd, path = cwd, artifact_dir = target }
+	local env = require("neoplane.put.init").expand_values(item.env, ctx)
+	local system = require("neoplane.helpers.system")
+	task_directory_exists(artifacts, target)
+	return vim.async.await(3, system, item.cmd, { cwd = cwd, env = env, text = true })
+end
+
+local function diagnostic(message, output)
+	output = vim.trim(output or "")
+	return output == "" and message or message .. "\n\n" .. output
+end
+
+function M.create_task(draft, directory, status, finish)
+	local function complete(message, success)
+		vim.notify(message, success and vim.log.levels.INFO or vim.log.levels.ERROR)
+		if finish then
+			finish(success)
+		end
+	end
+	local prepared, scope, item = pcall(task_request, draft, directory, status)
+	if not prepared then
+		return complete(tostring(scope), false)
+	end
+	if pending_scopes[scope] then
+		return complete("Task creation is already in progress for " .. scope, false)
+	end
+	local artifacts, target = item.artifacts_dir, item.artifact_dir
+	local scanned, before = pcall(task_files, artifacts, target)
+	if not scanned then
+		return complete("Cannot check the task destination: " .. tostring(before), false)
+	end
+	local name = item.agent
+	local prefix = artifacts:gsub("/+$", "") .. "/"
+	pending_scopes[scope] = true
+	vim.notify("Creating task with " .. name .. "…", vim.log.levels.INFO)
+	vim.async.run(function()
+		local ok, result, err = pcall(run_task_skill, item)
+		pending_scopes[scope] = nil
+		if not ok or not result then
+			local reason = tostring(ok and err or result):gsub("\nstack traceback:.*", "")
+			return complete("Cannot launch " .. name .. " for task creation: " .. reason, false)
+		end
+		local output = vim.trim((result.stdout or "") .. "\n" .. (result.stderr or ""))
+		if result.code ~= 0 or (result.signal or 0) ~= 0 then
+			local cause = (result.signal or 0) ~= 0 and "signal " .. result.signal or "exit " .. result.code
+			local message = name .. " failed (" .. cause .. "). Inspect " .. target .. " for partial results before retrying."
+			return complete(diagnostic(message, output), false)
+		end
+		local checked, after = pcall(task_files, artifacts, target)
+		if not checked then
+			local message = "Cannot confirm task creation; inspect " .. target .. " before retrying: " .. tostring(after)
+			return complete(diagnostic(message, output), false)
+		end
+		local created = {}
+		for path in pairs(after) do
+			if not before[path] then
+				table.insert(created, path:sub(#prefix + 1))
 			end
-			last_created_artifact = path
-			vim.notify("Created " .. assert(vim.fs.relpath(artifacts, path)), vim.log.levels.INFO)
-			if finish then finish(true) end
-		end, project_root, finish)
-	end
-
-	local function create_in(selected)
-		local project = paths.artifact_project(selected)
-		local project_root = artifact_cwd.resolve(selected) or (project and paths.default_checkout(project)) or selected
-		create(selected, project_root)
-	end
-
-	if directory then
-		create_in(directory)
-		return
-	end
-
-	M.select_artifact_directory(root, create_in)
+		end
+		if #created == 0 then
+			return complete(diagnostic("No new task in " .. target .. ". Inspect the destination before retrying.", output), false)
+		end
+		if #created > 1 then
+			table.sort(created)
+			local message = "More than one new task found; inspect before retrying:\n" .. table.concat(created, "\n")
+			return complete(diagnostic(message, output), false)
+		end
+		last_created_artifact = prefix .. created[1]
+		local report = vim.trim(result.stdout or "")
+		complete(diagnostic("Created " .. created[1], report ~= "" and report or result.stderr), true)
+	end):raise_on_error()
 end
 
 function M.focus_last_created_artifact()
@@ -242,21 +246,6 @@ function M.focus_last_created_artifact()
 		return
 	end
 	require("neoplane.helpers.file_windows").show(last_created_artifact)
-end
-
-function M.artifact_to_worktree(branch, opts)
-	vim.notify("Creating worktree " .. branch .. "...", vim.log.levels.INFO)
-	require("neoplane.git").create_worktree(branch, function(_, worktree_path)
-		opts.cwd = worktree_path
-		require("neoplane.terms").focus(opts)
-	end)
-end
-
-function M.input_to_worktree(input, prompt, opts)
-	branch_name(input, function(branch)
-		opts.cmd = opts.cmd .. prompt
-		M.artifact_to_worktree(branch, opts)
-	end)
 end
 
 return M

@@ -28,8 +28,11 @@ return {
 			add_sandboxed(cmd)
 		else
 			vim.list_extend(cmd, { "--permission-mode", "acceptEdits", "--allowedTools", "Bash" })
-			for _, dir in ipairs(opts.git_dirs) do
+			for _, dir in ipairs(opts.git_dirs or {}) do
 				vim.list_extend(cmd, { "--add-dir", dir })
+			end
+			if opts.artifacts_dir then
+				vim.list_extend(cmd, { "--add-dir", opts.artifacts_dir })
 			end
 		end
 		vim.list_extend(cmd, { "--", opts.prompt })

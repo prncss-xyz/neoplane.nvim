@@ -177,9 +177,8 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 		vim.fn.writefile({ "---", "remote: owner/repo", "---" }, artifacts .. "/project/index.md")
 		target = artifacts .. "/project/scope/sub"
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(contents, filename, root, target, status)
-				created = { contents = contents, filename = filename, root = root, target = target, status = status }
+			create_task = function(contents, target, status)
+				created = { contents = contents, target = target, status = status }
 			end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready", "draft" } end }
@@ -199,8 +198,6 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 	assert.same({ cwd = "/root", prompt = "Task  ·  owner/repo  ·  scope/sub" }, child.lua_get("seen"))
 	assert.same({
 		contents = "do it",
-		filename = "task.md",
-		root = "/root",
 		target = child.lua_get("target"),
 		status = "ready",
 	}, child.lua_get("created"))
@@ -217,8 +214,7 @@ local function create_from_selection(keys, status)
 		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(contents, _, _, _, _, on_finish)
+			create_task = function(contents, _, _, on_finish)
 				created = contents
 				on_finish(true)
 			end,
@@ -270,21 +266,21 @@ for name, case in pairs({
 	end
 end
 
-T["task naming failure preserves the input buffer for retry"] = function()
+T["headless launch and verification failures preserve the input buffer for retry"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
 		target = artifacts .. "/project/scope"
 		local config = require("neoplane.config")
 		config.dirs = { artifacts = artifacts, projects = vim.fn.tempname() }
-		config.queries = { default = "name-task" }
-		config.tasks = { create_task_name = "{input}" }
+		config.agents = { { name = "pi" } }
+		vim.fn.mkdir(artifacts .. "/project", "p")
 		config.default_branches = { "main" }
-		stub_cwd({ resolve = function() return target end })
+		stub_cwd({ resolve = function() return nil end })
 		local system = vim.system
 		vim.system = function(command, opts, callback)
-			if command[1] == "name-task" then
-				if not launch_failed then launch_failed = true; error("query launch failed") end
-				query = callback
+			if command[1] == "pi" then
+				if not launch_failed then launch_failed = true; error("process launch failed") end
+				agent_finished = callback
 			else return system(command, opts, callback) end
 		end
 		vim.notify = function(message) notified = message end
@@ -292,7 +288,7 @@ T["task naming failure preserves the input buffer for retry"] = function()
 	]])
 	wait_input()
 	child.type_keys("first", "<CR>", "second", "<C-CR>")
-	eventually([[notified and notified:find("query launch failed", 1, true)]])
+	eventually([[notified and notified:find("process launch failed", 1, true)]])
 	child.lua([[
 		buf = shown_input_view().bufnr
 		assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modifiable)
@@ -300,27 +296,29 @@ T["task naming failure preserves the input buffer for retry"] = function()
 		vim.api.nvim_buf_set_lines(buf, 1, 2, false, { "edited" })
 		vim.api.nvim_buf_set_lines(buf, 1, 2, false, { "second" })
 		vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
-		wait_for(function() return query ~= nil end)
-		query({ code = 1, stderr = "query failed", stdout = "" })
+		wait_for(function() return agent_finished ~= nil end)
+		agent_finished({ code = 1, stderr = "process failed", stdout = "" })
 		next_tick()
 		assert(vim.api.nvim_buf_is_valid(buf))
 		assert(vim.bo[buf].modifiable)
 		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "first", "second" }))
-		for _, result in ipairs({ { code = 0, stdout = "", stderr = "" }, { code = 0, stdout = "bad/name", stderr = "" } }) do
-			query = nil
+		for _, result in ipairs({ { code = 0, stdout = "Refused" }, { code = 0, stdout = "Created a task" } }) do
+			agent_finished = nil
 			vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
-			wait_for(function() return query ~= nil end)
-			query(result)
+			wait_for(function() return agent_finished ~= nil end)
+			agent_finished(result)
 			next_tick()
 			assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modifiable)
 			assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "first", "second" }))
 		end
-		query = nil
+		agent_finished = nil
 		vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
-		wait_for(function() return query ~= nil end)
-		query({ code = 0, stdout = "Named task", stderr = "" })
+		wait_for(function() return agent_finished ~= nil end)
+		vim.fn.mkdir(target .. "/skill filed", "p")
+		vim.fn.writefile({ "---", "status: ready", "---", "", "filed by skill" }, target .. "/skill filed/task.md")
+		agent_finished({ code = 0, stdout = "Filed task" })
 		wait_for(function() return not vim.api.nvim_buf_is_valid(buf) end)
-		assert(vim.deep_equal(vim.fn.readfile(target .. "/Named task/task.md"), { "---", "status: ready", "---", "", "first", "second" }))
+		assert(vim.deep_equal(vim.fn.readfile(target .. "/skill filed/task.md"), { "---", "status: ready", "---", "", "filed by skill" }))
 	]])
 end
 
@@ -331,8 +329,7 @@ T["changes task scope from the input term"] = function()
 		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.fn.mkdir(artifacts .. "/project/existing", "p")
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(_, _, _, target) created = target end,
+			create_task = function(_, target) created = target end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
 		choice = "existing"
@@ -356,6 +353,33 @@ T["changes task scope from the input term"] = function()
 	assert.same(child.lua_get([[artifacts .. "/project/new/sub"]]), child.lua_get("created"))
 end
 
+T["a scope change while status is being picked only applies to a later submission"] = function()
+	child.lua([[
+		stub_cwd({})
+		local artifacts = vim.fn.tempname()
+		local target = artifacts .. "/project/misc"
+		require("neoplane.config").dirs = { artifacts = artifacts }
+		vim.fn.mkdir(artifacts .. "/project/other", "p")
+		package.loaded["neoplane.terms"] = { input = function(opts) input = opts end }
+		package.loaded["neoplane.harness"] = {
+			create_task = function(draft, directory, status) launched = { draft, directory, status } end,
+		}
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
+		vim.ui.select = function(items, opts, cb)
+			if opts.prompt == "Select task status" then pick_status = cb else cb(items[1], 1) end
+		end
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, target, "/root"))
+		wait_for(function() return input ~= nil end)
+		input.on_submit("first")
+		input.actions["<C-s>"](function() end)
+		pick_status("ready")
+		assert(vim.deep_equal(launched, { "first", target, "ready" }), vim.inspect(launched))
+		input.on_submit("second")
+		pick_status("ready")
+		assert(vim.deep_equal(launched, { "second", artifacts .. "/project/other", "ready" }), vim.inspect(launched))
+	]])
+end
+
 T["submits a task to an existing scope named like the new scope option"] = function()
 	child.lua([[
 		stub_cwd({})
@@ -363,8 +387,7 @@ T["submits a task to an existing scope named like the new scope option"] = funct
 		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.fn.mkdir(artifacts .. "/project/New scope…", "p")
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(_, _, _, target) created = target end,
+			create_task = function(_, target) created = target end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
 		vim.ui.select = function(items, _, cb) cb(items[1], 1) end
@@ -383,7 +406,6 @@ T["cancelling scope selection creates no directory"] = function()
 		stub_cwd({})
 		artifacts = vim.fn.tempname()
 		require("neoplane.config").dirs = { artifacts = artifacts }
-		require("neoplane.config").queries = { default = "name-task" }
 		vim.ui.select = function(items, _, cb) cb(items[#items], #items) end
 		vim.ui.input = function(_, cb) cb(nil) end
 		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc", "/root"))
@@ -398,8 +420,7 @@ T["creates a task from a visual selection without an input term"] = function()
 	child.lua([[
 		stub_cwd({})
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(contents) created = contents end,
+			create_task = function(contents) created = contents end,
 		}
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready", "draft" } end }
 		vim.ui.select = function(items, _, cb) cb(items[1]) end
@@ -423,8 +444,7 @@ T["deletes the original selection only after successful task creation"] = functi
 		vim.api.nvim_buf_set_lines(source, 0, -1, false, { "first", "selected", "last" })
 		vim.api.nvim_win_set_cursor(0, { 2, 0 })
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(contents, _, _, _, _, callback)
+			create_task = function(contents, _, _, callback)
 				assert(contents == "selected")
 				complete = callback
 			end,
@@ -445,21 +465,26 @@ T["deletes the original selection only after successful task creation"] = functi
 	]])
 end
 
-T["deletes the selection of a task named while a buffer detaches once that is over"] = function()
+T["deletes the selection when headless creation completes during buffer detach"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
 		local config = require("neoplane.config")
 		config.dirs = { projects = vim.fn.tempname(), artifacts = artifacts }
 		config.default_branches = { "main" }
-		config.queries = { default = "name-task" }
-		config.tasks = { create_task_name = "{input}" }
+		config.agents = { { name = "pi" } }
+		vim.fn.mkdir(artifacts .. "/project", "p")
 		stub_cwd({ resolve = function() return nil end })
 		local system = vim.system
 		vim.system = function(command, opts, callback)
-			if command[1] ~= "name-task" then
+			if command[1] ~= "pi" then
 				return system(command, opts, callback)
 			end
-			name_task = function() callback({ code = 0, stdout = "named", stderr = "" }) end
+			complete_agent = function()
+				local directory = artifacts .. "/project/misc/skill filed"
+				vim.fn.mkdir(directory, "p")
+				vim.fn.writefile({ "filed by skill" }, directory .. "/task.md")
+				callback({ code = 0, stdout = "Filed task" })
+			end
 		end
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "first", "selected", "last" })
 		vim.api.nvim_win_set_cursor(0, { 2, 0 })
@@ -468,18 +493,18 @@ T["deletes the selection of a task named while a buffer detaches once that is ov
 	child.lua([[
 		local source, scope = vim.api.nvim_get_current_buf(), artifacts .. "/project/misc"
 		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, scope, "/root", "ready"))
-		wait_for(function() return name_task ~= nil end)
+		wait_for(function() return complete_agent ~= nil end)
 		local detaching = vim.api.nvim_create_buf(false, true)
 		vim.api.nvim_buf_attach(detaching, false, {
 			on_detach = function()
-				name_task()
+				complete_agent()
 				vim.wait(50)
 			end,
 		})
 		vim.api.nvim_buf_delete(detaching, { force = true })
 		wait_for(function() return vim.api.nvim_buf_line_count(source) == 2 end)
 		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(source, 0, -1, false), { "first", "last" }))
-		assert(vim.fn.filereadable(scope .. "/named/task.md") == 1 and vim.v.errmsg == "", vim.v.errmsg)
+		assert(vim.fn.filereadable(scope .. "/skill filed/task.md") == 1 and vim.v.errmsg == "", vim.v.errmsg)
 	]])
 end
 
@@ -490,8 +515,7 @@ T["preserves virtual columns when deleting a block selection"] = function()
 		vim.o.virtualedit = "all"
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(contents, _, _, _, _, callback)
+			create_task = function(contents, _, _, callback)
 				created = contents
 				complete = callback
 			end,
@@ -514,8 +538,7 @@ T["custom input preserves virtual columns from visual marks"] = function()
 		vim.o.virtualedit = "all"
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(_, _, _, _, _, callback) complete = callback end,
+			create_task = function(_, _, _, callback) complete = callback end,
 		}
 	]])
 	child.type_keys("g", "g", "0", "3l", "<C-v>", "j", "3l", "<Esc>")
@@ -534,8 +557,7 @@ T["preserves swapped virtual block endpoints with block-only virtual editing"] =
 		vim.o.virtualedit = "block"
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(contents, _, _, _, _, callback)
+			create_task = function(contents, _, _, callback)
 				created = contents
 				complete = callback
 			end,
@@ -557,8 +579,7 @@ T["keeps a changed source buffer after successful task creation"] = function()
 		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected" })
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(_, _, _, _, _, callback) complete = callback end,
+			create_task = function(_, _, _, callback) complete = callback end,
 		}
 		vim.notify = function(message) notified = message end
 	]])
@@ -573,19 +594,19 @@ T["keeps a changed source buffer after successful task creation"] = function()
 	]])
 end
 
-T["a naming failure preserves a selection and a successful retry deletes it after writing the task"] = function()
+T["an unconfirmed submission preserves a selection and a confirmed retry deletes it"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
 		target = artifacts .. "/project/misc"
 		local config = require("neoplane.config")
 		config.dirs = { artifacts = artifacts, projects = vim.fn.tempname() }
-		config.queries = { default = "name-task" }
-		config.tasks = { create_task_name = "{input}" }
+		config.agents = { { name = "pi" } }
+		vim.fn.mkdir(artifacts .. "/project", "p")
 		config.default_branches = { "main" }
-		stub_cwd({ resolve = function() return target end })
+		stub_cwd({ resolve = function() return nil end })
 		local system = vim.system
 		vim.system = function(command, opts, callback)
-			if command[1] == "name-task" then query = callback else return system(command, opts, callback) end
+			if command[1] == "pi" then agent_finished = callback else return system(command, opts, callback) end
 		end
 		vim.notify = function() end
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "before selected after" })
@@ -598,17 +619,21 @@ T["a naming failure preserves a selection and a successful retry deletes it afte
 			require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, target, "/root", "ready"))
 		end
 		run()
-		wait_for(function() return query ~= nil end)
-		query({ code = 1, stderr = "failed", stdout = "" })
+		wait_for(function() return agent_finished ~= nil end)
+		vim.fn.mkdir(target, "p")
+		vim.fn.writefile({ "partial" }, target .. "/partial.task.md")
+		agent_finished({ code = 1, stderr = "failed", stdout = "" })
 		next_tick()
 		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "before selected after" }))
-		query = nil
+		agent_finished = nil
 		run()
-		wait_for(function() return query ~= nil end)
+		wait_for(function() return agent_finished ~= nil end)
 		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "before selected after" }))
-		query({ code = 0, stderr = "", stdout = "Named task" })
+		vim.fn.mkdir(target .. "/skill filed", "p")
+		vim.fn.writefile({ "filed by skill" }, target .. "/skill filed/task.md")
+		agent_finished({ code = 0, stdout = "Filed task" })
 		wait_for(function() return vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "before  after" end)
-		assert(vim.deep_equal(vim.fn.readfile(target .. "/Named task/task.md"), { "---", "status: ready", "---", "", "selected" }), vim.inspect(vim.fn.readfile(target .. "/Named task/task.md")))
+		assert(vim.fn.filereadable(target .. "/skill filed/task.md") == 1)
 		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "before  after" }))
 		assert(vim.fn.getreg('"') == "kept")
 	]])
@@ -621,8 +646,7 @@ T["warns when the source buffer is unloaded before task creation succeeds"] = fu
 		source = vim.api.nvim_get_current_buf()
 		vim.api.nvim_buf_set_lines(source, 0, -1, false, { "selected" })
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(_, _, _, _, _, callback) complete = callback end,
+			create_task = function(_, _, _, callback) complete = callback end,
 		}
 		vim.notify = function(message) notified = message end
 	]])
@@ -643,8 +667,7 @@ T["create_task accepts a custom input supplying a visual selection"] = function(
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected", "other" })
 		vim.cmd.normal({ "V\27", bang = true })
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(_, _, _, _, _, callback) complete = callback end,
+			create_task = function(_, _, _, callback) complete = callback end,
 		}
 		local function input(_, callback) callback("selected", true) end
 		require("neoplane.helpers.prompt").create_task(true, artifacts .. "/project/misc", "/root", "ready")(input)
@@ -662,8 +685,7 @@ T["create_task with a status does not ask for one"] = function()
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		vim.fn.writefile({ "---", "remote: owner/repo", "---" }, artifacts .. "/project/index.md")
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(contents, _, _, _, status)
+			create_task = function(contents, _, status)
 				created = { contents = contents, status = status }
 			end,
 		}
@@ -1064,8 +1086,7 @@ local function create_task_from_selection(select_implementation, ...)
 		require("neoplane.config").dirs = { artifacts = artifacts }
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		package.loaded["neoplane.harness"] = {
-			assert_query_command = function() end,
-			create_artifact = function(contents, _, _, _, _, finish)
+			create_task = function(contents, _, _, finish)
 				created = contents
 				finish(true)
 			end,

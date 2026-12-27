@@ -29,9 +29,7 @@ local T = MiniTest.new_set({
 					auto_panel = { width = 40, keybindings = {} },
 					filter = { keybindings = {} },
 					git_status_icons = { untracked = "?" },
-					queries = { default = "echo named" },
 					tasks = {
-						create_task_name = "{input}",
 						default_status = "ready",
 						default_mode = "all",
 						status = { { name = "ready", modes = { "all" } } },
@@ -271,12 +269,48 @@ T["focusing the last created artifact from a panel opens it in a file window"] =
 	child.lua(
 		[[
 		open_file(readme)
+		local panel = ...
+		require("neoplane.config").agents = { { name = "pi" } }
 		local target = vim.fs.joinpath(artifacts, "sample", "misc")
 		local harness = require("neoplane.harness")
-		harness.create_artifact("text", "task.md", main, target)
-		local path = vim.fs.joinpath(target, "named", "task.md")
-		assert(vim.wait(5000, function() return vim.uv.fs_stat(path) ~= nil end))
-		open_panel(...)
+		local path = vim.fs.joinpath(target, "skill named", "task.md")
+		local system = vim.system
+		vim.system = function(command, opts, callback)
+			if command[1] ~= "pi" then return system(command, opts, callback) end
+			assert(command[#command] == "/skill:create-task-from-input sample/misc\nready\ntext", vim.inspect(command))
+			assert(opts.cwd == main, opts.cwd)
+			vim.fn.mkdir(vim.fs.dirname(path), "p")
+			vim.fn.writefile({ "---", "status: ready", "---", "filed by skill" }, path)
+			vim.schedule(function() callback({ code = 0 }) end)
+		end
+		if panel == "task" then
+			vim.cmd.cd(vim.fn.fnameescape(main))
+			require("neoplane.config").task_panel.keybindings.c = "create"
+			vim.ui.select = function(_, opts, cb)
+				assert(opts.prompt == "Select task status")
+				cb("ready")
+			end
+			open_panel(panel)
+			assert(vim.fn.maparg("c", "n", false, true).callback)()
+			local input
+			assert(vim.wait(5000, function()
+				local current = vim.api.nvim_get_current_buf()
+				if vim.bo[current].buftype == "acwrite" then input = current; return true end
+			end))
+			vim.api.nvim_buf_set_lines(input, 0, -1, false, { "text" })
+			vim.api.nvim_buf_call(input, function() vim.cmd.write() end)
+			assert(vim.wait(5000, function()
+				local lines = vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false)
+				return not vim.api.nvim_buf_is_valid(input) and table.concat(lines, "\n"):find("skill named", 1, true)
+			end))
+			vim.api.nvim_set_current_win(panel_win)
+		else
+			local finished
+			harness.create_task("text", target, "ready", function(success) finished = success end)
+			assert(vim.wait(5000, function() return finished ~= nil end) and finished)
+			open_panel(panel)
+		end
+		vim.system = system
 		harness.focus_last_created_artifact()
 		assert_shown_in_file_window(path)
 	]],

@@ -4,19 +4,56 @@ local T = MiniTest.new_set({
 		pre_case = function()
 			child.restart({ "-u", "NONE" })
 			child.lua([[
-				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. package.path
+				vim.opt.runtimepath:prepend(vim.fn.getcwd())
 				root = vim.fn.tempname()
 				vim.env.XDG_STATE_HOME = root .. "/state"
 				artifacts = root .. "/artifacts"
 				target = artifacts .. "/orphan"
 				vim.fn.mkdir(target, "p")
-				package.loaded["neoplane.config"] = {
+				require("neoplane").setup({
 					dirs = { projects = root .. "/projects", artifacts = artifacts },
 					default_branches = { "main" },
-					queries = { default = "name-task" },
-					tasks = { create_task_name = "{input}" },
-				}
+					agents = { { name = "pi" } },
+					middlewares = { "agents" },
+				})
+				config = require("neoplane.config")
 				harness = require("neoplane.harness")
+				messages, calls = {}, {}
+				vim.notify = function(message, level)
+					table.insert(messages, { message, level })
+				end
+				function file(path, lines)
+					vim.fn.mkdir(vim.fs.dirname(path), "p")
+					assert(vim.fn.writefile(lines or {}, path) == 0)
+				end
+				function wait_for(predicate)
+					assert(vim.wait(3000, predicate, 5), vim.inspect(messages))
+				end
+				function capture_process()
+					local system = vim.system
+					vim.system = function(cmd, opts, callback)
+						if cmd[1] ~= "git" then
+							table.insert(calls, { cmd = cmd, opts = opts, complete = callback })
+						else
+							return system(cmd, opts, callback)
+						end
+					end
+				end
+				function indexed_tasks()
+					config.tasks.status = { { name = "inbox" } }
+					local tasks = require("neoplane.terms.artifacts.tasks")
+					local refreshed
+					tasks.refresh(function() refreshed = true end)
+					wait_for(function() return refreshed end)
+					return tasks.get()
+				end
+				function submit(directory, status, draft)
+					local finished = {}
+					harness.create_task(draft or "Draft", directory, status or "inbox", function(success)
+						table.insert(finished, success)
+					end)
+					return finished
+				end
 			]])
 		end,
 		post_case = function()
@@ -105,268 +142,323 @@ T["picker offers the scopes of the checkout's task folders first"] = function()
 	}, child.lua_get("offered"))
 end
 
-T["orphan task naming uses its directory and preserves existing tasks"] = function()
-	child.lua([[
-		vim.fn.mkdir(target .. "/Todo example", "p")
-		vim.fn.writefile({ "original" }, target .. "/Todo example/task.md")
-		vim.fn.mkdir(target .. "/Todo example-000", "p")
-		vim.system = function(command, opts, callback)
-			assert(opts.cwd == target)
-			assert(command[1] == "name-task")
-			callback({ code = 0, stdout = " Todo example\n", stderr = "" })
-		end
-		harness.create_artifact("new task", "task.md", root .. "/projects/unrelated/main", target)
-		assert(vim.wait(1000, function()
-			return vim.fn.filereadable(target .. "/Todo example-001/task.md") == 1
-		end))
-		assert(vim.fn.readfile(target .. "/Todo example/task.md")[1] == "original")
-		assert(vim.fn.readfile(target .. "/Todo example-001/task.md")[1] == "new task")
-	]])
-end
-
-local function create_named(name, status, existing)
-	child.lua(
-		[[
-			local name, status, existing = ...
-			for _, taken in ipairs(existing) do
-				vim.fn.mkdir(target .. "/" .. taken, "p")
-			end
-			local system = vim.system
-			vim.system = function(command, opts, callback)
-				if command[1] ~= "name-task" then
-					return system(command, opts, callback)
-				end
-				callback({ code = 0, stdout = name .. "\n", stderr = "" })
-			end
-			vim.notify = function(message)
-				local relative = message:match("^Created (.*/task%.md)$")
-				created = relative and artifacts .. "/" .. relative or created
-			end
-			harness.create_artifact("new task", "task.md", nil, target, status)
-			assert(vim.wait(1000, function()
-				return created ~= nil
-			end))
-		]],
-		{ name, status, existing or {} }
-	)
-	return child.lua_get("vim.fs.basename(vim.fs.dirname(created))")
-end
-
-local function stored_type()
-	return child.lua_get([[require("neoplane.yaml").read_file(created).type]])
-end
-
-for _, case in ipairs({
-	{ "feat dark mode", "todo dark mode", "feat" },
-	{ "fix search", "todo search", "fix" },
-	{ "Fix provider store!", "todo provider store!", "fix" },
-	{ "todo meeting amanda", "todo meeting amanda" },
-	{ "feat", "todo", "feat" },
-	{ "cleanup", "todo cleanup" },
-	{ "dark mode toggle", "todo dark mode toggle" },
-	{ "fix-flaky test", "todo fix-flaky test" },
-}) do
-	T["todo status names '" .. case[1] .. "' as '" .. case[2] .. "'"] = function()
-		assert.same(case[2], create_named(case[1], "todo"))
-		assert.same(case[3] or vim.NIL, stored_type())
-	end
-end
-
-T["statuses other than todo keep the task name"] = function()
-	assert.same("feat dark mode", create_named("feat dark mode", "ready"))
-	assert.same(vim.NIL, stored_type())
-end
-
-T["todo tasks take a free name after the type is replaced"] = function()
-	assert.same("todo search-001", create_named("fix search", "todo", { "todo search", "todo search-000" }))
-end
-
-T["a bare todo task named with a free suffix keeps its commit type"] = function()
-	child.lua([[target = artifacts .. "/project/stores"]])
-	local name = create_named("fix", "todo", { "todo" })
-	local message = child.lua_get([[require("neoplane.terms.artifacts.paths").commit_message(created)]])
-	assert.same("fix(stores): " .. name, message)
-end
-
-T["a todo task keeps its commit type through status changes"] = function()
-	child.lua([[target = artifacts .. "/project/stores"]])
-	create_named("fix search", "todo")
-	child.lua([[
-		package.loaded["neoplane.config"].tasks.status = { { name = "ready", modes = { "present" } } }
-		vim.ui.select = function(_, _, callback)
-			callback("ready")
-		end
-		require("neoplane.helpers.frontmatter").update_status(created)
-		assert(require("neoplane.yaml").read_file(created).status == "ready")
-		local paths = require("neoplane.terms.artifacts.paths")
-		assert(paths.commit_message(created) == "fix(stores): search")
-		assert(paths.commit_message(vim.fs.joinpath(vim.fs.dirname(created), "plan.md")) == "fix(stores): search")
-	]])
-end
-
-T["task names preserve spaces and punctuation until branch derivation"] = function()
-	child.lua([[
-		target = artifacts .. "/project/scope"
-		vim.system = function(command, opts, callback)
-			assert(command[1] == "name-task")
-			callback({ code = 0, stdout = " Fix provider store!\n", stderr = "" })
-		end
-		harness.create_artifact("Fix the provider store", "task.md", nil, target)
-		local path = target .. "/Fix provider store!/task.md"
-		assert(vim.wait(1000, function()
-			return vim.fn.filereadable(path) == 1
-		end))
-		assert(vim.fn.readfile(path)[1] == "Fix the provider store")
-		local identity = require("neoplane.terms.artifacts.paths").source(path)
-		assert(identity.branch == require("neoplane.helpers.hash")("scope") .. "-Fix-provider-store")
-	]])
-end
-
-local function setup_queries(agents, queries)
-	child.lua(
-		[[
-		local agents, queries = ...
-		config = package.loaded["neoplane.config"]
-		config.agents = vim.tbl_map(function(name) return { name = name } end, agents)
-		config.queries = queries
-		calls = {}
-		vim.system = function(command, opts, callback)
-			if command[1] == "git" then
-				return callback({ code = 0, stdout = "" })
-			end
-			table.insert(calls, { command = command, stdin = opts.stdin })
-			callback({ code = 0, stdout = "named", stderr = "" })
-		end
-		package.loaded["neoplane.git"] = { create_worktree = function() end }
-		name_with = {
-			task = function(input) harness.create_artifact(input, "task.md", nil, target) end,
-			branch = function(input) harness.input_to_worktree(input, "", { cmd = "" }) end,
+T["the regular prompt sends literal arguments to the selected wrapped headless adapter"] = function()
+	child.lua([=[
+		local other = root .. "/projects/calling/main"
+		local destination = artifacts .. [[/destination/team's mixed scope]]
+		local checkout = root .. "/projects/destination/main"
+		local bin = root .. "/bin"
+		vim.fn.mkdir(other, "p")
+		vim.fn.mkdir(checkout, "p")
+		vim.fn.mkdir(destination, "p")
+		vim.cmd.cd(vim.fn.fnameescape(other))
+		file(bin .. "/codex", {
+			"#!/bin/sh",
+			[[printf '%s\0' "$PWD" "$TASK_CONTEXT" "$WRAPPED" "$@" > "$TASK_CAPTURE"]],
+			[[printf '%s\n' '---' 'status: later 2' '---' > "$TASK_CONTEXT/skill filed.task.md"]],
+			[[printf '%s\n' 'Planning warning from the skill']],
+		})
+		file(bin .. "/wrap", { "#!/bin/sh", "export WRAPPED=yes", [[exec "$@"]] })
+		vim.uv.fs_chmod(bin .. "/codex", 493)
+		vim.uv.fs_chmod(bin .. "/wrap", 493)
+		vim.env.PATH = bin .. ":" .. vim.env.PATH
+		config.tasks.create_task_skill = "custom-filer"
+		config.agents = {
+			{ name = "claude" },
+			{
+				name = "codex",
+				command = {
+					sandbox = "test-wrapper",
+					model = "custom-model",
+					effort = "medium",
+					env = { TASK_CONTEXT = "{artifacts}", TASK_CAPTURE = root .. "/argv" },
+				},
+			},
 		}
-	]],
-		{ agents, queries }
-	)
-end
-
-for _, creation in ipairs({ "task", "branch" }) do
-	T[creation .. " creation is named by the default agent, or by queries.default without a command of its own"] = function()
-		setup_queries({ "claude", "codex" }, { claude = "name-claude  --flag", default = "name-default" })
-		child.lua(
-			[[
-			local creation = ...
-			name_with[creation]("first")
-			vim.ui.select = function(_, _, callback) callback("codex") end
-			require("neoplane.agent_selection").select()
-			name_with[creation]("second")
-		]],
-			{ creation }
-		)
-		assert.same({
-			{ command = { "name-claude", "--flag" }, stdin = "first" },
-			{ command = { "name-default" }, stdin = "second" },
-		}, child.lua_get("calls"))
-	end
-
-	T[creation .. " creation puts the whole prompt in the argument holding {prompt}"] = function()
-		setup_queries({ "agy" }, { agy = "name --ask={prompt} -q" })
-		local input = "two  words\n100% done, %1 and {prompt}"
-		child.lua(
-			[[
-			local creation, input = ...
-			name_with[creation](input)
-		]],
-			{ creation, input }
-		)
-		assert.same({ { command = { "name", "--ask=" .. input, "-q" } } }, child.lua_get("calls"))
-	end
-end
-
-for _, case in ipairs({
-	{ agents = { "codex" }, message = "No query command for agent codex" },
-	{ agents = {}, message = "No query command: no agent is configured" },
-}) do
-	local name = case.agents[1] or "no agent"
-
-	T["branch creation without a query command for " .. name .. " starts no process"] = function()
-		setup_queries(case.agents, { claude = "name-claude" })
-		local message = child.lua([[
-			local ok, message = pcall(name_with.branch, "text")
-			assert(not ok)
-			return message
-		]])
-		assert.same(true, message:find(case.message, 1, true) ~= nil)
-		assert.same({}, child.lua_get("calls"))
-	end
-end
-
-T["task creation without a query command fails before asking for text"] = function()
-	setup_queries({ "codex" }, { claude = "name-claude" })
-	child.lua([[
-		package.loaded["neoplane.terms"] = { input = function() asked = true end }
-		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, target))
-		assert(vim.wait(1000, function() return asked or vim.v.errmsg ~= "" end))
-	]])
-	assert.same(vim.NIL, child.lua_get("asked"))
-	assert.same(true, child.lua_get("vim.v.errmsg"):find("No query command for agent codex", 1, true) ~= nil)
-	assert.same({}, child.lua_get("calls"))
-end
-
-T["task creation keeps the selection when the default agent loses its command before the status is chosen"] = function()
-	setup_queries({ "claude", "codex" }, { claude = "name-claude" })
-	child.lua([[
-		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
-		vim.ui.select = function(items, opts, callback)
-			if opts.prompt == "Default agent:" then
-				return callback("codex")
+		config.middlewares = { "agents", "test-wrapper" }
+		require("neoplane.agents.codex").builder = function() error("interactive adapter used") end
+		package.loaded["neoplane.middlewares.test-wrapper"] = function(item, done)
+			assert(item.tag == "agent" and item.agent == "codex" and item.sandbox == "test-wrapper")
+			assert(item.artifacts_dir == artifacts and item.artifact_dir == destination)
+			resume = function()
+				item.cmd = vim.list_extend({ "wrap" }, item.cmd)
+				done(item)
+			end
+		end
+		function choose_default(choice)
+			vim.ui.select = function(_, opts, cb)
+				assert(opts.prompt == "Default agent:")
+				cb(choice)
 			end
 			require("neoplane.agent_selection").select()
-			vim.cmd.normal({ "\27", bang = true })
-			callback(items[1])
 		end
-		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected" })
-	]])
-	child.type_keys("V")
-	child.lua([[
-		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true, target))
-		assert(vim.wait(1000, function() return vim.v.errmsg ~= "" end))
-	]])
-	assert.same(true, child.lua_get("vim.v.errmsg"):find("No query command for agent codex", 1, true) ~= nil)
-	assert.same({ "selected" }, child.api.nvim_buf_get_lines(0, 0, -1, false))
-end
-
-T["direct worktree creation slugs names and avoids existing branches"] = function()
-	child.lua([[
-		vim.system = function(command, opts, callback)
-			if command[1] == "name-task" then
-				callback({ code = 0, stdout = " Fix provider store!\n", stderr = "" })
+		choose_default("codex")
+		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "later 2" } end }
+		vim.ui.select = function(items, opts, cb)
+			if opts.prompt == "Select artifact directory" then
+				assert(vim.tbl_contains(items, destination), vim.inspect(items))
+				cb(destination)
 			else
-				assert(command[1] == "git")
-				callback({ code = 0, stdout = "  fix-provider-store\n  remotes/origin/fix-provider-store-000\n" })
+				assert(opts.prompt == "Select task status")
+				cb(items[1])
 			end
 		end
-		package.loaded["neoplane.git"] = {
-			create_worktree = function(branch, callback)
-				assert(branch == "fix-provider-store-001")
-				callback(true, root .. "/worktree")
-			end,
+		local draft = "  keep 'single' and \"double quotes\"\n\n$HOME $(echo not shell) `false` {artifacts} @file\n"
+		local done
+		require("neoplane.helpers.prompt").create_task(false, nil, other)(function(_, send)
+			send(draft, nil, function(success) done = success end)
+		end)
+		wait_for(function() return resume ~= nil end)
+		choose_default("claude")
+		config.tasks.create_task_skill = "next-task-only"
+		resume()
+		wait_for(function() return done ~= nil end)
+		assert(done, vim.inspect(messages))
+		local capture = assert(io.open(root .. "/argv", "rb"))
+		local actual = vim.split(capture:read("*a"), "\0", { plain = true })
+		capture:close()
+		local expected = {
+			checkout, destination, "yes", "exec", "--model", "custom-model", "--config", "model_reasoning_effort=medium",
+			"--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+			[[$custom-filer destination/team's mixed scope]] .. "\nlater 2\n" .. draft, "",
 		}
-		package.loaded["neoplane.terms"] = {
-			focus = function(opts)
-				assert(opts.cwd == root .. "/worktree")
-				assert(opts.cmd == "agent implement")
-				focused = true
-			end,
-		}
-		harness.input_to_worktree("Fix the provider store", "implement", { cmd = "agent " })
-		assert(vim.wait(1000, function() return focused end))
+		assert(vim.deep_equal(actual, expected), vim.inspect(actual))
+		assert(messages[#messages][1] ==
+			[[Created destination/team's mixed scope/skill filed.task.md]] .. "\n\nPlanning warning from the skill")
+	]=])
+end
+
+for _, case in ipairs({
+	{ "pi", { "pi", "--print", "--no-session" }, "/skill:create-task-from-input" },
+	{ "claude", { "claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools", "Bash", "--add-dir" },
+		"/create-task-from-input" },
+	{ "codex", { "codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "--add-dir" },
+		"$create-task-from-input" },
+}) do
+	T[case[1] .. " invokes the default skill from an existing artifacts-only directory"] = function()
+		child.lua([[
+			local name, expected, skill = ...
+			capture_process()
+			config.agents = { { name = name } }
+			local scope = target .. "/scope not created"
+			local done = submit(scope)
+			wait_for(function() return calls[1] ~= nil end)
+			if name ~= "pi" then table.insert(expected, artifacts) end
+			if name == "claude" then table.insert(expected, "--") end
+			table.insert(expected, skill .. " orphan/scope not created\ninbox\nDraft")
+			assert(vim.deep_equal(calls[1].cmd, expected), vim.inspect(calls[1]))
+			assert(calls[1].opts.cwd == target and calls[1].opts.stdin == nil)
+			assert(not vim.uv.fs_stat(scope), "Neoplane created the scope")
+			file(scope .. "/layout/task.md", { "---", "status: inbox", "---" })
+			file(scope .. "/layout/plan.md", { "Plan" })
+			calls[1].complete({ code = 0, stdout = "Ready to implement" })
+			wait_for(function() return done[1] ~= nil end)
+			assert(done[1] and messages[#messages][1]:find("orphan/scope not created/layout/task.md", 1, true))
+		]], case)
+	end
+end
+
+T["rejects unsupported defaults and newline headers without launching"] = function()
+	child.lua([[
+		capture_process()
+		local function refused(finished, message)
+			assert(vim.deep_equal(finished, { false }))
+			assert(messages[#messages][1]:find(message, 1, true), vim.inspect(messages))
+		end
+		refused(submit(target .. "/invalid\nheader"), "Task destination cannot contain line breaks")
+		refused(submit(target .. "/invalid\rheader"), "Task destination cannot contain line breaks")
+		refused(submit(target, "later\r\n2"), "Task status cannot contain line breaks")
+		config.agents = { { name = "agy" } }
+		refused(submit(target), "The default agent agy does not support headless task creation")
+		config.agents = {}
+		refused(submit(target), "No default agent is configured to create tasks")
+		assert(#calls == 0)
 	]])
 end
 
-T["branch naming propagates query launch errors"] = function()
-	setup_queries({ "codex" }, { default = "name-task" })
+T["requires a new visible task in the exact filing directory and a successful exit"] = function()
 	child.lua([[
-		vim.system = function() error("query launch failed") end
-		local ok, message = pcall(name_with.branch, "text")
-		assert(not ok and message:find("query launch failed", 1, true))
+		capture_process()
+		local scope = target .. "/scope"
+		local existing = scope .. "/existing.task.md"
+		file(existing, { "existing" })
+		local function run(result, writes, messages_expected)
+			local index = #calls + 1
+			local done = submit(scope)
+			wait_for(function() return calls[index] ~= nil end)
+			for _, path in ipairs(writes) do file(scope .. "/" .. path, { "agent wrote this" }) end
+			calls[index].complete(result)
+			wait_for(function() return done[1] ~= nil end)
+			assert(vim.deep_equal(done, { false }), vim.inspect(messages))
+			for _, message in ipairs(messages_expected) do
+				assert(messages[#messages][1]:find(message, 1, true), vim.inspect(messages))
+			end
+			for _, path in ipairs(writes) do assert(vim.fn.filereadable(scope .. "/" .. path) == 1) end
+		end
+		run({ code = 0, stdout = "Refused: unknown status" }, {}, { "No new task", "Refused: unknown status" })
+		run({ code = 0, stdout = "I created the task" },
+			{ "existing.task.md", "existing.plan.md", "task.md", "sub/too deep/task.md", "sub/nested.task.md", ".hidden.task.md" },
+			{ "No new task", "I created the task" })
+		run({ code = 2, stdout = "Partial work", stderr = "process failed" }, { "stray/task.md" },
+			{ "exit 2", "Inspect", "Partial work", "process failed" })
+		run({ code = 0, stdout = "I created two" }, { "extra/task.md", "second.task.md" },
+			{ "More than one new task", "orphan/scope/extra/task.md", "orphan/scope/second.task.md", "I created two" })
+		harness.focus_last_created_artifact()
+		assert(messages[#messages][1] == "No artifact has been created in this session")
+	]])
+end
+
+T["refuses symlink components below the artifacts root before launching"] = function()
+	child.lua([[
+		capture_process()
+		local outside = root .. "/outside"
+		vim.fn.mkdir(outside .. "/nested", "p")
+		assert(vim.uv.fs_symlink(outside, artifacts .. "/linked project"))
+		assert(vim.uv.fs_symlink(outside, target .. "/misc"))
+		assert(vim.uv.fs_symlink(outside, target .. "/linked scope"))
+		local function refused(done, link)
+			assert(vim.deep_equal(done, { false }), vim.inspect(messages))
+			assert(messages[#messages][1]:find("not a directory visible in the task panel", 1, true))
+			assert(messages[#messages][1]:find(link, 1, true))
+		end
+		refused(submit(artifacts .. "/linked project/nested"), artifacts .. "/linked project")
+		refused(submit(target), target .. "/misc")
+		refused(submit(target .. "/linked scope/nested"), target .. "/linked scope")
+		refused(submit(target .. "/linked scope/missing"), target .. "/linked scope")
+		local input
+		package.loaded["neoplane.terms"] = { input = function(opts) input = opts end }
+		vim.ui.select = function(items, _, pick) pick(items[#items], #items) end
+		vim.ui.input = function(_, pick) pick("linked scope") end
+		local done = {}
+		require("neoplane.helpers.prompt").create_task(false, target .. "/initial", target, "inbox")(
+			function(_, send, read)
+				read(nil, function(draft) send(draft, nil, function(ok) table.insert(done, ok) end) end)
+			end
+		)
+		input.actions["<C-s>"](function() end)
+		input.on_submit("Draft")
+		refused(done, target .. "/linked scope")
+		assert(#calls == 0)
+	]])
+end
+
+T["refuses a destination replaced by a symlink while middleware prepares the launch"] = function()
+	child.lua([[
+		capture_process()
+		config.middlewares = { "delayed" }
+		local resume
+		package.loaded["neoplane.middlewares.delayed"] = function(item, done)
+			resume = function() done(item) end
+		end
+		local scope = target .. "/scope"
+		local done = submit(scope .. "/nested")
+		wait_for(function() return resume ~= nil end)
+		local outside = root .. "/outside"
+		vim.fn.mkdir(outside, "p")
+		assert(vim.uv.fs_symlink(outside, scope))
+		resume()
+		wait_for(function() return done[1] ~= nil or #calls ~= 0 end)
+		assert(#calls == 0 and vim.deep_equal(done, { false }), vim.inspect(messages))
+		assert(messages[#messages][1]:find(scope, 1, true))
+	]])
+end
+
+T["does not confirm a task behind a symlink installed during the skill run"] = function()
+	child.lua([[
+		capture_process()
+		local scope = target .. "/scope"
+		local directory = scope .. "/nested"
+		vim.fn.mkdir(directory, "p")
+		local done = submit(directory)
+		wait_for(function() return calls[1] ~= nil end)
+		local outside = root .. "/outside"
+		assert(vim.uv.fs_rename(scope, outside))
+		assert(vim.uv.fs_symlink(outside, scope))
+		local task = directory .. "/hidden from panel.task.md"
+		file(task, { "---", "status: inbox", "---" })
+		assert(#indexed_tasks() == 0, "the panel must not traverse the symlink")
+		calls[1].complete({ code = 0, stdout = "Filed a task" })
+		wait_for(function() return done[1] ~= nil end)
+		assert(vim.deep_equal(done, { false }), vim.inspect(messages))
+		local message = messages[#messages][1]
+		assert(message:find("Cannot confirm task creation", 1, true))
+		assert(message:find(scope, 1, true) and message:find("Filed a task", 1, true))
+		assert(vim.fn.filereadable(task) == 1)
+		harness.focus_last_created_artifact()
+		assert(messages[#messages][1] == "No artifact has been created in this session")
+	]])
+end
+
+T["confirms and indexes a task below a configured symlink artifacts root"] = function()
+	child.lua([[
+		capture_process()
+		local alias = root .. "/configured artifacts"
+		assert(vim.uv.fs_symlink(artifacts, alias))
+		config.dirs.artifacts = alias
+		local directory = alias .. "/orphan/new scope/nested"
+		local done = submit(directory)
+		wait_for(function() return calls[1] ~= nil end)
+		assert(calls[1].opts.cwd == alias .. "/orphan" and not vim.uv.fs_stat(directory))
+		local task = directory .. "/visible.task.md"
+		file(task, { "---", "status: inbox", "---" })
+		calls[1].complete({ code = 0 })
+		wait_for(function() return done[1] ~= nil end)
+		assert(vim.deep_equal(done, { true }), vim.inspect(messages))
+		local indexed = indexed_tasks()
+		assert(#indexed == 1 and indexed[1].path == task, vim.inspect(indexed))
+	]])
+end
+
+T["reserves the project and first scope through middleware, permits other scopes, and releases on failure"] = function()
+	child.lua([[
+		capture_process()
+		config.middlewares = { "delayed" }
+		local resumes = {}
+		package.loaded["neoplane.middlewares.delayed"] = function(item, done)
+			table.insert(resumes, function(err)
+				if err then return done(nil, err) end
+				done(item)
+			end)
+		end
+		local project_only = submit(target)
+		wait_for(function() return #resumes == 1 end)
+		assert(vim.deep_equal(submit(target .. "/misc/nested"), { false }))
+		assert(messages[#messages][1]:find("orphan/misc", 1, true))
+		local different = submit(target .. "/unrelated")
+		vim.fn.mkdir(artifacts .. "/second project", "p")
+		local second = submit(artifacts .. "/second project/misc")
+		wait_for(function() return #resumes == 3 end)
+		assert(#calls == 0)
+		resumes[2]()
+		resumes[3]()
+		wait_for(function() return #calls == 2 end)
+		file(target .. "/unrelated/new.task.md")
+		file(artifacts .. "/second project/misc/task name/task.md")
+		calls[1].complete({ code = 0 })
+		calls[2].complete({ code = 0 })
+		wait_for(function() return different[1] ~= nil and second[1] ~= nil end)
+		assert(different[1] and second[1] and project_only[1] == nil)
+		resumes[1]("wrapper refused")
+		wait_for(function() return project_only[1] ~= nil end)
+		assert(not project_only[1] and messages[#messages][1]:find("wrapper refused", 1, true))
+		local nested = submit(target .. "/misc/nested")
+		wait_for(function() return #resumes == 4 end)
+		assert(vim.deep_equal(submit(target .. "/misc/sibling"), { false }))
+		resumes[4]()
+		wait_for(function() return #calls == 3 end)
+		file(target .. "/misc/nested/final.task.md")
+		calls[3].complete({ code = 0 })
+		wait_for(function() return nested[1] ~= nil end)
+		assert(nested[1])
+		local retry = submit(target)
+		wait_for(function() return #resumes == 5 end)
+		resumes[5]()
+		wait_for(function() return #calls == 4 end)
+		assert(calls[4].cmd[#calls[4].cmd] == "/skill:create-task-from-input orphan\ninbox\nDraft")
+		file(target .. "/misc/retry.task.md")
+		calls[4].complete({ code = 0 })
+		wait_for(function() return retry[1] ~= nil end)
+		assert(retry[1])
 	]])
 end
 

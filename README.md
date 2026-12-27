@@ -93,35 +93,23 @@ Running a step from a markdown source file sets its `step` frontmatter entry to 
 
 A new task that is not created from a task panel row first asks for its scope among the scopes of all projects, offering those of the current checkout first. A task folder of that checkout is offered as its scope, and a project itself as its `misc` scope.
 
-When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The scope is created when the task is submitted. If the naming query fails, the input remains available for editing and retrying. When `create_task(true)` uses a visual selection, it deletes that selection with the black-hole register only after the task is created. A failed naming query leaves the text in place. If the lines it is on change before creation succeeds, or its buffer is closed or is not modifiable, the selection is left alone and a warning is shown.
+When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The task creation skill creates a missing scope when it files the task. If creation cannot be confirmed, the input remains available for editing and retrying. When `create_task(true)` uses a visual selection, it deletes that selection with the black-hole register only after creation is confirmed. If the lines it is on change before then, or its buffer is closed or is not modifiable, the selection is left alone and a warning is shown.
 
 ### Default agent
 
 Call `require("neoplane").select_agent()` to choose the default agent with `vim.ui.select`. The choice is saved globally in `stdpath("state")/neoplane/default-agent` and applies to subsequent default agent launches, including after restarting Neovim. Explicit agent choices take precedence. If the saved agent is no longer configured, the first configured agent is used. Cancelling the picker keeps the previous choice; existing terminals are unchanged. The second line of the auto panel shows the stalled term policy. The first one shows the default agent in parentheses, after the current auto mode, as in `auto mode: off (claude)`, and follows a new choice while the panel is open, including one made in another Neovim instance; with no configured agent the parentheses are omitted. If the state directory cannot be created or watched, the line only updates when the panel redraws for another reason.
 
-### Naming queries
+### Task creation skill
 
-Naming a new task, or a new branch from input, runs a one-shot command of the default agent. `queries` maps agent names to these commands, with an optional `default` for agents without their own; the plugin ships none. Model names change, so treat these as examples:
+The current default agent runs `tasks.create_task_skill` (default `create-task-from-input`) without opening an agent terminal. Use Pi, Claude or Codex, with the skill installed and discoverable by that backend. The agent needs access to its model, the skill instructions and project context, and permission to write to `dirs.artifacts`. Neoplane keeps the default agent's configured environment and command wrappers; Codex without an external sandbox uses workspace-write with the artifacts root included. Other backends are refused rather than using another agent.
 
-```lua
-queries = {
-  claude = "claude -p --model haiku --disable-slash-commands --no-session-persistence --tools=",
-  codex = "codex exec --model gpt-6-luna --sandbox read-only --skip-git-repo-check --ephemeral -",
-  pi = "pi -p --provider openai-codex --model gpt-6-luna --no-session --no-tools --no-extensions --no-skills --no-context-files",
-  fx = "fx ask --no-save --model gpt-6-luna",
-  agy = "agy --model gemini-helium-low --mode plan --sandbox --disable-slash-commands -p {prompt}",
-}
-```
+The skill receives the artifacts-root-relative destination on the first line, the selected status on the second, and the untrimmed draft on the remaining lines. A project-only destination means `misc`. Neoplane runs the skill in the destination project's checkout, or in an existing artifact directory of that project when there is no checkout. The stock skill expects the local task skill's artifacts layout and status configuration; use a compatible skill for a different layout. Neoplane passes the whole prefixed prompt as one argument without shell interpretation; a backend may rewrite it before the model sees it.
 
-The command is `queries[agent]` for the current default agent, else `queries.default`, so to use one command for every agent set only `default`. With no agent configured, only `default` applies. The agent is looked up each time, so a new choice with `select_agent` applies to the next naming.
-
-A command is split on whitespace and run without a shell, so it cannot hold a quoted argument containing spaces. Every `{prompt}` in an argument is replaced with the prompt built from `tasks.create_task_name`, which stays within that argument and is then visible in the process list; without `{prompt}`, the prompt is written to stdin. The command's standard output is the name. It runs directly, not through the agent's sandbox, varlock or environment.
-
-With neither command, an error names the agent, or says that no agent is configured: creating a task raises it before asking for the task text, and naming a branch raises it before starting a process.
+The skill owns naming, filing, and judging readiness and isolation. Success requires a zero exit and exactly one new task in the destination: a `<name>.task.md` in that directory or `task.md` one child directory below it. `plan.md` is a companion, not another task. Neoplane shows the confirmed path with the skill's report, including any planning warning. The submitted status is not changed by Neoplane. Only one submission can run at a time per project and first-level scope in the same Neovim session, even when destinations are nested. A failed, refused or ambiguous run can leave partial artifacts; inspect them before retrying. Neoplane leaves those files untouched.
 
 ## Setup
 
-`require("neoplane").setup(options)` merges `options` into the configuration. Other neoplane modules read it when they load, so call `setup` before requiring them; `neoplane.helpers.prompt` is safe to require while building the options. [`terminal`](#terminal-window) has defaults. You can also leave out `agents`, `templates`, `steps`, `task_commands`, `queries`, `merge`, `prompts`, and the options described below as optional or with a default; state the others. This is a small configuration:
+`require("neoplane").setup(options)` merges `options` into the configuration. Other neoplane modules read it when they load, so call `setup` before requiring them; `neoplane.helpers.prompt` is safe to require while building the options. [`terminal`](#terminal-window) has defaults. You can also leave out `agents`, `templates`, `steps`, `task_commands`, `merge`, `prompts`, and the options described below as optional or with a default; state the others. This is a small configuration:
 
 ```lua
 require("neoplane").setup({
@@ -143,7 +131,6 @@ require("neoplane").setup({
 		vim.notify(string.format("%s in %s: %s", item.key, item.cwd, item.status))
 	end,
 	agents = { { name = "claude" } },
-	queries = { claude = "claude -p --model haiku --disable-slash-commands --no-session-persistence --tools=" },
 	middlewares = { "agents" },
 	templates = { "agents", "make", "npm" },
 	commands = { shell = {} },
@@ -165,7 +152,7 @@ require("neoplane").setup({
 		untracked = "?",
 	},
 	tasks = {
-		create_task_name = "Name this task in one to three words. Output only the name.\n\n{input}",
+		create_task_skill = "create-task-from-input",
 		default_status = "ready",
 		status = {
 			{ name = "ready" },
@@ -227,7 +214,7 @@ on_working_change = function(working)
 end
 ```
 
-Creating a task needs a command in `queries` to name it, see [Naming queries](#naming-queries). `max_parallel_flows` is only needed for the `project`, `scope` and `max` modes of auto mode, and `max_parallel_auto_steps` has a default; both are described in [Auto mode](#auto-mode).
+For task creation, install a compatible skill for your default backend; see [Task creation skill](#task-creation-skill). `max_parallel_flows` is only needed for the `project`, `scope` and `max` modes of auto mode, and `max_parallel_auto_steps` has a default; both are described in [Auto mode](#auto-mode).
 
 ### Terminal window
 
@@ -343,9 +330,11 @@ end
 
 `middlewares` lists functions that each launch goes through, in order, before its job starts. `"agents"` is built in; any other name `foo` loads `lua/neoplane/middlewares/foo.lua` from the runtimepath. A middleware receives the item to launch, with `cmd`, `cwd`, `env`, `tag`, `agent` and any extra field of its command, agent or alias. It returns the item, or returns nothing and later calls `callback(item)`, or `callback(nil, message)` to give up with an error.
 
-Two launches differ. A merge or a `tag = "rebase"` step has a `workflow` instead of a `cmd`, and a `cmd` or `env` that a middleware sets on it has no effect. The agent that [resolves its conflicts](#conflicts) goes through the middlewares on its own, with `agent`, `cmd` and `env` but no `tag`.
+A merge or a `tag = "rebase"` step has a `workflow` instead of a `cmd`, and a `cmd` or `env` that a middleware sets on it has no effect. The agent that [resolves its conflicts](#conflicts) goes through the middlewares on its own, with `agent`, `cmd` and `env` but no `tag`.
 
-This one runs commands that set `sandbox = "bwrap"` in a read-only file system:
+For [task creation](#task-creation-skill), the headless adapter builds `cmd` itself. Neoplane skips the interactive `"agents"` middleware but still runs configured wrappers; they must keep `cmd` as an argument list. The wrapper must permit writes to the filing destination (`item.artifact_dir`), which can be outside `cwd` and may not exist yet. `item.artifacts_dir` is the configured artifacts root; granting writes there also lets the skill create a missing scope.
+
+This wrapper makes `cwd`, the artifacts and the agent's writable directories writable for commands that set `sandbox = "bwrap"`:
 
 ```lua
 return function(item)
@@ -353,7 +342,12 @@ return function(item)
 		return item
 	end
 	local cmd = { "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc" }
-	for _, dir in ipairs(vim.list_extend({ item.cwd }, item.writable_dirs or {})) do
+	local writable = { item.cwd }
+	local artifacts = item.artifacts_dir
+	if artifacts then
+		table.insert(writable, artifacts)
+	end
+	for _, dir in ipairs(vim.list_extend(writable, item.writable_dirs or {})) do
 		vim.list_extend(cmd, { "--bind-try", vim.fs.abspath(dir), vim.fs.abspath(dir) })
 	end
 	local inner = item.cmd or vim.o.shell
@@ -363,7 +357,7 @@ return function(item)
 end
 ```
 
-Put it after `"agents"`, which sets `cmd` to the list of arguments of the agent and `writable_dirs` to the directories that agent writes to.
+For interactive launches, put it after `"agents"`, which sets `cmd` and `writable_dirs`.
 
 `sandbox` is also read by the `agents` middleware: when it is set, `claude` and `codex` start with their own permission prompts and sandbox disabled, and `agy` with its permission prompts disabled. Only set it together with a middleware that isolates them.
 
@@ -451,11 +445,11 @@ In an artifact file, `require("neoplane.terms.artifacts.commands").select_for_cu
 
 ## Tasks
 
-`tasks` describes the statuses and how they follow from artifact files:
+`tasks` selects the task creation skill and describes the statuses and how they follow from artifact files:
 
 ```lua
 tasks = {
-	create_task_name = "Name this task in one to three words. Output only the name.\n\n{input}",
+	create_task_skill = "create-task-from-input",
 	default_status = "ready",
 	default_mode = "present",
 	forked = "active",
@@ -473,7 +467,7 @@ tasks = {
 
 | Option | Meaning |
 | --- | --- |
-| `create_task_name` | Prompt that names a new task; `{input}` is the text of the task. |
+| `create_task_skill` | Skill to run for a new task. Defaults to `create-task-from-input`. |
 | `status` | Statuses in order. `files`, optional, lists files that give the status to a task when one of them exists. `modes`, optional, lists the task panel modes that show the status; a mode named `all` shows every status. |
 | `default_status` | Status of a task whose frontmatter has none. |
 | `default_mode` | Optional. Mode the task panel opens in at first; without it, the first mode in alphabetical order, `all` included. |
@@ -488,8 +482,8 @@ The task file of the current buffer is that buffer when it is a task file, else 
 
 | Function | Effect |
 | --- | --- |
-| `require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true))` | Creates a task after asking for its scope, text and status. In visual mode, the selection is the text. `true` also deletes it from its buffer once the task is created, without filling a register. If the lines it is on have changed by then, or its buffer was closed or is not modifiable, the task is still created, nothing is deleted and a warning is shown. If naming fails, no task is created and the text stays in place. |
-| `require("neoplane.harness").focus_last_created_artifact()` | Opens the last task created in this session. |
+| `require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true))` | Creates a task after asking for its scope, text and status. In visual mode, the selection is the text. `true` also deletes it from its buffer once the task is created, without filling a register. If the lines it is on have changed by then, or its buffer was closed or is not modifiable, the task is still created, nothing is deleted and a warning is shown. If creation cannot be confirmed, the text stays in place. |
+| `require("neoplane.harness").focus_last_created_artifact()` | Opens the last task whose creation was confirmed in this session. |
 | `require("neoplane.helpers.frontmatter").update_status()` | Selects the status written in the task file of the current buffer. `REMOVE` deletes the field. |
 | `require("neoplane.helpers.frontmatter").add_dependency()` | Selects a task to add to `dependencies` in the task file of the current buffer. |
 | `require("neoplane.helpers.prompt").create_artifact_file("cancellation.md")` | Asks for a text and saves it under that name in the artifact directory of the current checkout. `cancellation.md` cancels the task when a status lists it in `files`. |

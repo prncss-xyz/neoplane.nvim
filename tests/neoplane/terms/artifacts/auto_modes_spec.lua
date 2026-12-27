@@ -808,6 +808,7 @@ each("starts a new task even when its new scope was already scanned", { "scope",
 		select_mode(...)
 		expect_running("alpha/one/a/task.md")
 		local scope = artifacts .. "/alpha/two"
+		vim.fn.mkdir(scope, "p")
 		local complete_scan
 		local scandir = vim.uv.fs_scandir
 		vim.uv.fs_scandir = function(path, callback)
@@ -819,23 +820,23 @@ each("starts a new task even when its new scope was already scanned", { "scope",
 				complete_scan = function() callback(err, handle) end
 			end)
 		end
-		config.queries = { default = "name-task" }
-		config.tasks.create_task_name = "{input}"
-		local name_task
+		config.agents = { { name = "pi" } }
+		local complete_agent
 		local system = vim.system
 		vim.system = function(cmd, opts, callback)
-			if cmd[1] == "name-task" then
-				name_task = callback
+			if cmd[1] == "pi" then
+				complete_agent = callback
 			else
 				return system(cmd, opts, callback)
 			end
 		end
-		require("neoplane.harness").create_artifact("New task", "task.md", checkout("alpha"), scope, "ready")
-		assert(name_task)
-		assert(vim.wait(3000, function() return complete_scan ~= nil end, 10), "The new scope was not scanned")
-		name_task({ code = 0, stdout = "b", stderr = "" })
+		local confirmed
+		require("neoplane.harness").create_task("New task", scope, "ready", function(success) confirmed = success end)
+		assert(vim.wait(3000, function() return complete_scan and complete_agent end, 10), "The new scope was not scanned")
+		write("alpha/two/b/task.md", { "---", "status: ready", "---" })
+		complete_agent({ code = 0, stdout = "Created b" })
 		vim.system = system
-		assert(vim.wait(3000, function() return vim.fn.filereadable(scope .. "/b/task.md") == 1 end, 10))
+		assert(vim.wait(3000, function() return confirmed ~= nil end, 10) and confirmed)
 		complete_scan()
 		expect_running("alpha/one/a/task.md", "alpha/two/b/task.md")
 		expect_launched("alpha/one/a/task.md", "alpha/two/b/task.md")

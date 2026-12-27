@@ -1,5 +1,7 @@
 local M = {}
 
+M.tasks = { create_task_skill = "create-task-from-input" }
+
 local function has_tabline()
 	return vim.o.showtabline == 2 or (vim.o.showtabline == 1 and #vim.api.nvim_list_tabpages() > 1)
 end

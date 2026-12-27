@@ -18,12 +18,18 @@ return {
 	headless = function(opts)
 		local cmd = { "codex", "exec" }
 		add_model(cmd, opts)
+		if opts.skip_git_repo_check then
+			table.insert(cmd, "--skip-git-repo-check")
+		end
 		if opts.sandbox then
 			table.insert(cmd, "--dangerously-bypass-approvals-and-sandbox")
 		else
 			vim.list_extend(cmd, { "--sandbox", "workspace-write" })
-			for _, dir in ipairs(opts.git_dirs) do
+			for _, dir in ipairs(opts.git_dirs or {}) do
 				vim.list_extend(cmd, { "--add-dir", dir })
+			end
+			if opts.artifacts_dir then
+				vim.list_extend(cmd, { "--add-dir", opts.artifacts_dir })
 			end
 		end
 		table.insert(cmd, opts.prompt)
