@@ -53,8 +53,8 @@ local T = MiniTest.new_set({
 						end
 					end,
 				}
-				function add(path, flat)
-					local parts = vim.split("sample/" .. path, "/")
+				function add_task(path, flat)
+					local parts = vim.split(path, "/")
 					local cwd = vim.fs.joinpath(artifacts, unpack(parts, 1, flat and #parts - 1 or #parts))
 					vim.fn.mkdir(cwd, "p")
 					local file = flat and parts[#parts] .. ".task.md" or "task.md"
@@ -69,12 +69,18 @@ local T = MiniTest.new_set({
 					vim.fn.writefile({}, vim.fs.joinpath(cwd, file))
 					return cwd
 				end
+				function add(path, flat)
+					return add_task("sample/" .. path, flat)
+				end
+				function init_repo(path, branch)
+					vim.fn.system({ "git", "init", "-q", "-b", branch, path })
+					assert(vim.v.shell_error == 0)
+				end
 				function checkout(branch)
 					local path = vim.fs.joinpath(projects, "sample", branch)
 					if not vim.uv.fs_stat(path) then
 						vim.fn.mkdir(path, "p")
-						vim.fn.system({ "git", "init", "-q", "-b", branch, path })
-						assert(vim.v.shell_error == 0)
+						init_repo(path, branch)
 					end
 					return path
 				end
@@ -728,21 +734,15 @@ T["keeps the cursor and view when accepting a filter that matches nothing"] = fu
 	]])
 end
 
+local notes_artifacts = [[
+	artifacts = vim.fs.joinpath(projects, "notes")
+	require("neoplane.config").dirs.artifacts = artifacts
+]]
+
 T["keeps a task's artifact folder that is also a checkout path"] = function()
+	child.lua(notes_artifacts)
 	child.lua([[
-		artifacts = vim.fs.joinpath(projects, "notes")
-		require("neoplane.config").dirs.artifacts = artifacts
-		local dir = vim.fs.joinpath(artifacts, "sample")
-		vim.fn.mkdir(dir, "p")
-		vim.fn.writefile({}, vim.fs.joinpath(dir, "task.md"))
-		table.insert(tasks, {
-			parts = { "sample" },
-			cwd = dir,
-			path = vim.fs.joinpath(dir, "task.md"),
-			status = "ready",
-			logical_status = "ready",
-		})
-		start("a", dir)
+		start("a", add_task("sample"))
 		open_panel()
 		expect({
 			". [focus]",
@@ -750,6 +750,73 @@ T["keeps a task's artifact folder that is also a checkout path"] = function()
 			"󰉋 sample",
 			row("a", 2, "idle"),
 			"count: 1",
+		})
+	]])
+end
+
+T["lists a linked checkout that is a task folder under its folder task and the linked tasks, once each"] = function()
+	child.lua(notes_artifacts)
+	child.lua([[
+		local dir = add_task("notes")
+		local other = add_task("notes/other")
+		local second = vim.fs.joinpath(projects, "notes", "second")
+		local paths = require("neoplane.terms.artifacts.paths")
+		local function link_to(path, folder)
+			paths.link(path, folder, vim.fs.joinpath(folder, "plan.md"))
+		end
+		init_repo(dir, "topic")
+		init_repo(second, "second")
+		link_to(dir, other)
+		start("a", dir)
+		open_panel()
+		expect({
+			". [focus]",
+			"ready (1):",
+			"󰉋 notes",
+			row("a", 2, "idle"),
+			"  󰉋 other",
+			row("a", 2, "idle"),
+			"count: 1",
+		})
+		require("neoplane.task_panel").toggle()
+		link_to(dir, dir)
+		link_to(second, dir)
+		start("b", second)
+		start("c", dir)
+		open_panel()
+		expect({
+			". [focus]",
+			"ready (1):",
+			"󰉋 notes",
+			row("a", 2, "idle"),
+			row("b", 3, "idle"),
+			row("c", 4, "idle"),
+			"  󰉋 other",
+			row("a", 2, "idle"),
+			row("c", 4, "idle"),
+			"count: 1",
+		})
+	]])
+end
+
+T["lists an unlinked checkout that is a task folder under its folder task and the branch owners"] = function()
+	child.lua(notes_artifacts)
+	child.lua([[
+		add_task("notes/misc/feat")
+		local file = vim.fs.joinpath(artifacts, "notes/misc/feat/task.md")
+		local branch = require("neoplane.terms.artifacts.paths").source(file, "task.md").branch
+		start("a", add_task(branch))
+		open_panel()
+		expect({
+			". [focus]",
+			"ready (2):",
+			"󰉋 notes",
+			"  󰉋 misc",
+			"    󰉋 feat",
+			row("a", 2, "idle"),
+			"󰉋 " .. branch,
+			row("a", 2, "idle"),
+			"count: 2",
 		})
 	]])
 end

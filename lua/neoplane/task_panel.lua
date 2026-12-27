@@ -87,7 +87,8 @@ end
 ---artifact folder and its worktree, and a term goes to every owner of the deepest artifact folder or checkout holding
 ---it, so a checkout with no owner lists its terms nowhere. An unlinked checkout belongs to the tasks whose branch names
 ---it. A linked one belongs to the tasks its links select: for a linked file the nearest task folder at or above it, for a
----linked folder every task folder inside it.
+---linked folder every task folder inside it. A checkout that is also a task's artifact folder is owned by both the tasks
+---of that folder and those of the checkout, each listing a term once.
 ---@param tasks table[] indexed tasks
 ---@param links { get: fun(checkout: string): string[], string[] }
 local function terms_by_task(tasks, links)
@@ -136,12 +137,19 @@ local function terms_by_task(tasks, links)
 	end
 
 	local locate = paths.checkout_locator()
-	local result = {}
+	local resolved, result = {}, {}
 	for _, item in ipairs(items) do
 		local directory = vim.fs.normalize(item.term.shell_dir or item.cwd)
 		local checkout = locate(directory)
-		if checkout and not directories[checkout] then
-			directories[checkout] = checkout_owners(checkout)
+		if checkout and not resolved[checkout] then
+			resolved[checkout] = true
+			local owners = vim.list_extend({}, task_owners[checkout] or {})
+			for _, owner in ipairs(checkout_owners(checkout)) do
+				if not vim.list_contains(owners, owner) then
+					table.insert(owners, owner)
+				end
+			end
+			directories[checkout] = owners
 		end
 		for _, owner in ipairs(holding(directory)) do
 			add_owner(result, owner, item)
