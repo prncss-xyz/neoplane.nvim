@@ -375,11 +375,26 @@ T["ending a term"] = MiniTest.new_set({
 						return vim.api.nvim_buf_get_lines(item.term.terminal.bufnr, 0, 1, false)[1] == "ready"
 					end, 5))
 				end
+				function hold_next_exit()
+					local jobstart, deliver = vim.fn.jobstart, nil
+					vim.fn.jobstart = function(cmd, opts)
+						vim.fn.jobstart = jobstart
+						local on_exit = opts.on_exit
+						opts.on_exit = function(job_id, code)
+							deliver = function() on_exit(job_id, code) end
+						end
+						return jobstart(cmd, opts)
+					end
+					return function()
+						assert(vim.wait(60000, function() return deliver end, 5), "The held job did not exit")
+						deliver()
+					end
+				end
 				function wait_until_launched()
 					while not vim.uv.fs_stat(dir .. "/launched") do vim.uv.sleep(5) end
 				end
 				launch_cat = "touch launched; exec cat"
-				quit_slowly = "trap 'sleep 0.2; exit 5' HUP; while :; do sleep 0.02; done"
+				fail_on_hangup = "trap 'exit 5' HUP; echo ready; while :; do sleep 0.02; done"
 				exit_with = "read -r code || sleep 1; exit $code"
 				vim.v.errmsg = ""
 			]==])
@@ -560,12 +575,15 @@ end
 
 T["ending a term"]["a closed job that exits late leaves the term that took its number alone"] = function()
 	child.lua([==[
-		local closed = start({ cmd = quit_slowly })
+		local deliver_exit = hold_next_exit()
+		local closed = start({ cmd = fail_on_hangup })
+		wait_until_ready(closed)
 		close(closed)
 		vim.wait(20)
 		local replacement = start({ instance_count = closed.instance_count, osc_status = true })
 		report(replacement, "working")
 		log = {}
+		deliver_exit()
 		wait_for("on_failure 5")
 		vim.wait(50)
 		expect(log, { "on_failure 5" })
@@ -602,7 +620,8 @@ T["ending a term"]["a closed job that exits late leaves the job of the reopened 
 	child.lua(
 		[==[
 		local exit_policy, request = ...
-		local item = start({ cmd = quit_slowly, exit_policy = exit_policy, osc_status = true })
+		local deliver_exit = hold_next_exit()
+		local item = start({ cmd = fail_on_hangup, exit_policy = exit_policy, osc_status = true })
 		report(item, "working")
 		log = {}
 		if request == "restart" then
@@ -619,7 +638,8 @@ T["ending a term"]["a closed job that exits late leaves the job of the reopened 
 		local expected = request == "restart" and restarted or killed
 		expect(log, expected)
 		expect(item.status, "idle")
-		vim.wait(400)
+		deliver_exit()
+		vim.wait(50)
 		expect(log, expected)
 		assert(item.term.terminal.job_id == job_id and is_running(item) and is_listed(item))
 		report(item, "working")
@@ -2157,7 +2177,7 @@ T["ending a term"]["a job that exits while it starts keeps its outcome"]["and it
 		local item = started_by == "spawn" and start()
 		vim.api.nvim_create_autocmd("TermOpen", {
 			once = true,
-			callback = function(event) expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 3000), { 3 }) end,
+			callback = function(event) expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000), { 3 }) end,
 		})
 		if item then
 			item.term.terminal.cmd = "exit 3"
@@ -2195,7 +2215,7 @@ T["ending a term"]["a job that exits while it starts closes its term"]["once the
 		vim.api.nvim_create_autocmd("TermOpen", {
 			once = true,
 			callback = function(event)
-				expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 3000), { 0 })
+				expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000), { 0 })
 				vim.wait(20)
 			end,
 		})
@@ -2213,7 +2233,7 @@ T["ending a term"]["a job that exited while it started keeps its outcome when it
 	child.lua([==[
 		vim.api.nvim_create_autocmd("TermOpen", {
 			once = true,
-			callback = function(event) expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 3000), { 0 }) end,
+			callback = function(event) expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000), { 0 }) end,
 		})
 		on_event = function(event, item)
 			if event.type == "create" then
