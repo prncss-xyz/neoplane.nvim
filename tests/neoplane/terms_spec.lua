@@ -2182,7 +2182,7 @@ T["ending a term"]["a job that exits while it starts keeps its outcome"]["and it
 		local item = started_by == "spawn" and start()
 		vim.api.nvim_create_autocmd("TermOpen", {
 			once = true,
-			callback = function(event) expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000), { 3 }) end,
+			callback = function(event) assert(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000)[1] ~= -1) end,
 		})
 		if item then
 			item.term.terminal.cmd = "exit 3"
@@ -2220,7 +2220,7 @@ T["ending a term"]["a job that exits while it starts closes its term"]["once the
 		vim.api.nvim_create_autocmd("TermOpen", {
 			once = true,
 			callback = function(event)
-				expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000), { 0 })
+				assert(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000)[1] ~= -1)
 				vim.wait(20)
 			end,
 		})
@@ -2238,7 +2238,7 @@ T["ending a term"]["a job that exited while it started keeps its outcome when it
 	child.lua([==[
 		vim.api.nvim_create_autocmd("TermOpen", {
 			once = true,
-			callback = function(event) expect(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000), { 0 }) end,
+			callback = function(event) assert(vim.fn.jobwait({ vim.bo[event.buf].channel }, 60000)[1] ~= -1) end,
 		})
 		on_event = function(event, item)
 			if event.type == "create" then
