@@ -360,6 +360,27 @@ local function update_git_status(state, dir)
 	end)
 end
 
+---Whether two rows show the same thing, whatever their current text. A row of a preparing term is also matched by the
+---term that replaces it for the same start.
+local function same_row(row, selected)
+	if row.url or selected.url then
+		return row.url == selected.url
+	end
+	local item, previous = row.item, selected.item
+	local replaced = item
+		and previous
+		and previous.status == "preparing"
+		and item.instance_count == previous.instance_count
+		and item.key == previous.key
+		and item.task_path == previous.task_path
+		and item.checkout_project == previous.checkout_project
+		and item.checkout_branch == previous.checkout_branch
+	return (item == previous or replaced)
+		and row.cwd == selected.cwd
+		and row.title == selected.title
+		and row.task_subtitle == selected.task_subtitle
+end
+
 local function render(state)
 	if states[state.tab] ~= state or not valid_buf(state.buf) then
 		return
@@ -426,13 +447,7 @@ local function render(state)
 	local target
 	if previous_row then
 		for index, row in ipairs(rows) do
-			if
-				row.instance_count == previous_row.instance_count
-				and row.cwd == previous_row.cwd
-				and row.title == previous_row.title
-				and row.task_subtitle == previous_row.task_subtitle
-				and row.url == previous_row.url
-			then
+			if same_row(row, previous_row) then
 				target = index
 				break
 			end
@@ -540,13 +555,7 @@ local function open(query, history, subscribe, create_in_dir)
 				valid = function()
 					return states[panel.tab] == panel
 				end,
-				same = function(row, selected)
-					return row.instance_count == selected.instance_count
-						and row.cwd == selected.cwd
-						and row.title == selected.title
-						and row.task_subtitle == selected.task_subtitle
-						and row.url == selected.url
-				end,
+				same = same_row,
 				accept = function()
 					focus_selected(panel)
 				end,

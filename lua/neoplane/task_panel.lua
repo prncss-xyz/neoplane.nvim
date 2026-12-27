@@ -487,7 +487,6 @@ local function filter_panel()
 			return state == panel
 		end,
 		same = same_row,
-		follow_row = true,
 		accept = open_selected,
 	})
 end

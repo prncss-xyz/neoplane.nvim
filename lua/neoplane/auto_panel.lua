@@ -27,6 +27,8 @@ local function create_rows(upcoming, filter, active)
 			local checkout = item.cwd and vim.fs.basename(item.cwd)
 				or "ambiguous: " .. table.concat(vim.tbl_map(vim.fs.basename, item.checkouts), ", ")
 			return {
+				kind = "upcoming",
+				key = item.task.path,
 				text = table.concat(item.task.parts, "/") .. "  " .. step .. "  → " .. checkout,
 				parts = item.task.parts,
 				details = "  " .. step .. "  → " .. checkout,
@@ -47,6 +49,8 @@ local function create_rows(upcoming, filter, active)
 			shared = shared and previous[depth] == part
 			if not shared then
 				table.insert(rows, {
+					kind = "directory",
+					key = table.concat(task.parts, "/", 1, depth),
 					text = string.rep("  ", depth - 1) .. part .. "/",
 					parts = vim.list_slice(task.parts, 1, depth),
 					directory = true,
@@ -90,6 +94,8 @@ local function create_merge_rows(entries, filter)
 		vim.tbl_map(function(entry)
 			local details = "  " .. entry.state .. (entry.reason and "  " .. entry.reason or "")
 			return {
+				kind = "merge",
+				key = entry.task.path,
 				text = table.concat(entry.task.parts, "/") .. details,
 				name = table.concat(entry.task.parts, "/", 2),
 				details = details,
@@ -105,10 +111,10 @@ local function create_merge_rows(entries, filter)
 	local previous
 	for _, item in ipairs(items) do
 		if previous == nil then
-			table.insert(rows, { text = "merge queue:", header = true })
+			table.insert(rows, { kind = "merge_header", text = "merge queue:", header = true })
 		end
 		if item.group ~= previous then
-			table.insert(rows, { text = "  " .. item.group, directory = true })
+			table.insert(rows, { kind = "merge_group", key = item.group, text = "  " .. item.group, directory = true })
 			previous = item.group
 		end
 		item.text = (item.working and "●   " or "    ") .. item.name .. item.details
@@ -130,17 +136,18 @@ local function draw()
 	if agent then
 		header = header .. " (" .. agent .. ")"
 	end
-	table.insert(rows, 1, { text = header, header = true, select = auto.auto_trigger_next })
-	table.insert(
-		rows,
-		2,
-		{ text = "stalled term: " .. auto.stalled_term(), header = true, select = auto.select_stalled_term }
-	)
+	table.insert(rows, 1, { kind = "mode", text = header, header = true, select = auto.auto_trigger_next })
+	table.insert(rows, 2, {
+		kind = "stalled_term",
+		text = "stalled term: " .. auto.stalled_term(),
+		header = true,
+		select = auto.select_stalled_term,
+	})
 	if count == 0 and merge_count == 0 then
-		table.insert(rows, { text = "No upcoming auto steps" })
+		table.insert(rows, { kind = "empty", text = "No upcoming auto steps" })
 	end
 	vim.list_extend(rows, merge_rows)
-	table.insert(rows, { text = "count: " .. count + merge_count })
+	table.insert(rows, { kind = "count", text = "count: " .. count + merge_count })
 	state.rows = rows
 	vim.bo[state.buf].modifiable = true
 	vim.api.nvim_buf_set_lines(
@@ -191,6 +198,11 @@ local function open_selected()
 	end
 end
 
+---Whether two rows show the same thing, whatever their current text.
+local function same_row(row, selected)
+	return row.kind == selected.kind and row.key == selected.key
+end
+
 local function filter_panel()
 	local panel = state
 	panel_utils.open_filter(panel, {
@@ -204,9 +216,7 @@ local function filter_panel()
 		valid = function()
 			return state == panel
 		end,
-		same = function(row, selected)
-			return (row.task and row.task.path) == (selected.task and selected.task.path) and row.text == selected.text
-		end,
+		same = same_row,
 		accept = open_selected,
 	})
 end

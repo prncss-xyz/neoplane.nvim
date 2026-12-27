@@ -647,7 +647,7 @@ prompts = {
 | `close` | Closes the panel. |
 | `help` | Shows the key bindings of the panel. |
 
-`filter.keybindings` binds keys in the filter popup, in normal and insert mode: `next` and `previous` move the selection, and `accept` closes the popup and runs `focus` or `open` on the selected row. `<Esc>` always cancels.
+`filter.keybindings` binds keys in the filter popup, in normal and insert mode: `next` and `previous` move the selection, and `accept` closes the popup and runs `focus` or `open` on the selected row. `<Esc>` always cancels, returning the cursor to the row it was on, or to its line when that row is gone.
 
 The terminal panel adds:
 

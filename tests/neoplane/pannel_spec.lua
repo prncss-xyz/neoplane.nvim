@@ -348,6 +348,159 @@ T["terminal panel"]["shows the icon, status and age of each terminal in aligned 
 	}, child.lua_get("result"))
 end
 
+T["terminal panel"]["returns to the same row when the filter is cancelled after rows and texts changed"] = function()
+	child.lua([==[
+		local dir = vim.fn.tempname()
+		vim.fn.mkdir(dir .. "/.git", "p")
+		local task = dir .. "/task.md"
+		local git = {}
+		vim.system = function(command, _, callback)
+			table.insert(git, function()
+				callback({ code = 0, stdout = command[2] == "rev-parse" and dir or " M file" })
+			end)
+		end
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = dir, artifacts = dir },
+			term_panel = { width = 40, keybindings = { ["/"] = "filter" } },
+			filter = { keybindings = {} },
+			git_status_icons = { modified = "!" },
+		}
+		require("neoplane.terms.artifacts.paths").checkout_task = function() return task end
+		local waiting, listener
+		package.loaded["neoplane.terms.artifacts.auto"] = {
+			auto_status = function() return waiting end,
+			subscribe_auto = function() return function() end end,
+		}
+		local item = { key = "b", instance_count = 1, display_name = "shell", cwd = dir, term = { url = { "http://localhost:1" } } }
+		local added = { key = "a", instance_count = 2, display_name = "added", cwd = dir, status = "idle", term = {} }
+		local items
+		local panel = require("neoplane.terms.term_panel")
+		local history = { filter = function() return items end }
+		local function subscribe(callback)
+			listener = callback
+			return function() end
+		end
+		local function refresh(count)
+			listener({ type = "status" }, item)
+			assert(vim.wait(1000, function() return vim.api.nvim_buf_line_count(panel_buf) == count end))
+		end
+		local function cancelled_from(line, change, status)
+			waiting, items, git = "waiting for one", { item }, {}
+			item.status, item.title = status or "idle", "old title"
+			vim.fn.writefile({ "old subtitle" }, task)
+			panel.open(history, subscribe)
+			local win = vim.api.nvim_get_current_win()
+			panel_buf = vim.api.nvim_get_current_buf()
+			vim.api.nvim_win_set_cursor(win, { line, 0 })
+			local before = vim.api.nvim_get_current_line()
+			vim.fn.maparg("/", "n", false, true).callback()
+			local count = change()
+			refresh(count)
+			vim.fn.maparg("<Esc>", "i", false, true).callback()
+			local result = { before, vim.api.nvim_win_get_cursor(win)[1], vim.api.nvim_get_current_line() }
+			panel.toggle({}, history, subscribe)
+			return result
+		end
+		results = {}
+		for line = 1, 6 do
+			table.insert(results, cancelled_from(line, function()
+				waiting, items = "waiting for two", { item, added }
+				item.status, item.title = "working", "new title"
+				vim.fn.writefile({ "new subtitle" }, task)
+				while #git > 0 do
+					table.remove(git, 1)()
+					vim.wait(20)
+				end
+				return 8
+			end))
+		end
+		taken_over = cancelled_from(6, function()
+			items, added.term.url = { item, added }, item.term.url
+			return 8
+		end)
+		added.term.url = nil
+		local successor = { key = "c", instance_count = 1, display_name = "successor", cwd = dir, status = "idle", term = {} }
+		reused = cancelled_from(3, function()
+			items = { successor, added }
+			return 6
+		end)
+		local start = { key = "b", task_path = "/tasks/b.md", checkout_project = "project", checkout_branch = "branch" }
+		for field, value in pairs(start) do
+			item[field], successor[field] = value, value
+		end
+		prepared = cancelled_from(3, function()
+			items = { successor, added }
+			return 6
+		end, "preparing")
+		unrelated = {}
+		for field, value in pairs(start) do
+			successor[field] = "other"
+			unrelated[field] = cancelled_from(3, function()
+				items = { successor, added }
+				return 6
+			end, "preparing")[2]
+			successor[field] = value
+		end
+		vanished = cancelled_from(4, function()
+			item.title = nil
+			return 5
+		end)
+		vim.fn.delete(dir, "rf")
+	]==])
+	local results = child.lua_get("results")
+	local lines = vim.tbl_map(function(result)
+		return result[2]
+	end, results)
+	assert.same({ 1, 2, 5, 6, 7, 8 }, lines)
+	for index = 1, 5 do
+		assert(results[index][1] ~= results[index][3], vim.inspect(results[index]))
+	end
+	assert.same(5, child.lua_get("taken_over[2]"))
+	assert.same(3, child.lua_get("reused[2]"))
+	assert.same(5, child.lua_get("prepared[2]"))
+	assert.same({ key = 3, task_path = 3, checkout_project = 3, checkout_branch = 3 }, child.lua_get("unrelated"))
+	assert.same(4, child.lua_get("vanished[2]"))
+end
+
+T["terminal panel"]["tracks the same row across refreshes as the filter does"] = function()
+	child.lua([==[
+		package.loaded["neoplane.config"] = { term_panel = { width = 40, keybindings = {} } }
+		local function item(key, instance_count)
+			local term = { url = {} }
+			return { key = key, instance_count = instance_count, display_name = key, cwd = "/tmp/one", status = "idle", title = key .. " title", term = term }
+		end
+		local items, listener
+		local panel = require("neoplane.terms.term_panel")
+		local history = { filter = function() return items end }
+		local function subscribe(callback)
+			listener = callback
+			return function() end
+		end
+		local function refreshed_from(line, before, after)
+			items = before
+			panel.open(history, subscribe)
+			vim.api.nvim_win_set_cursor(0, { line, 0 })
+			local drawn = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+			items = after
+			listener({ type = "status" }, after[1])
+			assert(vim.wait(1000, function()
+				return not vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), drawn)
+			end))
+			local result = vim.api.nvim_get_current_line()
+			panel.toggle({}, history, subscribe)
+			return result
+		end
+		local owner, other, last = item("b", 1), item("c", 2), item("z", 3)
+		owner.term.url = { "http://localhost:1" }
+		local taking = item("a", 4)
+		taking.term.url = owner.term.url
+		moved = refreshed_from(4, { owner, other, last }, { taking, owner, other, last })
+		reused = refreshed_from(3, { item("b", 1), last }, { item("c", 1), last })
+	]==])
+	assert.same("󰖟 http://localhost:1", child.lua_get("moved"))
+	assert(child.lua_get("reused"):find(" c:1 ", 1, true), child.lua_get("reused"))
+end
+
 T["terminal panel"]["renders an empty state and enter is a no-op"] = function()
 	child.lua([[
 		local history = {

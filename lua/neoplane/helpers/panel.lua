@@ -138,7 +138,7 @@ end
 
 -- panel owns win, buf, rows and transient filter/filter_index fields.
 -- options supplies render(), valid(), same(row, selected), and accept().
--- With follow_row, cancelling returns to the row the cursor was on rather than to its line.
+-- Cancelling returns to the row the cursor was on, or to its line when that row is gone.
 function M.open_filter(panel, options)
 	if panel.filter_popup and vim.api.nvim_win_is_valid(panel.filter_popup) then
 		vim.api.nvim_set_current_win(panel.filter_popup)
@@ -147,7 +147,7 @@ function M.open_filter(panel, options)
 	end
 	local render = options.render
 	local original_view = vim.api.nvim_win_call(panel.win, vim.fn.winsaveview)
-	local original_row = options.follow_row and panel.rows[original_view.lnum]
+	local original_row = panel.rows[original_view.lnum]
 	local scrolloff = vim.wo[panel.win][0].scrolloff
 	vim.wo[panel.win][0].scrolloff = 0
 	local function restore_panel()

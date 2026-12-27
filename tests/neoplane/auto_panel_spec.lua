@@ -514,6 +514,68 @@ local function setup_filter()
 	]])
 end
 
+T["cancelling or accepting a filter finds the same row after rows and texts changed"] = function()
+	setup_filter()
+	child.lua([[
+		local file = vim.fn.tempname()
+		vim.fn.writefile({}, file)
+		local function nested(project, name)
+			local result = item(name)
+			result.task.files = { [file] = true }
+			result.task.parts = { project, "misc", name }
+			result.task.path = "/" .. project .. "/misc/" .. name .. "/task.md"
+			return result
+		end
+		local function reset()
+			mode, stalled_term, working = "off", "keep", {}
+			upcoming = { nested("other", "z"), nested("sample", "b") }
+			merges = { merge("c", "main") }
+			tasks_listener()
+		end
+		local function change()
+			mode, stalled_term = "max", "kill"
+			working = { ["/sample/misc/b/task.md"] = true }
+			upcoming = { nested("other", "a"), nested("other", "z"), nested("sample", "b") }
+			upcoming[3].step.name = "build"
+			merges[1].state = "running"
+			tasks_listener()
+		end
+		require("neoplane.auto_panel").toggle()
+		panel_buf = vim.api.nvim_get_current_buf()
+		local win = vim.api.nvim_get_current_win()
+		local function filter_from(line)
+			reset()
+			vim.api.nvim_win_set_cursor(win, { line, 0 })
+			vim.fn.maparg("/", "n", false, true).callback()
+			input = vim.api.nvim_get_current_buf()
+		end
+		local found = {}
+		for line = 1, 12 do
+			filter_from(line)
+			change()
+			press("<Esc>")
+			table.insert(found, vim.api.nvim_win_get_cursor(win)[1])
+		end
+		assert(vim.deep_equal(found, { 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 }), vim.inspect(found))
+
+		filter_from(8)
+		upcoming = { nested("other", "z") }
+		tasks_listener()
+		press("<Esc>")
+		assert(vim.api.nvim_win_get_cursor(win)[1] == 8, vim.api.nvim_get_current_line())
+
+		filter_from(1)
+		for _ = 1, 7 do
+			press("<C-n>")
+		end
+		working = { ["/sample/misc/b/task.md"] = true }
+		upcoming[2].step.name = "build"
+		press("<CR>")
+		assert(vim.deep_equal(opened, { file }), vim.inspect(opened))
+		assert(vim.api.nvim_get_current_line() == "●   b  build  → main", vim.api.nvim_get_current_line())
+	]])
+end
+
 T["filtering reuses the computed rows from opening to leaving"] = function()
 	setup_filter()
 	child.lua([[
