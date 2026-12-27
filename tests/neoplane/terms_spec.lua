@@ -2677,6 +2677,9 @@ T["ending a term"]["a request made while a failed start is cleaned up"]["waits f
 			log, reasons = {}, {}
 			vim.v.errmsg = ""
 			local ok, err = pcall(act)
+			if path ~= "focus" then
+				assert(vim.wait(3000, function() return #seen.sent("restart_failed") > 0 end, 5), "no restart_failed: " .. vim.inspect(seen.events))
+			end
 			vim.wait(60)
 			vim.api.nvim_del_autocmd(opened)
 			item = seen.item
