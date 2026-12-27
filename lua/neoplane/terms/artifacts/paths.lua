@@ -652,11 +652,12 @@ function M.link_cache(current_branch)
 end
 
 ---A function giving the checkout under the projects directory that holds a directory: the directory below the project,
----except that in a direct repository it is one only when it has its own `.git`, the project directory otherwise. Each
----project is checked for being a direct repository once, and each directory below a direct one for a `.git` once.
+---except that in a direct repository it is one only when it has its own `.git` or no longer exists, as a removed
+---worktree does, the project directory otherwise. Each project is checked for being a direct repository once, and each
+---directory below a direct one once.
 ---@return fun(directory: string): string?
 function M.checkout_locator()
-	local direct, own_git = {}, {}
+	local direct, own_checkout = {}, {}
 	return function(directory)
 		local parts = parts_under(dirs.projects, directory)
 		local project = parts and parts[1]
@@ -670,10 +671,10 @@ function M.checkout_locator()
 		if not direct[project] then
 			return child
 		end
-		if child and own_git[child] == nil then
-			own_git[child] = vim.uv.fs_stat(vim.fs.joinpath(child, ".git")) ~= nil
+		if child and own_checkout[child] == nil then
+			own_checkout[child] = not vim.uv.fs_stat(child) or vim.uv.fs_stat(vim.fs.joinpath(child, ".git")) ~= nil
 		end
-		return own_git[child] and child or vim.fs.normalize(vim.fs.joinpath(dirs.projects, project))
+		return own_checkout[child] and child or vim.fs.normalize(vim.fs.joinpath(dirs.projects, project))
 	end
 end
 

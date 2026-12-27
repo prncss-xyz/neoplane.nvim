@@ -636,7 +636,7 @@ T["keeps the worktrees of a direct repository apart from its root"] = function()
 		start("spare", spare)
 		start("root", vim.fs.joinpath(repo, "src"))
 		open_panel()
-		expect({
+		local rows = {
 			". [focus]",
 			"ready (2):",
 			"󰉋 sample",
@@ -646,7 +646,13 @@ T["keeps the worktrees of a direct repository apart from its root"] = function()
 			"    󰉋 other",
 			"○ root:4               (idle)",
 			"count: 2",
-		})
+		}
+		expect(rows)
+		require("neoplane.task_panel").toggle()
+		git("worktree", "remove", "--force", feat)
+		git("worktree", "remove", "--force", spare)
+		open_panel()
+		expect(rows)
 	]])
 end
 
