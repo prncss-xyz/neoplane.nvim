@@ -155,7 +155,7 @@ vim.api.nvim_create_autocmd("ExitPre", {
 ---@field failure_reporting? boolean whether its final failure is being reported
 ---@field killed_during_failure_report? boolean whether a kill was accepted during that report
 ---@field killed_while_starting? boolean whether the kill was made while it started
----@field dismissed? boolean whether a kill dismisses the term, until a requested restart goes ahead
+---@field dismissed? boolean whether a kill or the closing of its buffer dismisses the term, until a requested restart goes ahead
 ---@field output? table the reader of its buffer for `on_success`, when the term has one
 
 ---@return neoplane.Job
@@ -259,13 +259,6 @@ local function is_leaving_last_window(terminal)
 		end
 	end
 	return false
-end
-
----Record that the buffer of `job` closes while it runs, which stops it.
----@param job neoplane.Job
-local function mark_closing(job)
-	job.closing = true
-	job.stopped = true
 end
 
 ---@class neoplane.TermOpts
@@ -416,6 +409,15 @@ local function is_handling_term_close()
 	return innermost == "TermClose"
 end
 
+---Record that the buffer of `job`, the last one, closes while it runs, which stops it. The term is dismissed unless a restart
+---was requested first or the job had already ended.
+---@param job neoplane.Job
+function Term:mark_closing(job)
+	job.dismissed = job.dismissed or not job.result and not self:is_restarting()
+	job.closing = true
+	job.stopped = true
+end
+
 ---Record in the last job what its `TermClose` event says while that is being handled, then return the job. Whatever reads
 ---the state of the job calls this first, since an autocmd that runs before the one of the term can close, kill or restart
 ---it, or let its exit come first; only `on_exit` reads the state of the buffer instead. When such an autocmd of another
@@ -429,12 +431,20 @@ function Term:sync_job()
 	if status and tonumber(vim.fn.expand("<abuf>")) == job.bufnr then
 		local indicator = terminal_buffer.indicator(job.bufnr)
 		if status == -1 and not indicator then
-			mark_closing(job)
+			self:mark_closing(job)
 		elseif status ~= -1 and (indicator == "F" or not indicator and is_handling_term_close()) then
 			job.exit_status = job.exit_status or status
 		end
 	end
 	return job
+end
+
+---Whether the buffer closes while its job runs, also when `sync_job` cannot tell: the deletion fired no `TermClose`, or an
+---event nested in that `TermClose` is being handled. Within a `TermClose` that reports the exit of a job, that job may be this
+---one, so the answer is no.
+---@return boolean
+function Term:is_closing_unseen()
+	return self:is_job_running() and (vim.v.event.status or -1) == -1 and has_dead_buffer(self.terminal)
 end
 
 ---@param value string
@@ -629,7 +639,7 @@ function Term:on_detach()
 	end
 	local restarting = self:is_restarting()
 	local held_dismissal = self.held_kill ~= nil and self.held_kill.dismisses
-	local dismissed = not restarting and (job.dismissed or job.closing or held_dismissal or self:is_unfinished())
+	job.dismissed = job.dismissed or not restarting and (job.closing or held_dismissal or self:is_unfinished())
 	self.attachment_generation = self.attachment_generation + 1
 	if restarting then
 		job.closing = true
@@ -643,6 +653,7 @@ function Term:on_detach()
 		end
 	end, function()
 		self.awaiting_restart = self:is_restarting() or self.replacing_job
+		local dismissed = not self.awaiting_restart and job.dismissed
 		self.send({ type = "detach", dismissed = dismissed or nil, restarting = self.awaiting_restart or nil })
 	end)
 end
@@ -673,7 +684,7 @@ function Term:schedule_follow_up(action, automatic_restart)
 end
 
 ---Report that no job follows a `detach` sent with `restarting`: the restart failed, or a kill replaced it.
----@param dismissed? boolean whether a kill dismisses the term, which that `detach` did not say
+---@param dismissed? boolean whether a kill or the closing of the buffer dismisses the term, which that `detach` did not say
 function Term:abandon_restart(dismissed)
 	if self.awaiting_restart then
 		self.awaiting_restart = false
@@ -738,19 +749,21 @@ function Term:on_exit(terminal, job_id, exit_code)
 	end
 	local job = self.jobs[job_id] or self:register_job(terminal, job_id)
 	self.jobs[job_id] = false
+	local ended = job.exit_status ~= nil
 	job.exit_status = exit_code
 	if job ~= self.job then
 		return
 	end
-	if has_dead_buffer(self.terminal) then
-		mark_closing(job)
+	local dead_buffer = has_dead_buffer(self.terminal)
+	if dead_buffer and not ended then
+		self:mark_closing(job)
 	end
 	if job.request then
 		self:follow_request(terminal, job, exit_code)
 		return
 	end
 	local should_restart = not job.result
-		and not job.closing
+		and not dead_buffer
 		and self.exit_policy == "restart"
 		and exit_code ~= 0
 		and (vim.uv.hrtime() - job.started_at) / 1000000 >= self.min_runtime
@@ -874,6 +887,9 @@ function Term:restart()
 	local job = self:sync_job()
 	if job.request or self.held_kill then
 		return
+	end
+	if self:is_closing_unseen() then
+		self:mark_closing(job)
 	end
 	self:accept_request(job, "restart")
 	job.result = nil

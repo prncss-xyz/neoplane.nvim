@@ -1085,6 +1085,133 @@ for _, case in ipairs({
 	end
 end
 
+local ended = { type = "status", value = "failure", ended = true }
+for _, case in ipairs({
+	{
+		name = "a buffer deleted once TermClose reported the exit dismisses nothing and starts no automatic restart",
+		exit_policy = "restart",
+		start = { "exit" },
+		term_close = { "schedule close" },
+		on_detach = { "wait" },
+		events = { ended, { type = "detach" } },
+	},
+	{
+		name = "a buffer deleted once TermClose reported the exit of a retired job dismisses nothing",
+		start = { "retire" },
+		term_close = { "schedule close" },
+		on_detach = { "wait" },
+		events = { { type = "status", value = "killed", ended = true }, { type = "detach" } },
+	},
+	{
+		name = "a restart that cannot start dismisses nothing when TermClose reported the exit before the buffer was deleted",
+		start = { "exit" },
+		term_close = { "schedule close" },
+		on_detach = { "wait" },
+		on_failure = { "restart", "break" },
+		events = {
+			ended,
+			{ type = "status", value = "idle" },
+			{ type = "detach", restarting = true },
+			ended,
+			{ type = "restart_failed" },
+		},
+	},
+	{
+		name = "a restart that cannot start dismisses nothing when TermClose of an ended job deletes the buffer, even from a nested event",
+		start = { "exit" },
+		term_close = { "close" },
+		on_detach = { "nested restart", "break" },
+		events = {
+			{ type = "status", value = "idle" },
+			{ type = "detach", restarting = true },
+			ended,
+			{ type = "restart_failed" },
+		},
+	},
+	{
+		name = "a kill dismisses when it replaces, before the detach, a restart requested before the buffer closed",
+		start = { "restart", "close" },
+		term_close = { "wait", "kill" },
+		on_detach = {},
+		events = {
+			{ type = "status", value = "idle" },
+			{ type = "status", value = "killed", ended = true, closing = true },
+			{ type = "detach", dismissed = true },
+		},
+	},
+}) do
+	T["create_term"][case.name] = function()
+		child.lua(
+			[[
+			local case = ...
+			local events, instance, job_id, bufnr = {}, nil, nil, nil
+			local request = {
+				exit = function() vim.api.nvim_chan_send(job_id, "\n") end,
+				retire = function() instance:kill(true) end,
+				kill = function() instance:kill() end,
+				restart = function() instance:restart() end,
+				["nested restart"] = function() vim.api.nvim_exec_autocmds("User", { pattern = "Restart" }) end,
+				["break"] = function() instance.terminal.dir = vim.fs.joinpath(root, "missing") end,
+				close = function() vim.api.nvim_buf_delete(bufnr, { force = true }) end,
+				wait = function() wait_for(function() return instance.jobs[job_id] == false end) end,
+			}
+			request["schedule close"] = function() vim.schedule(request.close) end
+			local function run(names)
+				for _, name in ipairs(names or {}) do
+					request[name]()
+				end
+			end
+			vim.api.nvim_create_autocmd("User", { pattern = "Restart", callback = request.restart })
+			vim.api.nvim_create_autocmd("TermClose", { once = true, callback = function() run(case.term_close) end })
+			vim.api.nvim_create_autocmd("TermOpen", {
+				once = true,
+				callback = function(event)
+					vim.api.nvim_buf_attach(event.buf, false, { on_detach = function() run(case.on_detach) end })
+				end,
+			})
+			local requested = false
+			instance = require("neoplane.terms.create_term"):new({
+				cmd = "read -r line; exit 1",
+				exit_policy = case.exit_policy,
+				on_failure = function()
+					if not requested then
+						requested = true
+						run(case.on_failure)
+					end
+				end,
+			}, function(event) table.insert(events, event) end, true)
+			job_id, bufnr = instance.terminal.job_id, instance.terminal.bufnr
+			run(case.start)
+			wait_for(function() return #of_types(events, { "detach" }) > 0 end)
+			vim.wait(150)
+			result = of_types(events, { "status", "detach", "restart_failed" })
+		]],
+			{ case }
+		)
+		assert.same(case.events, child.lua_get("result"))
+	end
+end
+
+T["create_term"]["closing dismisses nothing when the exit of a job that ended by itself is handled during its report"] = function()
+	child.lua([[
+		local events, handled = {}, false
+		local instance
+		vim.api.nvim_create_autocmd("TermOpen", {
+			once = true,
+			callback = function(event) vim.fn.jobwait({ vim.bo[event.buf].channel }, 1000) end,
+		})
+		instance = require("neoplane.terms.create_term"):new({ cmd = "exit 0" }, function(event)
+			table.insert(events, event)
+			if event.type == "status" then
+				handled = vim.wait(1000, function() return instance.jobs[instance.job.id] == false end, 5)
+			end
+		end, true)
+		vim.api.nvim_buf_delete(instance.terminal.bufnr, { force = true })
+		result = { handled = handled, detaches = of_types(events, { "detach" }) }
+	]])
+	assert.same({ handled = true, detaches = { { type = "detach" } } }, child.lua_get("result"))
+end
+
 T["create_term"]["kill removes a term whose first start failed without reporting another failure"] = function()
 	child.lua([[
 		local events, failures = {}, {}

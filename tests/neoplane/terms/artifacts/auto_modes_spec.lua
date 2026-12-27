@@ -1588,6 +1588,169 @@ each(
 	end
 )
 
+local closing_restarts = {}
+for _, outcome in ipairs({ "restarted", "broken", "killed" }) do
+	for _, requested in ipairs({
+		"at detach",
+		"at exit",
+		"from TermClose",
+		"from an event nested in TermClose",
+		"without TermClose",
+		"after a retirement",
+		"after a merge",
+	}) do
+		table.insert(closing_restarts, { outcome, requested })
+	end
+end
+
+T["a restart requested while the buffer closes dismisses only when no job follows"] =
+	MiniTest.new_set({ parametrize = closing_restarts })
+
+T["a restart requested while the buffer closes dismisses only when no job follows"]["test"] = function(
+	outcome,
+	requested
+)
+	child.lua(
+		[[
+		local outcome, requested = ...
+		config.steps[1].command = {
+			cmd = "printf '\\033]7501;state=working\\033\\\\'; read -r code; exit $code # {source}",
+			exit_policy = "close",
+			osc_status = true,
+		}
+		local item
+		middleware("capture", function(definition)
+			item = item or definition
+			return definition
+		end)
+		local restarted = false
+		local restart
+		if requested == "without TermClose" then
+			vim.api.nvim_create_autocmd("TermOpen", {
+				once = true,
+				callback = function(event)
+					vim.api.nvim_buf_attach(event.buf, false, { on_detach = function() restart() end })
+				end,
+			})
+		elseif requested == "from an event nested in TermClose" then
+			vim.api.nvim_create_autocmd("User", { pattern = "Restart", callback = function() restart() end })
+			vim.api.nvim_create_autocmd("TermClose", {
+				once = true,
+				callback = function() vim.api.nvim_exec_autocmds("User", { pattern = "Restart" }) end,
+			})
+		end
+		add("alpha/one/a/task.md", "beta/one/b/task.md")
+		select_mode("scope")
+		expect_running("alpha/one/a/task.md")
+		assert(vim.wait(3000, terms.has_working), "The agent did not report working")
+		local channel = item.term.terminal.job_id
+		local function wait_for_exit()
+			assert(vim.wait(3000, function() return item.term.jobs[channel] == false end, 5), "The job did not exit")
+		end
+		function restart()
+			restarted = true
+			item.term:restart()
+			if outcome == "broken" then
+				item.term.terminal.dir = vim.fs.joinpath(root, "missing")
+			elseif outcome == "killed" then
+				wait_for_exit()
+			end
+		end
+		if requested == "at detach" or requested == "at exit" then
+			config.on_working_change = function()
+				config.on_working_change = nil
+				restart()
+			end
+		end
+		local waits = requested == "at exit" or vim.startswith(requested, "after")
+		if waits or requested == "from TermClose" then
+			vim.api.nvim_create_autocmd("TermClose", {
+				once = true,
+				callback = function()
+					if waits then
+						wait_for_exit()
+					end
+					if requested ~= "at exit" then
+						restart()
+					end
+				end,
+			})
+		end
+		if requested == "after a retirement" or requested == "after a merge" then
+			item.term:kill(requested == "after a retirement", requested == "after a merge")
+		end
+		if requested == "without TermClose" then
+			vim.cmd("noautocmd bwipeout! " .. item.term.terminal.bufnr)
+		else
+			kill("alpha/one/a/task.md")
+		end
+		assert(restarted, "The restart was not requested")
+		if outcome == "killed" then
+			item.term:kill()
+		end
+		if outcome == "restarted" then
+			expect_running("alpha/one/a/task.md")
+			assert(item.term.terminal.job_id ~= channel, "The job did not restart")
+			assert(#auto.upcoming() == 2, "The task was dismissed")
+			expect_launched("alpha/one/a/task.md")
+		else
+			expect_running("beta/one/b/task.md")
+			expect_launched("alpha/one/a/task.md", "beta/one/b/task.md")
+		end
+	]],
+		{ outcome, requested }
+	)
+end
+
+each(
+	"a restart that cannot start dismisses nothing when the user did not close the running term first",
+	{ "restarted before the closing", "ended by itself", "ended by itself, then closed" },
+	function(case)
+		child.lua(
+			[[
+			local case = ...
+			local item
+			middleware("capture", function(definition)
+				item = definition
+				return definition
+			end)
+			add("alpha/one/a/task.md")
+			select_mode("scope")
+			expect_running("alpha/one/a/task.md")
+			select_mode("off")
+			local channel = item.term.terminal.job_id
+			local function restart()
+				item.term:restart()
+				item.term.terminal.dir = vim.fs.joinpath(root, "missing")
+			end
+			vim.api.nvim_create_autocmd("TermClose", {
+				once = true,
+				callback = function()
+					if case == "restarted before the closing" then
+						assert(vim.wait(3000, function() return item.term.jobs[channel] == false end, 5), "The job did not exit")
+						return
+					end
+					restart()
+					if case == "ended by itself, then closed" then
+						kill("alpha/one/a/task.md")
+					end
+				end,
+			})
+			if case == "restarted before the closing" then
+				restart()
+				kill("alpha/one/a/task.md")
+			else
+				answer("alpha/one/a/task.md", 1)
+			end
+			assert(vim.wait(3000, function() return not is_active("alpha/one/a/task.md") end, 5), "The restart did not fail")
+			assert(vim.v.errmsg:find("expected valid directory", 1, true), vim.v.errmsg)
+			assert(#auto.upcoming() == 1, "The task was dismissed")
+	]],
+			{ case }
+		)
+	end
+)
+
 each("only a user removing a worktree dismisses the task of a term in it", { "merge", "removal" }, function(action)
 	child.lua(
 		[[

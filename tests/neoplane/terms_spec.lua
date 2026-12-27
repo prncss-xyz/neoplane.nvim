@@ -1484,6 +1484,10 @@ T["ending a term"]["a restart from on_working_change that waits while the buffer
 		local bufnr, job_id = item.term.terminal.bufnr, item.term.terminal.job_id
 		report(item, "working")
 		log = {}
+		local detach
+		on_event = function(event)
+			if event.type == "detach" then detach = event end
+		end
 		on_working_change = function()
 			on_working_change = nil
 			item.term:restart()
@@ -1493,6 +1497,7 @@ T["ending a term"]["a restart from on_working_change that waits while the buffer
 		wait_for("create")
 		vim.wait(50)
 		expect(log, { "status killed ended", "on_working_change false", "status idle", "detach", "create" })
+		expect(detach, { type = "detach", restarting = true })
 		expect({ item.status, is_listed(item), is_running(item) }, { "idle", true, true })
 		expect({ item.term.terminal.job_id ~= job_id, vim.api.nvim_buf_is_valid(bufnr) }, { true, false })
 	]==],
