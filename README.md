@@ -708,6 +708,8 @@ In the picker, `<C-e>`, `<C-f>`, `<C-g>` and `<C-r>` open the explorer, or pick 
 
 `require("neoplane.terms.artifacts.cwd")` relates checkouts and artifacts, for your own pickers and mappings:
 
+A checkout links to artifacts through the `neoterm-artifact-source` and `neoterm-artifacts` keys of its branch in the local Git config. Only links inside the artifacts of the checkout's own project count, either as written or after resolving symlinks: any other link is ignored without a message, as if it were not there.
+
 | Function | Effect |
 | --- | --- |
 | `context_dir()` | Returns the checkout of the artifact file in the current buffer, or the directory of the current terminal. Returns nil in other buffers. |

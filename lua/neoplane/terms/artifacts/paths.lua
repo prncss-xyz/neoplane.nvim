@@ -347,13 +347,55 @@ function M.folder_branches(folder)
 	return unique(branches)
 end
 
+---Project of `checkout`: the one it is lexically in, or else the one its real path is in below the real projects
+---directory, or else the first project directory whose real path contains it, as for a project directory symlinked
+---outside the projects directory. A sibling symlink thus never wins over a project inside the projects directory.
+---@param checkout string
+---@return string?
+local function linking_project(checkout)
+	local parts = parts_under(dirs.projects, checkout)
+		or parts_under(location_key(dirs.projects), location_key(checkout))
+	if parts then
+		return parts[1]
+	end
+	if not M.is_directory(dirs.projects) then
+		return nil
+	end
+	local real = location_key(checkout)
+	for name in vim.fs.dir(dirs.projects) do
+		if vim.fs.relpath(location_key(vim.fs.joinpath(dirs.projects, name)), real) then
+			return name
+		end
+	end
+end
+
+---`folder` when it is inside `root` as written, its spelling under `root` when it is inside only after resolving
+---symlinks, nil otherwise.
+---@param root string
+---@param folder string
+---@return string?
+local function inside(root, folder)
+	if vim.fs.relpath(root, folder) then
+		return folder
+	end
+	local relative = vim.fs.relpath(location_key(root), location_key(folder))
+	return relative and vim.fs.normalize(vim.fs.joinpath(root, relative))
+end
+
 ---Artifact sources and folders linked to `branch`, as stored, read with one Git call. A value with newlines counts
----as one link per line, and a lone empty value as none.
+---as one link per line, and a lone empty value as none. A folder, or the folder of a source, outside the artifacts of
+---the checkout's project, both as written and after resolving symlinks, is left out, so a checkout outside every
+---project has no links. One inside only after resolving symlinks is respelled under those artifacts.
 ---@param checkout string
 ---@param branch string
 ---@return string[] sources
 ---@return string[] folders
-local function link_values(checkout, branch)
+function M.link_values(checkout, branch)
+	local project = linking_project(checkout)
+	if not project then
+		return {}, {}
+	end
+	local root = M.project_artifacts(project)
 	local pattern = "\\.neoterm-artifact(s|-source)$"
 	local output = vim.fn.system({ "git", "-C", checkout, "config", "--local", "--null", "--get-regexp", pattern })
 	if vim.v.shell_error ~= 0 then
@@ -370,7 +412,20 @@ local function link_values(checkout, branch)
 		local text = table.concat(result, "\n")
 		return text == "" and {} or vim.split(text, "\n", { plain = true })
 	end
-	return values("neoterm-artifact-source"), values("neoterm-artifacts")
+	local function source_inside(source)
+		local path = vim.fs.normalize(vim.fs.abspath(source))
+		local parent = vim.fs.dirname(path)
+		local folder = inside(root, parent)
+		if folder == parent then
+			return source
+		end
+		return folder and vim.fs.joinpath(folder, vim.fs.basename(path))
+	end
+	local function folder_inside(folder)
+		return inside(root, folder)
+	end
+	return vim.iter(values("neoterm-artifact-source")):map(source_inside):totable(),
+		vim.iter(values("neoterm-artifacts")):map(folder_inside):totable()
 end
 
 local function links(checkout, current_branch)
@@ -378,7 +433,7 @@ local function links(checkout, current_branch)
 	if not branch then
 		return {}, {}
 	end
-	local sources, folders = link_values(checkout, branch)
+	local sources, folders = M.link_values(checkout, branch)
 	return unique_locations(sources), unique_locations(folders)
 end
 
@@ -395,7 +450,7 @@ function M.link(checkout, folder, source)
 	local branch = assert(M.current_branch(checkout), "Artifact checkout must have a branch")
 	local key = "branch." .. branch .. (source and ".neoterm-artifact-source" or ".neoterm-artifacts")
 	local value = vim.fs.abspath(source or folder)
-	local sources, folders = link_values(checkout, branch)
+	local sources, folders = M.link_values(checkout, branch)
 	for _, existing in ipairs(source and sources or folders) do
 		if location_key(existing) == location_key(value) then
 			return

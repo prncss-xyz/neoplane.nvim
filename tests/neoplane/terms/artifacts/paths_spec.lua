@@ -100,14 +100,14 @@ T["artifact links are read as git config stores them"] = function()
 			return paths.artifact_folders(checkout)
 		end
 		vim.fn.system({ "git", "init", checkout })
-		add("branch.Topic.x.neoterm-artifacts", "/with space/a b")
-		add("branch.Topic.x.neoterm-artifacts", "/line/one\n/line/two")
-		add("branch.Topic.x.NEOTERM-Artifacts", "/upper")
-		add("branch.Topic.x.neoterm-artifact-source", "/source/one/task.md")
-		add("branch.Topic.x.neoterm-artifact-source", "/source/two/task.md")
-		add("branch.Topic.x.neoterm-artifacts-other", "/other key")
-		add("branch.topic.x.neoterm-artifacts", "/lower branch")
-		add("branch.Topic.neoterm-artifacts", "/shorter branch")
+		add("branch.Topic.x.neoterm-artifacts", "/artifacts/sample/with space/a b")
+		add("branch.Topic.x.neoterm-artifacts", "/artifacts/sample/line/one\n/artifacts/sample/line/two")
+		add("branch.Topic.x.NEOTERM-Artifacts", "/artifacts/sample/upper")
+		add("branch.Topic.x.neoterm-artifact-source", "/artifacts/sample/source/one/task.md")
+		add("branch.Topic.x.neoterm-artifact-source", "/artifacts/sample/source/two/task.md")
+		add("branch.Topic.x.neoterm-artifacts-other", "/artifacts/sample/other key")
+		add("branch.topic.x.neoterm-artifacts", "/artifacts/sample/lower branch")
+		add("branch.Topic.neoterm-artifacts", "/artifacts/sample/shorter branch")
 		add("branch.empty.neoterm-artifacts", "")
 		result = {
 			linked = folders_on("Topic.x"),
@@ -121,9 +121,16 @@ T["artifact links are read as git config stores them"] = function()
 		vim.fn.delete(root, "rf")
 	]])
 	MiniTest.expect.equality(child.lua_get("result"), {
-		linked = { "/line/one", "/line/two", "/source/one", "/source/two", "/upper", "/with space/a b" },
-		case = { "/lower branch" },
-		prefix = { "/shorter branch" },
+		linked = {
+			"/artifacts/sample/line/one",
+			"/artifacts/sample/line/two",
+			"/artifacts/sample/source/one",
+			"/artifacts/sample/source/two",
+			"/artifacts/sample/upper",
+			"/artifacts/sample/with space/a b",
+		},
+		case = { "/artifacts/sample/lower branch" },
+		prefix = { "/artifacts/sample/shorter branch" },
 		empty = {},
 		unset = { "/artifacts/sample" },
 		plain = { "/artifacts/sample" },

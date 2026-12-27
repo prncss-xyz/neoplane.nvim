@@ -16,6 +16,18 @@ local function run(command, callback)
 	end)
 end
 
+---The checkout at `worktree_path` as `file` was opened through, or else `worktree_path`. Git reports a resolved path,
+---which can lie in a different project than the path the file was opened through.
+---@param file string
+---@param worktree_path string
+---@return string
+local function opened_checkout(file, worktree_path)
+	local real_worktree = vim.uv.fs_realpath(worktree_path)
+	return vim.iter(vim.fs.parents(file)):find(function(parent)
+		return vim.uv.fs_realpath(parent) == real_worktree
+	end) or worktree_path
+end
+
 local function add_worktree(repo_root, worktree_path, branch, default_branch, callback)
 	run({ "git", "-C", repo_root, "fetch", "origin", branch }, function()
 		run({ "git", "-C", repo_root, "rev-parse", "--verify", "origin/" .. branch }, function(remote_exists)
@@ -736,19 +748,9 @@ function M.merge_to_default()
 		end
 		local target = vim.fs.basename(default_path)
 		local message = "Merge " .. branch
-		local sources = vim.fn.systemlist({
-			"git",
-			"-C",
-			worktree_path,
-			"config",
-			"--local",
-			"--get-all",
-			"branch." .. branch .. ".neoterm-artifact-source",
-		})
-		if vim.v.shell_error == 0 and sources[1] then
-			if not paths.source(sources[1]).default then
-				message = paths.commit_message(sources[1])
-			end
+		local source = paths.link_values(opened_checkout(current_file, worktree_path), branch)[1]
+		if source and not paths.source(source).default then
+			message = paths.commit_message(source)
 		end
 		require("neoplane.helpers.confirm")("Merge " .. branch .. " into " .. target .. "?", function(confirmed)
 			if not confirmed then

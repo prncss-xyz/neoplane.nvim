@@ -58,6 +58,45 @@ local T = MiniTest.new_set({
 					local _, path = git(repo, "rev-parse", "--path-format=absolute", "--git-path", state)
 					assert(vim.fn.isdirectory(vim.trim(path)) == 1, output)
 				end
+				function start_shell(repo)
+					local config = package.loaded["neoplane.config"]
+					config.middlewares = {}
+					config.on_status = function() end
+					local created
+					package.loaded["neoplane.terms.create_term"] = { new = function(_, options)
+						created = options
+						return { focus = function() end }
+					end }
+					package.loaded["neoplane.terms.window"] = { get_ctx = function() return nil end }
+					package.loaded["neoplane.terms.get_commands"] = { get_commands = function(_, _, callback)
+						callback({ shell = { key = "shell", cwd = repo, cmd = "echo", env = { ARTIFACTS = "{artifacts}" } } })
+					end }
+					require("neoplane.terms").focus({ key = "shell", cwd = repo, instance_count = 2 })
+					return created
+				end
+				function feature_worktree()
+					local main = checkout("main")
+					commit(main, "base")
+					local feature = vim.fs.joinpath(projects, "utils-mono", "feature")
+					assert(git(main, "worktree", "add", "-b", "feature", feature) == 0)
+					assert(git(main, "config", "user.name", "t") == 0)
+					assert(git(main, "config", "user.email", "t@t") == 0)
+					assert(git(main, "config", "commit.gpgsign", "false") == 0)
+					commit(feature, "one")
+					commit(feature, "two")
+					return main, feature
+				end
+				function merged_subject(main, file)
+					vim.ui.input = function(_, callback) callback("y") end
+					local git_module = require("neoplane.git")
+					local removed = false
+					git_module.remove_current_worktree = function() removed = true end
+					vim.cmd.edit(file)
+					git_module.merge_to_default()
+					assert(vim.wait(5000, function() return removed end))
+					local _, subject = git(main, "log", "-1", "--format=%s")
+					return vim.trim(subject)
+				end
 			]])
 		end,
 		post_case = function()
@@ -524,22 +563,8 @@ T["generic terminal creation selects artifacts before expanding its environment"
 		local repo = checkout("shared")
 		paths.link(repo, vim.fs.dirname(a), a)
 		paths.link(repo, vim.fs.dirname(b), b)
-		local config = package.loaded["neoplane.config"]
-		config.middlewares = {}
-		config.on_status = function() end
-		local created
-		package.loaded["neoplane.terms.create_term"] = { new = function(_, options)
-			created = options
-			return { focus = function() end }
-		end }
-		package.loaded["neoplane.terms.window"] = { get_ctx = function() return nil end }
-		package.loaded["neoplane.terms.get_commands"] = { get_commands = function(_, _, callback)
-			callback({ shell = { key = "shell", cwd = repo, cmd = "echo", env = { ARTIFACTS = "{artifacts}" } } })
-		end }
 		vim.ui.select = function() error("Artifact folder selection must be automatic") end
-		local terms = require("neoplane.terms")
-		terms.focus({ key = "shell", cwd = repo, instance_count = 2 })
-		assert(created.env.ARTIFACTS == vim.fs.dirname(a))
+		assert(start_shell(repo).env.ARTIFACTS == vim.fs.dirname(a))
 	]])
 end
 
@@ -569,6 +594,172 @@ T["equivalent saved locations are deduplicated before navigation"] = function()
 		assert(selected == folder)
 		cwd.select_checkout(file, function(path) selected = path end)
 		assert(selected == repo)
+	]])
+end
+
+for _, kind in ipairs({ "neoterm-artifact-source", "neoterm-artifacts" }) do
+	T["a " .. kind .. " link to another project is ignored by every reader"] = function()
+		child.lua(
+			[[
+				local kind = ...
+				local file = source("stores/feature/task.md")
+				local repo = checkout(paths.source(file).branch)
+				local foreign = vim.fs.joinpath(artifacts, "notes", "other", "task.md")
+				vim.fn.mkdir(vim.fs.dirname(foreign), "p")
+				vim.fn.writefile({ "task" }, foreign)
+				local function read()
+					return {
+						preferred = { paths.preferred_folder(repo) },
+						folders = paths.artifact_folders(repo),
+						files = paths.artifact_files(repo),
+						task = paths.checkout_task(repo),
+						checkouts = paths.checkouts(file),
+						links = { paths.link_cache().get(repo) },
+					}
+				end
+				local unlinked = read()
+				assert(unlinked.task == file)
+				local tail = kind == "neoterm-artifacts" and "/other" or "/other/task.md"
+				local value = artifacts .. "/notes" .. tail
+				local escaping = artifacts .. "/utils-mono/../notes" .. tail
+				for _, path in ipairs({ value, escaping }) do
+					assert(git(repo, "config", "--add", "branch." .. paths.current_branch(repo) .. "." .. kind, path) == 0)
+				end
+				assert(vim.deep_equal(read(), unlinked), vim.inspect(read()))
+			]],
+			{ kind }
+		)
+	end
+end
+
+T["valid links are used beside links to another project"] = function()
+	child.lua([[
+		local file = source("one/task.md")
+		local linked = source("two/notes.md")
+		local repo = checkout("shared")
+		local function add(key, value)
+			assert(git(repo, "config", "--add", "branch.shared." .. key, value) == 0)
+		end
+		add("neoterm-artifact-source", artifacts .. "/notes/plan.md")
+		add("neoterm-artifacts", artifacts .. "/notes")
+		add("neoterm-artifact-source", file)
+		add("neoterm-artifacts", vim.fs.dirname(linked))
+		local folders = { vim.fs.dirname(file), vim.fs.dirname(linked) }
+		assert(vim.deep_equal(paths.artifact_folders(repo), folders), vim.inspect(paths.artifact_folders(repo)))
+		assert(vim.deep_equal(paths.artifact_files(repo), { file, linked }))
+		assert(vim.deep_equal({ paths.link_cache().get(repo) }, { { file }, { vim.fs.dirname(linked) } }))
+	]])
+end
+
+T["a real checkout path keeps its links below a symlinked projects directory"] = function()
+	child.lua([[
+		local real = vim.fs.joinpath(root, "real")
+		vim.fn.mkdir(real, "p")
+		real = vim.uv.fs_realpath(real)
+		assert(vim.uv.fs_symlink(real, projects))
+		local file = source("one/task.md")
+		checkout("shared")
+		local repo = vim.fs.joinpath(real, "utils-mono", "shared")
+		assert(git(repo, "config", "--add", "branch.shared.neoterm-artifact-source", file) == 0)
+		assert(vim.deep_equal({ paths.link_values(repo, "shared") }, { { file }, {} }))
+	]])
+end
+
+T["a terminal starts in a checkout linked only to another project"] = function()
+	child.lua([[
+		local repo = checkout("topic")
+		local foreign = vim.fs.joinpath(artifacts, "notes", "other", "plan.md")
+		vim.fn.mkdir(vim.fs.dirname(foreign), "p")
+		vim.fn.writefile({ "plan" }, foreign)
+		assert(git(repo, "config", "--add", "branch.topic.neoterm-artifact-source", foreign) == 0)
+		assert(git(repo, "config", "--add", "branch.topic.neoterm-artifacts", vim.fs.dirname(foreign)) == 0)
+		local created = start_shell(repo)
+		assert(created.env.ARTIFACTS == vim.fs.joinpath(artifacts, "utils-mono"), vim.inspect(created))
+	]])
+end
+
+T["merging ignores an artifact source of another project"] = function()
+	child.lua([[
+		local main, feature = feature_worktree()
+		local foreign = vim.fs.joinpath(artifacts, "notes", "misc", "feat other", "task.md")
+		vim.fn.mkdir(vim.fs.dirname(foreign), "p")
+		vim.fn.writefile({ "task" }, foreign)
+		assert(git(main, "config", "--add", "branch.feature.neoterm-artifact-source", foreign) == 0)
+		local subject = merged_subject(main, feature .. "/file")
+		assert(subject == "Merge feature", subject)
+	]])
+end
+
+for _, case in ipairs({ { "outside", "alias" }, { "outside", "real" }, { "sibling", "alias" } }) do
+	T["merging reads the link of a project symlinked to a " .. case[1] .. " directory, opened by its " .. case[2] .. " path"] = function()
+		child.lua(
+			[[
+				local target, opened = ...
+				local real = vim.fs.joinpath(target == "sibling" and projects or root, "realapp")
+				vim.fn.mkdir(real, "p")
+				vim.fn.mkdir(projects, "p")
+				assert(vim.uv.fs_symlink(real, vim.fs.joinpath(projects, "utils-mono")))
+				local main, feature = feature_worktree()
+				local file = source("misc/fix thing/task.md")
+				paths.link(feature, vim.fs.dirname(file), file)
+				local directory = opened == "real" and vim.uv.fs_realpath(feature) or feature
+				local subject = merged_subject(main, directory .. "/file")
+				assert(subject == "fix: thing", subject)
+			]],
+			case
+		)
+	end
+end
+
+for _, case in ipairs({
+	{ "the real path of a symlinked projects directory", "projects" },
+	{ "an outside alias of its project", "outside" },
+}) do
+	T["merging is not misled by a sibling symlink when the file is opened by " .. case[1]] = function()
+		child.lua(
+			[[
+				local alias = ...
+				if alias == "projects" then
+					local data = vim.fs.joinpath(root, "data")
+					vim.fn.mkdir(data, "p")
+					assert(vim.uv.fs_symlink(data, projects))
+				end
+				local main, feature = feature_worktree()
+				local project = vim.fs.joinpath(projects, "utils-mono")
+				assert(vim.uv.fs_symlink(project, vim.fs.joinpath(projects, "aaa")))
+				local file = source("misc/fix thing/task.md")
+				paths.link(feature, vim.fs.dirname(file), file)
+				local directory = vim.uv.fs_realpath(feature)
+				if alias == "outside" then
+					local short = vim.fs.joinpath(root, "short")
+					assert(vim.uv.fs_symlink(project, short))
+					directory = vim.fs.joinpath(short, "feature")
+				end
+				local subject = merged_subject(main, directory .. "/file")
+				assert(subject == "fix: thing", subject)
+			]],
+			{ case[2] }
+		)
+	end
+end
+
+T["a real path link into the project is kept below a symlinked artifacts directory"] = function()
+	child.lua([[
+		local file = source("one/task.md")
+		local linked = source("two/notes.md")
+		local alias = vim.fs.joinpath(root, "alias")
+		assert(vim.uv.fs_symlink(artifacts, alias))
+		package.loaded["neoplane.config"].dirs.artifacts = alias
+		local repo = checkout("shared")
+		local real = vim.uv.fs_realpath(artifacts) .. "/utils-mono"
+		assert(git(repo, "config", "--add", "branch.shared.neoterm-artifact-source", real .. "/one/task.md") == 0)
+		assert(git(repo, "config", "--add", "branch.shared.neoterm-artifacts", real .. "/two") == 0)
+		local one, two = alias .. "/utils-mono/one", alias .. "/utils-mono/two"
+		local links = { paths.link_cache().get(repo) }
+		assert(vim.deep_equal(links, { { one .. "/task.md" }, { two } }), vim.inspect(links))
+		assert(vim.deep_equal(paths.artifact_folders(repo), { one, two }))
+		assert(paths.preferred_folder(repo) == one)
+		assert(vim.deep_equal(paths.artifact_files(repo), { one .. "/task.md", two .. "/notes.md" }))
 	]])
 end
 
