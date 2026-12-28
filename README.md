@@ -496,7 +496,7 @@ The task file of the current buffer is that buffer when it is a task file, else 
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").block_task(), "Block")` | Selects any task and asks for a block reason, named after its first line. |
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").unblock_task(), "Unblock")` | Selects any task and one of its block reasons, then asks for the text of the unblock marker. |
 
-These texts are typed in an input term, a terminal-like window holding a markdown buffer. `<C-CR>` or `:w` submits it and `<C-c>` cancels it. Submitting hides it. Only the input of a new task is kept after that, until its creation is confirmed; submitting any other text, such as a block or unblock reason, discards its input term. In normal mode, `q` hides it, keeping the text. While an input term is kept and hidden, it is listed like a [terminal](#terminals), so `toggle({ cwd = require("neoplane.terms.get_query_fn").any })` shows it again as long as it is the last one used. Its directory is the checkout when creating a task, and the directory of the task when blocking or unblocking one.
+These texts are typed in an input term, a terminal-like window holding a markdown buffer. `<C-CR>` or `:w` submits it and `<C-c>` cancels it. Submitting hides it. Only the input of a new task is kept after that, until its creation is confirmed; submitting any other text, such as a block or unblock reason, discards its input term. In normal mode, `q` hides it, keeping the text. While an input term is kept and hidden, it is listed like a [terminal](#terminals), so `toggle({ cwd = require("neoplane.terms.get_query_fn").any })` shows it again as long as it is the last one used. When creating a task, its directory is a checkout of the project the task is filed in, wherever you create it from: that of the first of `default_branches` that has one, else the project directory when it is itself a checkout, else `$HOME`. A branch without a checkout does not count, and choosing another scope keeps the directory. It is the checkout when saving an artifact file, and the directory of the task when blocking or unblocking one. An input term that your own code opens with `require("neoplane.terms").input(opts)` and no `opts.cwd` gets the checkout of the artifact file it is opened from, else the working directory of the current window. Removing or merging a worktree also discards the input terms whose directory is inside it, with their drafts.
 
 ### Merge queue
 
@@ -617,7 +617,13 @@ terms.put({ tag = "agent" }, "{selection_span}\n{selection_contents}", { new = t
 | `{nvim_messages}` | The last line of `:messages`. |
 | `{filename}`, `{directory}`, `{extension}`, `{filetype}`, `{row}`, `{column}` | Parts of the path, and the cursor. |
 
-Paths and positions are written as references for agents and input terms (`@lua/init.lua:L3`), and as `lua/init.lua:3` for other terminals. An unknown placeholder raises an error, so pass a function returning the text when it can contain braces:
+Paths and positions are written as references for agents and input terms (`@lua/init.lua:L3`), and as `lua/init.lua:3` for other terminals.
+
+`{path}`, `{line}` and `{position}` name the file that is current when `put` is called, even if choosing the terminal moves to another buffer. The path starts at the root of the file's checkout when the terminal's directory is in that same checkout, including a subdirectory of it. Otherwise it is absolute, with the home directory written `~`: between two worktrees of a project, between repositories, and for a file or directory outside Git. An artifact file is named where it is stored, not in the checkout linked to it. The other placeholders and functions passed as `text` take the path relative to Neovim's working directory, or from `~` for an artifact file.
+
+The artifact term has no directory and is an exception. It takes the file and cursor from the buffer that is active when the text is inserted, not when `put` is called. For a file of a project, `{path}`, `{line}`, `{position}`, `{hunk}`, `{directory}` and the `ctx.path` of a `text` function are relative to the root of that project, as `rooter_patterns` finds it. The selection and diagnostic placeholders still take the path relative to the working directory.
+
+An unknown placeholder raises an error, so pass a function returning the text when it can contain braces:
 
 ```lua
 require("neoplane.terms").put({ key = "repl" }, function()

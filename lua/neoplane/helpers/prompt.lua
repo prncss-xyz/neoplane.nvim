@@ -29,6 +29,15 @@ local function task_title(prompt, target)
 	return string.format("%s  ·  %s  ·  %s", prompt or "Task", paths.github_repo(project), scope)
 end
 
+---Cwd of a task input term: the default working tree of the project of the task directory `target`, else HOME.
+---@param target string
+---@return string
+local function task_cwd(target)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local project = assert(paths.artifact_project(target), "Task directory must be inside artifacts directory")
+	return paths.default_working_tree(project) or vim.env.HOME
+end
+
 local function notify_not_created()
 	vim.notify("The task was not created: the draft is kept", vim.log.levels.WARN)
 end
@@ -76,7 +85,7 @@ function M.create_task(remove, directory, project_root, status)
 					end
 					create(selected_status)
 				end)
-			end, input_term(root, {
+			end, input_term(task_cwd(target), {
 				["<C-s>"] = function(set_prompt)
 					local paths = require("neoplane.terms.artifacts.paths")
 					local project = assert(paths.artifact_project(target))

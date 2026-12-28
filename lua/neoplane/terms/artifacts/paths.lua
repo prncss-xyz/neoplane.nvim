@@ -168,6 +168,26 @@ function M.in_rebase(checkout)
 	return M.rebase_head(checkout) ~= nil or M.in_apply_rebase(checkout)
 end
 
+---Working tree holding the directory `dir`, as Git resolves it, and the path of `dir` below it, which is empty or ends
+---with `/`. Nil outside a working tree, as in a bare repository.
+---@param dir string
+---@return string? root
+---@return string? prefix
+function M.checkout_root(dir)
+	local output = vim.fn.system({ "git", "-C", dir, "rev-parse", "--show-toplevel", "--show-prefix" })
+	if vim.v.shell_error == 0 then
+		return output:match("^([^\n]*)\n([^\n]*)")
+	end
+end
+
+---Whether `dir` is itself the root of a working tree.
+---@param dir string
+---@return boolean
+function M.is_checkout(dir)
+	local root = M.checkout_root(dir)
+	return root ~= nil and root == vim.uv.fs_realpath(dir)
+end
+
 ---Branch checked out in `checkout`, or the one being rebased while a rebase has HEAD detached. Nil for any other
 ---detached HEAD, including while `rebase_head` has yet to name the branch, and outside a repository.
 ---@param checkout string
@@ -622,6 +642,20 @@ function M.default_checkout(project)
 	end
 	local root = vim.fs.joinpath(dirs.projects, project)
 	return M.is_directory(root) and root or nil
+end
+
+---Working tree of `project`: that of its first default branch that has one, else the project directory when it is one.
+---@param project string
+---@return string?
+function M.default_working_tree(project)
+	for _, branch in ipairs(config.default_branches) do
+		local checkout = M.checkout(project, branch)
+		if M.is_checkout(checkout) then
+			return checkout
+		end
+	end
+	local root = vim.fs.joinpath(dirs.projects, project)
+	return M.is_checkout(root) and root or nil
 end
 
 local function checkouts(path, get_links)

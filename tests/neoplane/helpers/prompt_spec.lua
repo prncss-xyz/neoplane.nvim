@@ -7,6 +7,7 @@ local T = MiniTest.new_set({
 			child.lua([[
 				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 				vim.notify = function() end
+				require("neoplane.config").default_branches = { "main" }
 				function stub_cwd(fields)
 					package.loaded["neoplane.terms.artifacts.cwd"] = vim.tbl_extend("keep", fields, {
 						context_dir = function() return nil end,
@@ -168,11 +169,11 @@ T["writes nothing when the input term is cancelled"] = function()
 	assert.same(true, child.lua_get("result"))
 end
 
-T["creates a task from the submitted draft in an input term scoped to the task root"] = function()
+T["creates a task from the submitted draft in an input term titled after the task directory"] = function()
 	child.lua([[
 		stub_cwd({})
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		vim.fn.writefile({ "---", "remote: owner/repo", "---" }, artifacts .. "/project/index.md")
 		target = artifacts .. "/project/scope/sub"
@@ -186,7 +187,7 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 		local terms = require("neoplane.terms")
 		local input = terms.input
 		terms.input = function(opts)
-			seen = { cwd = opts.cwd, prompt = opts.prompt }
+			seen = opts.prompt
 			return input(opts)
 		end
 		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, target, "/root"))
@@ -195,7 +196,7 @@ T["creates a task from the submitted draft in an input term scoped to the task r
 	child.type_keys("do it", "<C-CR>")
 	eventually([[created ~= nil]])
 
-	assert.same({ cwd = "/root", prompt = "Task  ·  owner/repo  ·  scope/sub" }, child.lua_get("seen"))
+	assert.same("Task  ·  owner/repo  ·  scope/sub", child.lua_get("seen"))
 	assert.same({
 		contents = "do it",
 		target = child.lua_get("target"),
@@ -211,7 +212,7 @@ local function create_from_selection(keys, status)
 		local status = ...
 		stub_cwd({})
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		package.loaded["neoplane.harness"] = {
 			create_task = function(contents, _, _, on_finish)
@@ -333,7 +334,7 @@ for name, case in pairs({
 			local status = ...
 			stub_cwd({})
 			local artifacts = vim.fn.tempname()
-			require("neoplane.config").dirs = { artifacts = artifacts }
+			require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 			vim.fn.mkdir(artifacts .. "/project", "p")
 			package.loaded["neoplane.harness"] = { create_task = function() error("no task must be created") end }
 			package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
@@ -375,7 +376,7 @@ T["changes task scope from the input term"] = function()
 	child.lua([[
 		stub_cwd({})
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.fn.mkdir(artifacts .. "/project/existing", "p")
 		package.loaded["neoplane.harness"] = {
 			create_task = function(_, target) created = target end,
@@ -407,7 +408,7 @@ T["a scope change while status is being picked only applies to a later submissio
 		stub_cwd({})
 		local artifacts = vim.fn.tempname()
 		local target = artifacts .. "/project/misc"
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.fn.mkdir(artifacts .. "/project/other", "p")
 		package.loaded["neoplane.terms"] = { input = function(opts) input = opts end }
 		package.loaded["neoplane.harness"] = {
@@ -433,7 +434,7 @@ T["submits a task to an existing scope named like the new scope option"] = funct
 	child.lua([[
 		stub_cwd({})
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.fn.mkdir(artifacts .. "/project/New scope…", "p")
 		package.loaded["neoplane.harness"] = {
 			create_task = function(_, target) created = target end,
@@ -454,7 +455,7 @@ T["cancelling scope selection creates no directory"] = function()
 	child.lua([[
 		stub_cwd({})
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.ui.select = function(items, _, cb) cb(items[#items], #items) end
 		vim.ui.input = function(_, cb) cb(nil) end
 		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc", "/root"))
@@ -474,7 +475,7 @@ T["creates a task from a visual selection without an input term"] = function()
 		package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready", "draft" } end }
 		vim.ui.select = function(items, _, cb) cb(items[1]) end
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected text" })
 		vim.cmd.normal({ "V", bang = true })
 		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc", "/root"))
@@ -488,7 +489,7 @@ end
 T["deletes the original selection only after successful task creation"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		source = vim.api.nvim_get_current_buf()
 		vim.api.nvim_buf_set_lines(source, 0, -1, false, { "first", "selected", "last" })
 		vim.api.nvim_win_set_cursor(0, { 2, 0 })
@@ -560,7 +561,7 @@ end
 T["preserves virtual columns when deleting a block selection"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.o.virtualedit = "all"
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
 		package.loaded["neoplane.harness"] = {
@@ -583,7 +584,7 @@ end
 T["custom input preserves virtual columns from visual marks"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.o.virtualedit = "all"
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
 		package.loaded["neoplane.harness"] = {
@@ -602,7 +603,7 @@ end
 T["preserves swapped virtual block endpoints with block-only virtual editing"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.o.virtualedit = "block"
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "abcdefgh", "ab" })
 		package.loaded["neoplane.harness"] = {
@@ -625,7 +626,7 @@ end
 T["keeps a changed source buffer after successful task creation"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected" })
 		package.loaded["neoplane.harness"] = {
 			create_task = function(_, _, _, callback) complete = callback end,
@@ -691,7 +692,7 @@ end
 T["warns when the source buffer is unloaded before task creation succeeds"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		source = vim.api.nvim_get_current_buf()
 		vim.api.nvim_buf_set_lines(source, 0, -1, false, { "selected" })
 		package.loaded["neoplane.harness"] = {
@@ -712,7 +713,7 @@ end
 T["create_task accepts a custom input supplying a visual selection"] = function()
 	child.lua([[
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "selected", "other" })
 		vim.cmd.normal({ "V\27", bang = true })
 		package.loaded["neoplane.harness"] = {
@@ -730,7 +731,7 @@ T["create_task with a status does not ask for one"] = function()
 	child.lua([[
 		stub_cwd({})
 		artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		vim.fn.writefile({ "---", "remote: owner/repo", "---" }, artifacts .. "/project/index.md")
 		package.loaded["neoplane.harness"] = {
@@ -1132,7 +1133,7 @@ local function create_task_from_selection(select_implementation, ...)
 		local lines, select_implementation = ...
 		stub_cwd({})
 		local artifacts = vim.fn.tempname()
-		require("neoplane.config").dirs = { artifacts = artifacts }
+		require("neoplane.config").dirs = { artifacts = artifacts, projects = artifacts .. "-projects" }
 		vim.fn.mkdir(artifacts .. "/project", "p")
 		package.loaded["neoplane.harness"] = {
 			create_task = function(contents, _, _, finish)
@@ -1381,6 +1382,112 @@ for name, change in pairs({
 				child.lua_get("vim.log.levels.WARN"),
 			},
 		}, child.lua_get("notified"))
+	end
+end
+
+---Create a task input term filing into `project` while a file of another checkout is open, after `setup` made the
+---checkouts of `project`. Type a draft, move it to another scope and submit it.
+---@param setup string
+local function task_input(setup)
+	child.lua(
+		[[
+		local setup = ...
+		root = vim.fn.tempname()
+		vim.fn.mkdir(root, "p")
+		root = vim.uv.fs_realpath(root)
+		vim.env.HOME = root .. "/home"
+		vim.fn.mkdir(vim.env.HOME, "p")
+		vim.env.GIT_AUTHOR_NAME, vim.env.GIT_AUTHOR_EMAIL = "test", "test@example.com"
+		vim.env.GIT_COMMITTER_NAME, vim.env.GIT_COMMITTER_EMAIL = "test", "test@example.com"
+		function git(...)
+			local output = vim.fn.system({ "git", ... })
+			assert(vim.v.shell_error == 0, output)
+		end
+		require("neoplane.config").dirs = { projects = root .. "/projects", artifacts = root .. "/artifacts" }
+		require("neoplane.config").default_branches = { "main", "master" }
+		project = root .. "/projects/filing"
+		target = root .. "/artifacts/filing/misc"
+		vim.fn.mkdir(target, "p")
+		load(setup)()
+		local opening = root .. "/projects/opening/main"
+		git("init", "-b", "main", opening)
+		vim.cmd.cd(opening)
+		vim.cmd.edit(opening .. "/file.lua")
+		package.loaded["neoplane.harness"] = {
+			create_task = function(contents, directory, _, finish)
+				created = { contents = contents, directory = directory }
+				finish(true)
+			end,
+		}
+		vim.ui.select = function(items, _, pick)
+			pick(items[#items], #items)
+		end
+		vim.ui.input = function(_, pick)
+			pick("moved")
+		end
+		local terms = require("neoplane.terms")
+		local input = terms.input
+		terms.input = function(opts)
+			item = input(opts)
+			return item
+		end
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, target, opening, "ready"))
+	]],
+		{ setup }
+	)
+	wait_input()
+	child.lua([[opened_cwd = item.cwd]])
+	child.type_keys("the draft", "<Esc>", "<C-s>")
+	eventually([[vim.wo.winbar:find("moved", 1, true) ~= nil]])
+	child.lua([[scoped_cwd = item.cwd]])
+	child.type_keys("<C-CR>")
+	eventually([[created ~= nil]])
+	assert.same(child.lua_get("root .. '/artifacts/filing/moved'"), child.lua_get("created.directory"))
+	assert.same("the draft", child.lua_get("created.contents"))
+	assert.same(child.lua_get("opened_cwd"), child.lua_get("scoped_cwd"))
+	return child.lua_get("opened_cwd")
+end
+
+local function clone_bare_container()
+	return [[
+		git("init", "-b", "main", root .. "/origin")
+		git("-C", root .. "/origin", "commit", "--allow-empty", "-m", "init")
+		git("clone", "--bare", root .. "/origin", project .. "/.git")
+	]]
+end
+
+for name, case in pairs({
+	["its default checkout"] = {
+		[[
+			git("init", "-b", "master", project .. "/master")
+			vim.fn.mkdir(project .. "/other", "p")
+		]],
+		"project .. '/master'",
+	},
+	["its first configured default checkout"] = {
+		[[
+			git("init", "-b", "main", project .. "/main")
+			git("init", "-b", "master", project .. "/master")
+		]],
+		"project .. '/main'",
+	},
+	["its direct repository"] = { [[git("init", "-b", "main", project)]], "project" },
+	["its repository holding ordinary default branch folders"] = {
+		[[
+			git("init", "-b", "trunk", project)
+			vim.fn.mkdir(project .. "/main", "p")
+			vim.fn.mkdir(project .. "/master", "p")
+		]],
+		"project",
+	},
+	["HOME when it has no directory"] = { "", "vim.env.HOME" },
+	["HOME when its directory is empty"] = { [[vim.fn.mkdir(project, "p")]], "vim.env.HOME" },
+	["HOME when its default branch has no checkout"] = { clone_bare_container(), "vim.env.HOME" },
+}) do
+	T["a task input term runs in the filing project at " .. name .. " and keeps it across scopes"] = function()
+		local cwd = task_input(case[1])
+
+		assert.same(child.lua_get(case[2]), cwd)
 	end
 end
 

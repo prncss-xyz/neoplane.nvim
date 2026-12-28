@@ -20,13 +20,15 @@ local ctx_by_cwd = {}
 
 local function get_ctx()
 	local bufnr = vim.api.nvim_win_get_buf(0)
-	local path = require("neoplane.put.path").display(vim.api.nvim_buf_get_name(bufnr))
+	local file = vim.api.nvim_buf_get_name(bufnr)
+	local path = require("neoplane.put.path").display(file)
 	local pos = vim.api.nvim_win_get_cursor(0)
 	local row = pos[1]
 	local col = pos[2]
 	return {
 		bufnr = bufnr,
 		path = path,
+		file = file,
 		row = row,
 		col = col + 1,
 	}

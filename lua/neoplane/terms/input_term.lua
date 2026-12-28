@@ -10,7 +10,8 @@ local hide_key = "q"
 
 ---@class neoplane.InputTermOpts
 ---@field prompt string shown as the input term's display name and in its winbar
----@field cwd? string used for query matching and term_panel grouping; defaults to HOME
+---@field cwd? string used for query matching and term_panel grouping; defaults to the checkout of the artifact file in the
+---current buffer, else the cwd of the current window
 ---@field actions? table<string, fun(set_prompt: fun(prompt: string))>
 ---@field on_submit fun(contents: string, finish?: fun(success: boolean)) receives the draft on Submit, never after Cancel
 ---@field deferred_submit? boolean wait for the submit callback to finish
@@ -25,6 +26,19 @@ local function winbar(prompt)
 		cancel_key,
 		hide_key
 	)
+end
+
+---@return string
+local function opening_cwd()
+	local artifact_cwd = require("neoplane.terms.artifacts.cwd")
+	local file = vim.api.nvim_buf_get_name(0)
+	if file ~= "" and artifact_cwd.contains(file) then
+		local checkout = artifact_cwd.context_dir()
+		if checkout and require("neoplane.terms.artifacts.paths").is_checkout(checkout) then
+			return checkout
+		end
+	end
+	return vim.fn.getcwd()
 end
 
 ---Create an input term item; it is not displayed until its `term:focus()` is called.
@@ -282,7 +296,7 @@ function M.create(opts, send)
 	item = {
 		key = "input",
 		display_name = opts.prompt,
-		cwd = opts.cwd or vim.env.HOME,
+		cwd = opts.cwd or opening_cwd(),
 		status = "idle",
 		term = term,
 	}

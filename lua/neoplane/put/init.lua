@@ -74,10 +74,19 @@ function M.capture(str)
 	return invocation
 end
 
-function M.expand(str, ctx, instance)
+local location_vars = { path = true, line = true, position = true }
+
+---@param locate? fun(ctx: table): table context of `{path}`, `{line}` and `{position}`, which is `ctx` when absent
+function M.expand(str, ctx, instance, locate)
+	local location
 	return (
 		string.gsub(str, "{([%a_][%w_]*)}", function(key)
-			return assert(vars[key], "unknown template variable: " .. key)(ctx, instance)
+			local var = assert(vars[key], "unknown template variable: " .. key)
+			if locate and location_vars[key] then
+				location = location or locate(ctx)
+				return var(location, instance)
+			end
+			return var(ctx, instance)
 		end)
 	)
 end
@@ -94,9 +103,20 @@ function M.expand_values(value, ctx)
 	return value
 end
 
-function M.template(str)
-	return function(query, instance)
-		return M.expand(str, query, instance)
+---Text of `str` for a term. Its locations name the file of `source`, as a term with a cwd reads it.
+---@param str string
+---@param source table? context when the text was sent; the context of the term when absent
+---@return fun(ctx: table, instance: table?): string
+function M.template(str, source)
+	return function(ctx, instance)
+		local function locate()
+			local from = source or ctx
+			if from.file == "" or from.file:match("^%a[%w+.-]*://") then
+				return from
+			end
+			return vim.tbl_extend("force", from, { path = path_utils.location(from.file, instance.cwd) })
+		end
+		return M.expand(str, ctx, instance, instance and instance.cwd and locate)
 	end
 end
 

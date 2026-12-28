@@ -823,21 +823,25 @@ function M.prepare(query)
 end
 
 local function prepare_put(arg)
-	local invocation
+	local invocation, source
 	if type(arg) == "string" then
 		local put = require("neoplane.put.init")
 		invocation = put.capture(arg)
-		arg = put.template(arg)
+		source = require("neoplane.terms.window").get_ctx()
+		arg = put.template(arg, source)
 	end
-	return invocation, arg
+	return invocation, arg, source
 end
 
-local function put(instance, invocation, arg)
+local function put(instance, invocation, arg, source)
 	if instance.status == "preparing" then
 		return
 	end
 	local ctx = instance.term.get_ctx and instance.term.get_ctx(invocation)
 		or require("neoplane.terms.window").get_ctx(invocation)
+	if not ctx and source and not instance.term.get_ctx then
+		ctx = vim.tbl_extend("error", source, invocation)
+	end
 	if ctx then
 		arg = arg(ctx, instance)
 	else
@@ -871,8 +875,8 @@ end
 ---Send `arg` to the term matching `query`, as resolved by `resolve_put_query`, starting it when there is none. With
 ---`opts.new`, send it to a new one.
 function M.put(query, arg, opts)
-	local invocation
-	invocation, arg = prepare_put(arg)
+	local invocation, source
+	invocation, arg, source = prepare_put(arg)
 	query = M.resolve_put_query(query, opts)
 	if opts and opts.new then
 		query = normalize_query(query)
@@ -880,12 +884,12 @@ function M.put(query, arg, opts)
 			local item = any_command(commands)
 				or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
 			make_item(item, function(instance)
-				put(instance, invocation, arg)
+				put(instance, invocation, arg, source)
 			end, query.instance_count, query.on_failure)
 		end, true)
 	end
 	with_query(query, function(instance)
-		put(instance, invocation, arg)
+		put(instance, invocation, arg, source)
 	end)
 end
 

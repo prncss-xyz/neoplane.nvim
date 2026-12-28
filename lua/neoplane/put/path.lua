@@ -4,12 +4,26 @@ local M = {}
 ---@return string
 function M.home_relative(path)
 	local home = vim.fs.normalize(vim.env.HOME)
-	path = vim.fs.normalize(path)
-	local relative = vim.fs.relpath(home, path)
-	if relative then
-		return relative == "." and "~" or "~/" .. relative
+	path = vim.fs.normalize(path, { expand_env = false })
+	if path == home or vim.startswith(path, home .. "/") then
+		return "~" .. path:sub(#home + 1)
 	end
 	return path
+end
+
+---Path of the source `file` for a term in `cwd`: relative to the checkout root when both are in the same checkout,
+---else absolute, with HOME spelled `~`.
+---@param file string absolute path, of a file that need not exist yet
+---@param cwd string
+---@return string
+function M.location(file, cwd)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local directory = assert(vim.iter(vim.fs.parents(file)):find(vim.uv.fs_stat))
+	local root, prefix = paths.checkout_root(directory)
+	if root and root == paths.checkout_root(cwd) then
+		return prefix .. file:sub(#directory + 1):gsub("^/", "")
+	end
+	return M.home_relative(file)
 end
 
 ---@param path string

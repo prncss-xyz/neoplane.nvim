@@ -20,6 +20,7 @@ local T = MiniTest.new_set({
 				require("neoplane").setup({
 					dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = vim.fs.joinpath(root, "artifacts") },
 					rooter_patterns = { ".git" },
+					default_branches = { "main" },
 					term_panel = { width = 40, keybindings = { ["<CR>"] = "focus", ["x"] = "kill" } },
 				})
 				terms = require("neoplane.terms")
@@ -146,11 +147,6 @@ T["opens in the host focused in insert mode with a markdown buffer and a winbar"
 		float = true,
 		winbar = " New 100%% task  ·  <C-CR> submit · <C-c> cancel · q hide",
 	}, child.lua_get("result"))
-end
-
-T["defaults its cwd to HOME"] = function()
-	child.lua([[item = terms.input({ prompt = "Task", on_submit = function() end })]])
-	assert.same(child.lua_get("vim.env.HOME"), child.lua_get("item.cwd"))
 end
 
 T["is listed in term_panel and the picker by its cwd"] = function()
@@ -343,6 +339,7 @@ T["put inserts the expanded text at the last cursor position by count and as lat
 	child.type_keys("ab", "<Esc>", "q")
 	eventually([[not shown_input()]])
 	child.lua([[
+		vim.fn.system({ "git", "init", dir })
 		vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
 		terms.put({ instance_count = item.instance_count }, "<{path}>")
 		local view = host.current()
@@ -616,9 +613,11 @@ for name, case in pairs({
 end
 
 ---Open `source.txt` with its cursor on line 2, column 3, and a running agent term, then an input term scoped to
----another directory, focused in normal mode.
+---another directory of the same checkout, focused in normal mode.
 local function open_input_after_agent()
 	child.lua([[
+		local output = vim.fn.system({ "git", "init", root })
+		assert(vim.v.shell_error == 0, output)
 		vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "first", "second" })
 		vim.bo.modified = false
@@ -646,9 +645,9 @@ end
 
 T["put from an input term sends the last file position to it"] = MiniTest.new_set({
 	parametrize = {
-		{ { tag = "agent" }, "{position}", { "a@source.txt:L2C:3 b" } },
+		{ { tag = "agent" }, "{position}", { "a@work/source.txt:L2C:3 b" } },
 		{ { tag = "agent" }, "{selection_contents}", { "asecond", "b" } },
-		{ {}, "{position}", { "a@source.txt:L2C:3 b" } },
+		{ {}, "{position}", { "a@work/source.txt:L2C:3 b" } },
 	},
 })
 
@@ -704,7 +703,7 @@ T["a prompt started from an input term is sent to it when the picker returns to 
 	]],
 		{ kind }
 	)
-	eventually([[lines(input_buffer)[1]:find("Explain @source.txt:L2C:3", 1, true) ~= nil]])
+	eventually([[lines(input_buffer)[1]:find("Explain @work/source.txt:L2C:3", 1, true) ~= nil]])
 end
 
 T["a prompt run directly from an input term is sent to it when the input returns to the file"] = function()
@@ -716,7 +715,7 @@ T["a prompt run directly from an input term is sent to it when the input returns
 		end
 		require("neoplane.prompts").run(require("neoplane.helpers.prompt").sender(), "Explain")
 	]])
-	eventually([[lines(input_buffer)[1]:find("Explain @source.txt:L2C:3", 1, true) ~= nil]])
+	eventually([[lines(input_buffer)[1]:find("Explain @work/source.txt:L2C:3", 1, true) ~= nil]])
 end
 
 T["a count typed before a prompt addresses it"] = MiniTest.new_set({ parametrize = { { false }, { true } } })
@@ -764,7 +763,7 @@ T["put from a file still sends to the agent while an input term and a terminal n
 		vim.api.nvim_set_current_win(source_window)
 		terms.put({ tag = "agent" }, "{position}")
 	]])
-	eventually([[table.concat(lines(agent_buffer), "\n"):find("@source.txt:L2C:3", 1, true) ~= nil]])
+	eventually([[table.concat(lines(agent_buffer), "\n"):find("@work/source.txt:L2C:3", 1, true) ~= nil]])
 	assert.same({ "ab" }, child.lua_get("lines(input_buffer)"))
 end
 
@@ -1274,6 +1273,87 @@ T["actions update the input prompt"] = function()
 	child.type_keys("<C-s>")
 	assert.same("Changed", child.lua_get("item.display_name"))
 	assert.same(true, child.lua_get([[vim.wo.winbar:find("Changed", 1, true) ~= nil]]))
+end
+
+---Open an input term without a cwd from the artifact file of `project`, in the window cwd `other`.
+local function input_from_artifact(setup)
+	child.lua(
+		[[
+		local setup = ...
+		vim.env.HOME = root .. "/home"
+		vim.fn.mkdir(vim.env.HOME, "p")
+		vim.env.GIT_AUTHOR_NAME, vim.env.GIT_AUTHOR_EMAIL = "test", "test@example.com"
+		vim.env.GIT_COMMITTER_NAME, vim.env.GIT_COMMITTER_EMAIL = "test", "test@example.com"
+		function git(...)
+			local output = vim.fn.system({ "git", ... })
+			assert(vim.v.shell_error == 0, output)
+		end
+		project = root .. "/projects/project"
+		artifact = root .. "/artifacts/project/misc/feature/task.md"
+		vim.fn.mkdir(vim.fs.dirname(artifact), "p")
+		vim.fn.writefile({ "body" }, artifact)
+		load(setup)()
+		vim.cmd.edit(artifact)
+		vim.cmd.lcd(other)
+		item = terms.input({ prompt = "Task", on_submit = function() end })
+		result = { cwd = item.cwd, project = project, host_cwd = vim.fn.getcwd() }
+	]],
+		{ setup }
+	)
+	return child.lua_get("result")
+end
+
+T["an input without a cwd takes the window cwd of the buffer it is opened from"] = function()
+	child.lua([[
+		vim.cmd.edit(vim.fs.joinpath(dir, "file.lua"))
+		vim.cmd.lcd(other)
+		item = terms.input({ prompt = "Task", on_submit = function() end })
+	]])
+
+	assert.same(child.lua_get("other"), child.lua_get("item.cwd"))
+end
+
+T["an input opened from an artifact takes its linked checkout"] = function()
+	local result = input_from_artifact([[
+		git("init", "-b", "main", project .. "/main")
+		git("-C", project .. "/main", "commit", "--allow-empty", "-m", "init")
+		git("-C", project .. "/main", "worktree", "add", "-b", "feature", project .. "/feature")
+		git("-C", project .. "/feature", "config", "--add", "branch.feature.neoterm-artifact-source", artifact)
+	]])
+
+	assert.same(result.project .. "/feature", result.cwd)
+	assert.same(child.lua_get("other"), result.host_cwd)
+end
+
+T["an input opened from an artifact takes its direct repository"] = function()
+	local result = input_from_artifact([[git("init", "-b", "main", project)]])
+
+	assert.same(result.project, result.cwd)
+end
+
+for name, setup in pairs({
+	["an empty project directory"] = [[vim.fn.mkdir(project, "p")]],
+	["a bare worktree container"] = [[git("init", "--bare", "-b", "main", project .. "/.git")]],
+	["a default branch directory that is not a checkout"] = [[vim.fn.mkdir(project .. "/main", "p")]],
+}) do
+	T["an input opened from an artifact with " .. name .. " takes the window cwd"] = function()
+		local result = input_from_artifact(setup)
+
+		assert.same(child.lua_get("other"), result.cwd)
+	end
+end
+
+T["an explicit cwd wins over the checkout of the artifact an input is opened from"] = function()
+	child.lua([[
+		local artifact = root .. "/artifacts/project/misc/feature/task.md"
+		vim.fn.mkdir(vim.fs.dirname(artifact), "p")
+		vim.fn.writefile({ "body" }, artifact)
+		vim.fn.system({ "git", "init", "-b", "main", root .. "/projects/project/main" })
+		vim.cmd.edit(artifact)
+		item = terms.input({ prompt = "Task", cwd = dir, on_submit = function() end })
+	]])
+
+	assert.same(child.lua_get("dir"), child.lua_get("item.cwd"))
 end
 
 return T
