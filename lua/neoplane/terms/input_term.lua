@@ -6,7 +6,7 @@ local window = require("neoplane.terms.window")
 
 local submit_key = "<C-CR>"
 local cancel_key = "<C-c>"
-local hide_keys = { "<Esc>", "q" }
+local hide_key = "q"
 
 ---@class neoplane.InputTermOpts
 ---@field prompt string shown as the input term's display name and in its winbar
@@ -23,14 +23,14 @@ local function winbar(prompt)
 		(prompt:gsub("%%", "%%%%")),
 		submit_key,
 		cancel_key,
-		table.concat(hide_keys, "/")
+		hide_key
 	)
 end
 
 ---Create an input term item; it is not displayed until its `term:focus()` is called.
----Submit wipes the buffer unless deferred submission is pending or fails; Cancel wipes it. Wiping sends the
----`detach` event; an unloaded buffer is wiped on the next tick, or once Neovim accepts changes again, while
----`:edit!` keeps the input term alive.
+---Submit always hides the input term. It wipes the buffer at once or, for a deferred submission, only when it
+---succeeds; Cancel wipes it. Wiping sends the `detach` event; an unloaded buffer is wiped on the next tick, or once
+---Neovim accepts changes again, while `:edit!` keeps the input term alive.
 ---@param opts neoplane.InputTermOpts
 ---@param send fun(event: table)
 ---@return table item
@@ -120,6 +120,7 @@ function M.create(opts, send)
 				teardown()
 				return opts.on_submit(contents)
 			end
+			view:close()
 			opts.on_submit(contents, function(success)
 				text_lock.run(function()
 					if ended then return end
@@ -241,11 +242,9 @@ function M.create(opts, send)
 		vim.cmd.stopinsert()
 		cancel()
 	end, { buffer = bufnr, silent = true, nowait = true })
-	for _, key in ipairs(hide_keys) do
-		vim.keymap.set("n", key, function()
-			view:close()
-		end, { buffer = bufnr, silent = true, nowait = true })
-	end
+	vim.keymap.set("n", hide_key, function()
+		view:close()
+	end, { buffer = bufnr, silent = true, nowait = true })
 
 	for key, action in pairs(opts.actions or {}) do
 		vim.keymap.set({ "n", "i" }, key, function()

@@ -91,6 +91,7 @@ end
 ---The input a prompt reads from: the visual selection when there is one, else what `read` asks for.
 ---It calls `continuation(contents, delete_selection, finish)`; `delete_selection` is nil without a selection, and
 ---otherwise deletes the text of `contents` from its buffer.
+---A blank draft never reaches `continuation`: when `read` supplies `finish`, `on_blank` is called and the submission fails.
 local function input_for_current_mode()
 	local selection = selected_text()
 	if selection and vim.trim(selection) == "" then
@@ -98,7 +99,7 @@ local function input_for_current_mode()
 	end
 	local delete_selection = selection and track_selection()
 
-	return function(prompt, continuation, read)
+	return function(prompt, continuation, read, on_blank)
 		if selection then
 			continuation(selection, delete_selection)
 			return
@@ -107,6 +108,9 @@ local function input_for_current_mode()
 			if input ~= nil and vim.trim(input) ~= "" then
 				continuation(input, nil, finish)
 			elseif finish then
+				if on_blank then
+					on_blank()
+				end
 				finish(false)
 			end
 		end)

@@ -93,7 +93,7 @@ Running a step from a markdown source file sets its `step` frontmatter entry to 
 
 A new task that is not created from a task panel row first asks for its scope among the scopes of all projects, offering those of the current checkout first. A task folder of that checkout is offered as its scope, and a project itself as its `misc` scope.
 
-When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The task creation skill creates a missing scope when it files the task. If creation cannot be confirmed, the input remains available for editing and retrying. When `create_task(true)` uses a visual selection, it deletes that selection with the black-hole register only after creation is confirmed. If the lines it is on change before then, or its buffer is closed or is not modifiable, the selection is left alone and a warning is shown.
+When creating a task in an input term, press `<C-s>` to choose an existing scope or name a new one. The task creation skill creates a missing scope when it files the task. Submitting hides the input term. If you submit a blank text or dismiss the status picker, no task is created: the input stays hidden with its draft kept, and a warning says so. If creation cannot be confirmed, the input stays hidden, and [showing it again](#task-actions) lets you edit and retry. When `create_task(true)` uses a visual selection, it deletes that selection with the black-hole register only after creation is confirmed. If the lines it is on change before then, or its buffer is closed or is not modifiable, the selection is left alone and a warning is shown.
 
 ### Default agent
 
@@ -496,7 +496,7 @@ The task file of the current buffer is that buffer when it is a task file, else 
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").block_task(), "Block")` | Selects any task and asks for a block reason, named after its first line. |
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").unblock_task(), "Unblock")` | Selects any task and one of its block reasons, then asks for the text of the unblock marker. |
 
-These texts are typed in an input term, a terminal-like window holding a markdown buffer. `<C-CR>` or `:w` submits it and `<C-c>` cancels it. In normal mode, `<Esc>` or `q` hides it, keeping the text. It is then listed like a [terminal](#terminals), so `toggle({ cwd = require("neoplane.terms.get_query_fn").any })` shows it again as long as it is the last one used. Its directory is the checkout when creating a task, and the directory of the task when blocking or unblocking one.
+These texts are typed in an input term, a terminal-like window holding a markdown buffer. `<C-CR>` or `:w` submits it and `<C-c>` cancels it. Submitting hides it. Only the input of a new task is kept after that, until its creation is confirmed; submitting any other text, such as a block or unblock reason, discards its input term. In normal mode, `q` hides it, keeping the text. While an input term is kept and hidden, it is listed like a [terminal](#terminals), so `toggle({ cwd = require("neoplane.terms.get_query_fn").any })` shows it again as long as it is the last one used. Its directory is the checkout when creating a task, and the directory of the task when blocking or unblocking one.
 
 ### Merge queue
 

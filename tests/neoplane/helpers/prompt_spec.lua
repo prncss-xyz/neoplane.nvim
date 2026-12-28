@@ -287,10 +287,11 @@ T["headless launch and verification failures preserve the input buffer for retry
 		require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(false, target, "/root", "ready"))
 	]])
 	wait_input()
+	child.lua([[buf = shown_input_view().bufnr]])
 	child.type_keys("first", "<CR>", "second", "<C-CR>")
 	eventually([[notified and notified:find("process launch failed", 1, true)]])
 	child.lua([[
-		buf = shown_input_view().bufnr
+		assert(not shown_input_view())
 		assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modifiable)
 		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "first", "second" }))
 		vim.api.nvim_buf_set_lines(buf, 1, 2, false, { "edited" })
@@ -320,6 +321,54 @@ T["headless launch and verification failures preserve the input buffer for retry
 		wait_for(function() return not vim.api.nvim_buf_is_valid(buf) end)
 		assert(vim.deep_equal(vim.fn.readfile(target .. "/skill filed/task.md"), { "---", "status: ready", "---", "", "filed by skill" }))
 	]])
+end
+
+for name, case in pairs({
+	["the draft is blank"] = { draft = "  ", status = "ready" },
+	["the status picker is dismissed"] = { draft = "do it" },
+}) do
+	T["a submitted task input stays hidden and notifies when " .. name] = function()
+		child.lua(
+			[[
+			local status = ...
+			stub_cwd({})
+			local artifacts = vim.fn.tempname()
+			require("neoplane.config").dirs = { artifacts = artifacts }
+			vim.fn.mkdir(artifacts .. "/project", "p")
+			package.loaded["neoplane.harness"] = { create_task = function() error("no task must be created") end }
+			package.loaded["neoplane.helpers.frontmatter"] = { statuses = function() return { "ready" } end }
+			vim.ui.select = function(_, _, cb) cb(nil) end
+			notified = {}
+			vim.notify = function(message, level) table.insert(notified, { message, level }) end
+			require("neoplane.prompts").run(
+				require("neoplane.helpers.prompt").create_task(false, artifacts .. "/project/misc", "/root", status)
+			)
+		]],
+			{ case.status }
+		)
+		wait_input()
+		child.lua([[buf = shown_input_view().bufnr]])
+		child.type_keys(case.draft, "<C-CR>")
+		eventually([[#notified > 0]])
+		child.lua([[
+			next_tick()
+			result = {
+				notified = notified,
+				hidden = shown_input_view() == nil,
+				draft = vim.api.nvim_buf_get_lines(buf, 0, -1, false),
+				modifiable = vim.bo[buf].modifiable,
+			}
+			require("neoplane.terms").toggle({ cwd = require("neoplane.terms.get_query_fn").any })
+			result.listed = shown_input_view() ~= nil and shown_input_view().bufnr == buf
+		]])
+		assert.same({
+			notified = { { "The task was not created: the draft is kept", child.lua_get("vim.log.levels.WARN") } },
+			hidden = true,
+			draft = { case.draft },
+			modifiable = true,
+			listed = true,
+		}, child.lua_get("result"))
+	end
 end
 
 T["changes task scope from the input term"] = function()

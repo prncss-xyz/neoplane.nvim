@@ -29,6 +29,10 @@ local function task_title(prompt, target)
 	return string.format("%s  ·  %s  ·  %s", prompt or "Task", paths.github_repo(project), scope)
 end
 
+local function notify_not_created()
+	vim.notify("The task was not created: the draft is kept", vim.log.levels.WARN)
+end
+
 ---The `input` passes its continuation a function that deletes the selection, or `true` for the last visual selection.
 ---@param remove boolean? Delete the unchanged visual selection after the task has been created.
 ---@param directory string? Task directory; selected when absent.
@@ -64,7 +68,10 @@ function M.create_task(remove, directory, project_root, status)
 				local frontmatter = require("neoplane.helpers.frontmatter")
 				vim.ui.select(frontmatter.statuses(), { prompt = "Select task status" }, function(selected_status)
 					if selected_status == nil then
-						if finish then finish(false) end
+						if finish then
+							notify_not_created()
+							finish(false)
+						end
 						return
 					end
 					create(selected_status)
@@ -82,7 +89,7 @@ function M.create_task(remove, directory, project_root, status)
 						set_prompt(task_title(prompt, target))
 					end)
 				end,
-			}, true))
+			}, true), notify_not_created)
 		end
 
 		if directory then

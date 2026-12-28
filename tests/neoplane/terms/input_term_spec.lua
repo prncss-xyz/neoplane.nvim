@@ -144,7 +144,7 @@ T["opens in the host focused in insert mode with a markdown buffer and a winbar"
 		buftype = "acwrite",
 		bufhidden = "hide",
 		float = true,
-		winbar = " New 100%% task  ·  <C-CR> submit · <C-c> cancel · <Esc>/q hide",
+		winbar = " New 100%% task  ·  <C-CR> submit · <C-c> cancel · q hide",
 	}, child.lua_get("result"))
 end
 
@@ -226,9 +226,10 @@ T["keeps the draft across hide and show by key, toggle, count, picker and term_p
 		result.by_count = lines(buf)
 	]])
 	child.type_keys("<Esc>")
-	eventually([[not shown_input()]])
 	child.lua([[
-		result.hidden_by_esc = not shown_input()
+		next_tick()
+		result.shown_after_esc = shown_input()
+		host.hide()
 		terms.toggle({ instance_count = item.instance_count })
 		result.shown_by_toggle = shown_input()
 		terms.toggle({ instance_count = item.instance_count })
@@ -258,7 +259,7 @@ T["keeps the draft across hide and show by key, toggle, count, picker and term_p
 	assert.same({
 		hidden_by_q = true,
 		by_count = { "hello" },
-		hidden_by_esc = true,
+		shown_after_esc = true,
 		shown_by_toggle = true,
 		hidden_by_toggle = true,
 		by_picker = { "hello" },
@@ -677,7 +678,7 @@ T["submit hands the draft to the caller once and ends the input term"] = functio
 	}, child.lua_get("result"))
 end
 
-T["deferred submission survives hiding and ignores completion after cancellation"] = function()
+T["deferred submission hides the input and ignores completion after cancellation"] = function()
 	child.lua([[
 		item = open_input({ deferred_submit = true, on_submit = function(contents, callback)
 			table.insert(submitted, contents)
@@ -685,19 +686,24 @@ T["deferred submission survives hiding and ignores completion after cancellation
 		end })
 	]])
 	wait_insert()
+	child.lua([[buf = host.current().bufnr]])
 	child.type_keys("draft", "<C-CR>")
 	eventually([[finish ~= nil]])
 	child.lua([[
-		buf = host.current().bufnr
 		assert(not vim.bo[buf].modifiable)
-		item.term:toggle()
 		assert(not shown_input())
+		assert(listed(item))
+		item.term:toggle()
+		assert(shown_input())
+		item.term:toggle()
 		finish(false)
+		assert(not shown_input())
 		assert(vim.bo[buf].modifiable and vim.deep_equal(lines(buf), { "draft" }))
 		item.term:focus()
 		finish = nil
 		vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
 		wait_for(function() return finish ~= nil end)
+		assert(not shown_input())
 		item.term:kill()
 		finish(false)
 		finish(true)
@@ -739,7 +745,7 @@ T["submits after a callback waited while a buffer detached"] = function()
 	assert.same({ "draft" }, child.lua_get("submitted"))
 end
 
-T["a deferred submission that succeeds while a buffer detaches closes the input afterwards"] = function()
+T["a deferred submission that succeeds while a buffer detaches ends the input afterwards"] = function()
 	child.lua([[
 		item = open_input({ deferred_submit = true, on_submit = function(_, callback) finish = callback end })
 	]])
