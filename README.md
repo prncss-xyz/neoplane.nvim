@@ -184,7 +184,7 @@ require("neoplane.terms.artifacts.auto").start()
 
 - `rooter.on_buf_enter()` changes the working directory to the root of the entered file, see `rooter_patterns` below. It calls `on_zone` when the zone changes.
 - `win_history.on_win_enter()` records the visited windows, which decides which file window is the last one.
-- `auto.start()` starts watching the tasks and enables the step-level `auto` triggers. Until it is called, these triggers never fire.
+- `auto.start()` starts watching tasks and enables the step-level `auto` triggers. Until it is called, these triggers never fire. In the default `off` mode, startup discovery reads tasks, checkouts and the merge queue asynchronously. It can fire ready presence triggers but does not start merges or advance tasks. The lock-owning session alone can dispatch those triggers or update the merge queue; lock acquisition and the final ownership checks still use small synchronous reads.
 
 Reading and writing frontmatter uses the `lyaml` Lua module when it is installed, or else the `yq` command. The project pickers and `toggle_index_file` need [snacks.nvim](https://github.com/folke/snacks.nvim), and the `{hunk}` placeholder needs [gitsigns.nvim](https://github.com/lewis6991/gitsigns.nvim).
 
@@ -406,6 +406,8 @@ steps = {
 - `tag = "rebase"` rebases the task worktree onto the local branch named by `onto`. It requires `fork = "required"`. The default agent [resolves conflicts](#conflicts), and the output term stays after the end unless `exit_policy` says otherwise.
 
 Strings anywhere in `command` can use these placeholders, and a function in place of any value receives them as a table, except `branch`. `{target}` raises an error in a step without targets, `{branch}` on a detached HEAD outside the rebase of a branch, and `{source_branch}` when none of `default_branches` is a local branch; the error keeps the whole step menu from opening. Any other placeholder without a value is left as it is.
+
+During startup discovery, the first resolution of `vars.source_branch` inside a command function uses a snapshot taken before the function runs. An explicit `{source_branch}` in its return value is resolved again after it returns. Manual commands retain their live lookup behavior.
 
 | Placeholder | Value |
 | --- | --- |

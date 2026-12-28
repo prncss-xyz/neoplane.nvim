@@ -50,6 +50,33 @@ T["tasks fork unless their task.md sets fork: false"] = function()
 	]])
 end
 
+T["project index yields while the projects directory is being read"] = function()
+	child.lua([[
+		local root = package.loaded["neoplane.config"].dirs.projects
+		local main = root .. "/sample/main"
+		vim.fn.mkdir(main .. "/.git", "p")
+		local scandir = vim.uv.fs_scandir
+		local release
+		vim.uv.fs_scandir = function(path, callback)
+			if path == root then
+				assert(type(callback) == "function", "projects directory was read synchronously")
+				release = function() scandir(path, callback) end
+				return
+			end
+			return scandir(path, callback)
+		end
+		assert(tasks.projects() == nil)
+		assert(vim.wait(3000, function() return release ~= nil end))
+		local ran
+		vim.schedule(function() ran = true end)
+		assert(vim.wait(3000, function() return ran end))
+		assert(tasks.projects() == nil)
+		release()
+		assert(vim.wait(3000, function() return tasks.projects() ~= nil end))
+		assert(tasks.projects().checkouts[1].path == main)
+	]])
+end
+
 T["project index retains scanned branches and identifies linked checkouts"] = function()
 	child.lua([[
 		local root = package.loaded["neoplane.config"].dirs.projects

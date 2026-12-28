@@ -1,3 +1,4 @@
+local discovery = require("neoplane.helpers.discovery")
 local M = {}
 
 local root
@@ -84,37 +85,6 @@ local function explicit_dependencies(text)
 	return result
 end
 
-local function read_file(path, callback)
-	vim.uv.fs_open(
-		path,
-		"r",
-		438,
-		vim.schedule_wrap(function(open_error, fd)
-			if open_error or not fd then
-				return callback("")
-			end
-			vim.uv.fs_fstat(
-				fd,
-				vim.schedule_wrap(function(stat_error, stat)
-					if stat_error or not stat then
-						vim.uv.fs_close(fd)
-						return callback("")
-					end
-					vim.uv.fs_read(
-						fd,
-						stat.size,
-						0,
-						vim.schedule_wrap(function(read_error, data)
-							vim.uv.fs_close(fd)
-							callback(read_error and "" or data or "")
-						end)
-					)
-				end)
-			)
-		end)
-	)
-end
-
 local function notify_listeners()
 	for listener in pairs(listeners) do
 		local ok, err = pcall(listener)
@@ -141,55 +111,41 @@ local function watch(target, dir)
 	end
 end
 
-local function first_line(path)
-	local file = io.open(path, "r")
-	if not file then
-		return nil
-	end
-	local line = file:read("*l")
-	file:close()
-	return line
-end
-
 local function relative_to(directory, path)
 	return vim.fs.abspath(path:sub(1, 1) == "/" and path or vim.fs.joinpath(directory, path))
 end
 
 local function git_directory(path)
 	local directory = vim.fs.joinpath(path, ".git")
-	local stat = vim.uv.fs_stat(directory)
+	local stat = discovery.stat(directory)
 	if not stat then
 		return nil
 	end
 	if stat.type == "file" then
-		local target = (first_line(directory) or ""):match("^gitdir: (.+)$")
+		local target = (discovery.read(directory) or ""):match("^gitdir: ([^\r\n]+)")
 		if not target then
 			return nil
 		end
 		directory = relative_to(path, target)
 	end
-	local common = first_line(vim.fs.joinpath(directory, "commondir"))
+	local common = (discovery.read(vim.fs.joinpath(directory, "commondir")) or ""):match("^[^\r\n]+")
 	if common then
 		directory = relative_to(directory, common)
 	end
-	return vim.uv.fs_realpath(directory) or vim.fs.normalize(directory)
+	return discovery.realpath(directory) or vim.fs.normalize(directory)
 end
 
-local function finish_rebuild(id, next_watchers, next_files, candidates)
-	if id ~= generation then
-		return
-	end
+local function scan_projects(next_watchers)
 	local branches = {}
 	local checkouts = {}
-	local project_directories = {}
 	local config = require("neoplane.config")
 	local project_root = config.dirs.projects
 	if config.tasks.forked then
 		assert(project_root, "Projects directory is not configured")
 	end
-	local function checkout(path, watch)
-		if watch then
-			table.insert(project_directories, { path = path, file = ".git" })
+	local function checkout(path, watch_git)
+		if watch_git then
+			watch(next_watchers, { path = path, file = ".git" })
 		end
 		local git_dir = git_directory(path)
 		if git_dir then
@@ -197,9 +153,9 @@ local function finish_rebuild(id, next_watchers, next_files, candidates)
 		end
 	end
 	if project_root then
-		local handle = vim.uv.fs_scandir(project_root)
+		watch(next_watchers, { path = project_root })
+		local handle = discovery.scandir(project_root)
 		if handle then
-			table.insert(project_directories, project_root)
 			checkout(project_root)
 			while true do
 				local project, kind = vim.uv.fs_scandir_next(handle)
@@ -208,10 +164,10 @@ local function finish_rebuild(id, next_watchers, next_files, candidates)
 				end
 				if kind == "directory" then
 					local directory = vim.fs.joinpath(project_root, project)
-					table.insert(project_directories, directory)
+					watch(next_watchers, { path = directory })
 					checkout(directory)
 					branches[project] = {}
-					for branch, branch_kind in vim.fs.dir(directory) do
+					for branch, branch_kind in discovery.dir(directory) do
 						if branch_kind == "directory" then
 							branches[project][branch] = true
 							if branch ~= ".git" then
@@ -226,6 +182,33 @@ local function finish_rebuild(id, next_watchers, next_files, candidates)
 	table.sort(checkouts, function(left, right)
 		return left.path < right.path
 	end)
+	return { branches = branches, checkouts = checkouts }
+end
+
+local function scan_task_context(next_watchers, candidates)
+	local next_projects = scan_projects(next_watchers)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local forked = {}
+	for _, candidate in ipairs(candidates) do
+		local branches = next_projects.branches[candidate.project]
+		if branches then
+			local branch = paths.source(candidate.path).branch
+			forked[candidate] = not paths.is_default(branch) and branches[branch] == true
+		end
+	end
+	local dependency_root = vim.fs.abspath(root)
+	while not discovery.stat(vim.fs.joinpath(dependency_root, ".git")) do
+		local parent = vim.fs.dirname(dependency_root)
+		if not parent or parent == dependency_root then
+			dependency_root = root
+			break
+		end
+		dependency_root = parent
+	end
+	return { projects = next_projects, forked = forked, dependency_root = dependency_root }
+end
+
+local function finish_rebuild(id, next_watchers, next_files, candidates, context)
 	local next_tasks = {}
 	local pending = #candidates
 	local function complete()
@@ -249,7 +232,6 @@ local function finish_rebuild(id, next_watchers, next_files, candidates)
 				task.logical_status = "ERROR:DUPLICATE"
 			end
 		end
-		local project_root = vim.fs.root(root, ".git") or root
 		local by_path = {}
 		for _, task in ipairs(next_tasks) do
 			by_path[vim.fs.normalize(task.path)] = task
@@ -263,7 +245,7 @@ local function finish_rebuild(id, next_watchers, next_files, candidates)
 			elseif name:match("^/") then
 				path = name
 			elseif not name:match("^%.") then
-				path = vim.fs.joinpath(project_root, name)
+				path = vim.fs.joinpath(context.dependency_root, name)
 			end
 			local dependency = path and by_path[vim.fs.normalize(path)]
 			return dependency and { dependency } or {}
@@ -327,10 +309,7 @@ local function finish_rebuild(id, next_watchers, next_files, candidates)
 		end
 		tasks = next_tasks
 		files = next_files
-		projects = { branches = branches, checkouts = checkouts }
-		for _, dir in ipairs(project_directories) do
-			watch(next_watchers, type(dir) == "table" and dir or { path = dir })
-		end
+		projects = context.projects
 		stop_watchers()
 		watchers = next_watchers
 		rebuilding = false
@@ -352,20 +331,15 @@ local function finish_rebuild(id, next_watchers, next_files, candidates)
 	end
 
 	for _, candidate in ipairs(candidates) do
-		read_file(candidate.path, function(text)
+		discovery.read_file(candidate.path, function(data)
+			local text = data or ""
 			if id ~= generation then
 				return
-			end
-			local forked = false
-			if branches[candidate.project] then
-				local paths = require("neoplane.terms.artifacts.paths")
-				local branch = paths.source(candidate.path).branch
-				forked = not paths.is_default(branch) and branches[candidate.project][branch] == true
 			end
 			candidate.status = require("neoplane.terms.artifacts.statuses").resolve(
 				explicit_field(text, "status") or require("neoplane.config").tasks.default_status,
 				candidate.present,
-				forked
+				context.forked[candidate] == true
 			)
 			candidate.block_reasons =
 				require("neoplane.terms.artifacts.blocks").reasons(candidate.block_present or candidate.present)
@@ -396,7 +370,19 @@ local function rebuild()
 	local function done()
 		pending = pending - 1
 		if pending == 0 then
-			finish_rebuild(id, next_watchers, next_files, candidates)
+			discovery.run(function()
+				return scan_task_context(next_watchers, candidates)
+			end, function()
+				return id == generation
+			end, function(ok, result)
+				if id ~= generation then
+					return
+				end
+				if not ok then
+					error(result, 0)
+				end
+				finish_rebuild(id, next_watchers, next_files, candidates, result)
+			end)
 		end
 	end
 
@@ -638,6 +624,10 @@ end
 ---@param name string
 ---@return string?
 function M.field(task, name)
+	if discovery.is_async() then
+		local text = discovery.read(task)
+		return text and explicit_field(text .. "\n", name) or nil
+	end
 	if vim.fn.filereadable(task) == 0 then
 		return nil
 	end

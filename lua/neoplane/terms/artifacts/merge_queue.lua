@@ -1,3 +1,4 @@
+local discovery = require("neoplane.helpers.discovery")
 local M = {}
 local text_lock = require("neoplane.helpers.text_lock")
 
@@ -53,30 +54,21 @@ function M.settings()
 	}
 end
 
----Whether the task at `task_path` is in the merge queue: a folder task whose folder has `mergeable.txt` and no
----`merged.txt` on disk. Flat tasks are never queued. `mergeable.txt` holds the commit hash to merge; only the
----machine whose task worktree has that commit checked out merges it.
----@param task_path string
----@return boolean
-function M.is_queued(task_path)
-	local folder = vim.fs.dirname(task_path)
-	return vim.fs.basename(task_path) == "task.md"
-		and vim.uv.fs_stat(vim.fs.joinpath(folder, "mergeable.txt")) ~= nil
-		and vim.uv.fs_stat(vim.fs.joinpath(folder, "merged.txt")) == nil
-end
-
-function M.blocks_writable(project)
-	for _, entry in pairs(running) do
-		if entry.project == project then
-			return true
-		end
+-- Runs on a libuv worker during startup; it must not use editor state or captured locals.
+local function has_queued_merge(root, recursive)
+	local function has_marker(dir)
+		return vim.uv.fs_stat(vim.fs.joinpath(dir, "mergeable.txt")) ~= nil
+			and vim.uv.fs_stat(vim.fs.joinpath(dir, "merged.txt")) == nil
+	end
+	if not recursive then
+		return has_marker(root)
 	end
 	local function visit(dir)
 		local handle = vim.uv.fs_scandir(dir)
 		if not handle then
 			return false
 		end
-		if vim.uv.fs_stat(vim.fs.joinpath(dir, "task.md")) and M.is_queued(vim.fs.joinpath(dir, "task.md")) then
+		if vim.uv.fs_stat(vim.fs.joinpath(dir, "task.md")) and has_marker(dir) then
 			return true
 		end
 		while true do
@@ -89,7 +81,41 @@ function M.blocks_writable(project)
 			end
 		end
 	end
-	return visit(vim.fs.joinpath(require("neoplane.config").dirs.artifacts, project))
+	return visit(root)
+end
+
+local marker_revision = 0
+
+---Publish a mergeable marker and invalidate worker scans waiting to dispatch in this session.
+function M.write_mergeable(path, hash)
+	assert(vim.fn.writefile({ hash }, path) == 0, "Failed to write " .. path)
+	marker_revision = marker_revision + 1
+end
+
+function M.marker_revision()
+	return marker_revision
+end
+
+---Whether the task at `task_path` is in the merge queue: a folder task whose folder has `mergeable.txt` and no
+---`merged.txt` on disk. Flat tasks are never queued. `mergeable.txt` holds the commit hash to merge; only the
+---machine whose task worktree has that commit checked out merges it.
+---@param task_path string
+function M.is_queued(task_path)
+	return vim.fs.basename(task_path) == "task.md" and discovery.walk(has_queued_merge, vim.fs.dirname(task_path), false)
+end
+
+function M.has_running_merge(project)
+	for _, entry in pairs(running) do
+		if entry.project == project then
+			return true
+		end
+	end
+	return false
+end
+
+function M.blocks_writable(project)
+	return M.has_running_merge(project)
+		or discovery.walk(has_queued_merge, vim.fs.joinpath(require("neoplane.config").dirs.artifacts, project), true)
 end
 
 local function older(left, right)
@@ -164,7 +190,7 @@ function M.subscribe(listener)
 end
 
 local function stamp(path)
-	local stat = vim.uv.fs_stat(vim.fs.joinpath(vim.fs.dirname(path), "mergeable.txt"))
+	local stat = discovery.stat(vim.fs.joinpath(vim.fs.dirname(path), "mergeable.txt"))
 	return stat and { sec = stat.mtime.sec, nsec = stat.mtime.nsec }
 end
 
@@ -224,18 +250,32 @@ local function resolve_target(task)
 	local paths = require("neoplane.terms.artifacts.paths")
 	local git = require("neoplane.git")
 	local identity = paths.source(task.path)
+	local mtime = stamp(task.path)
+	if discovery.is_async() and not mtime then
+		return nil
+	end
 	local entry = {
 		task = task,
 		path = task.path,
 		project = task.project,
 		branch = identity.branch,
-		mtime = assert(stamp(task.path), "mergeable.txt disappeared for " .. task.path),
+		mtime = assert(mtime, "mergeable.txt disappeared for " .. task.path),
 	}
 	entry.cwd = paths.checkout(task.project, entry.branch)
 	if identity.default or not require("neoplane.terms.artifacts.tasks").fork(task.path) then
 		return entry, "the task does not fork"
 	end
-	local wanted = vim.trim(vim.fn.readfile(vim.fs.joinpath(task.cwd, "mergeable.txt"))[1] or "")
+	local marker = vim.fs.joinpath(task.cwd, "mergeable.txt")
+	local wanted
+	if discovery.is_async() then
+		local text = discovery.read(marker)
+		if not text then
+			return nil
+		end
+		wanted = vim.trim(text:match("^[^\n]*"))
+	else
+		wanted = vim.trim(vim.fn.readfile(marker)[1] or "")
+	end
 	if not is_hash(wanted) then
 		return entry, "mergeable.txt does not hold a commit hash: " .. wanted
 	end
@@ -267,30 +307,42 @@ local function resolve_target(task)
 end
 
 local function entries_for(tasks)
-	local entries = {}
-	elsewhere = {}
+	local entries, next_elsewhere, problems, obsolete = {}, {}, {}, {}
+	local async = discovery.is_async()
+	if not async then
+		elsewhere = next_elsewhere
+	end
 	for _, task in ipairs(tasks) do
 		if not running[task.path] and M.is_queued(task.path) then
 			local entry, problem, absent = resolve_target(task)
-			if absent then
-				elsewhere[entry.path] = absent
-			else
-				if problem and not is_skipped(entry) then
-					skip(entry, problem)
+			if entry and absent then
+				next_elsewhere[entry.path] = absent
+			elseif entry then
+				local already_skipped = is_skipped(entry)
+				if problem and not already_skipped then
+					if async then
+						table.insert(problems, { entry = entry, reason = problem })
+					else
+						skip(entry, problem)
+					end
 				end
-				entry.status = is_skipped(entry) and "skipped" or nil
+				entry.status = (problem or already_skipped) and "skipped" or nil
 				table.insert(entries, entry)
 			end
 		end
 	end
 	vim.list_extend(entries, vim.tbl_values(running))
-	for path, key in pairs(skipped) do
+	for path, key in pairs(async and vim.deepcopy(skipped) or skipped) do
 		local mtime = stamp(path)
 		if not mtime or stamp_key(mtime) ~= key then
-			skipped[path] = nil
+			if async then
+				obsolete[path] = key
+			else
+				skipped[path] = nil
+			end
 		end
 	end
-	return entries
+	return entries, next_elsewhere, problems, obsolete
 end
 
 local function fail(entry, reason)
@@ -409,7 +461,8 @@ end
 ---every `merge.poll_interval`. While Neovim refuses changes, nothing starts: see `M.is_waiting_for_lock`.
 ---@param tasks table[] indexed tasks
 ---@param processing boolean
-function M.evaluate(tasks, processing)
+---@param still_leading? fun(): boolean recheck the lease before publishing async discovery
+function M.evaluate(tasks, processing, still_leading)
 	local settings = M.settings()
 	local dirty = {}
 	local function is_dirty(path)
@@ -419,7 +472,9 @@ function M.evaluate(tasks, processing)
 		return dirty[path]
 	end
 	local previous = elsewhere
-	local result = M.schedule(entries_for(tasks), settings.max_parallel, function(entry)
+	local async = discovery.is_async()
+	local entries, next_elsewhere, problems, obsolete = entries_for(tasks)
+	local result = M.schedule(entries, settings.max_parallel, function(entry)
 		if entry.rebasing then
 			return "rebasing " .. entry.rebasing
 		end
@@ -429,20 +484,39 @@ function M.evaluate(tasks, processing)
 			end
 		end
 	end)
-	local starting = processing and result.start or {}
-	if #starting > 0 and text_lock.is_locked() then
-		starting = {}
-		wait_for_lock()
-	end
-	local changed = not vim.deep_equal(held, result.held) or not vim.deep_equal(previous, elsewhere) or #starting > 0
-	held = result.held
-	for _, entry in ipairs(starting) do
-		launch(entry, settings)
-	end
-	poll(settings.poll_interval)
-	if changed then
-		notify_listeners()
-	end
+	discovery.on_main(function()
+		if still_leading and not still_leading() then
+			return
+		end
+		if async then
+			elsewhere = next_elsewhere
+		end
+		for path, key in pairs(obsolete) do
+			if skipped[path] == key then
+				skipped[path] = nil
+			end
+		end
+		for _, problem in ipairs(problems) do
+			local entry = problem.entry
+			if not is_skipped(entry) then
+				skip(entry, problem.reason)
+			end
+		end
+		local starting = processing and result.start or {}
+		if #starting > 0 and text_lock.is_locked() then
+			starting = {}
+			wait_for_lock()
+		end
+		local changed = not vim.deep_equal(held, result.held) or not vim.deep_equal(previous, elsewhere) or #starting > 0
+		held = result.held
+		for _, entry in ipairs(starting) do
+			launch(entry, settings)
+		end
+		poll(settings.poll_interval)
+		if changed then
+			notify_listeners()
+		end
+	end)
 end
 
 ---Merge queue state of the indexed `task`, or nil when it is not queued. Only the instance holding the auto lock

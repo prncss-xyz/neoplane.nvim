@@ -818,6 +818,25 @@ T["checkout scans reuse git queries and refresh between scans"] = function()
 	]])
 end
 
+T["link_cache forgets one checkout or every checkout without tracking writes"] = function()
+	child.lua([[
+		local first, second = checkout("first"), checkout("second")
+		local first_source, second_source = source("first/task.md"), source("second/task.md")
+		local links = paths.link_cache()
+		assert(vim.deep_equal({ links.get(first) }, { {}, {} }))
+		assert(vim.deep_equal({ links.get(second) }, { {}, {} }))
+		paths.link(first, vim.fs.dirname(first_source), first_source)
+		paths.link(second, vim.fs.dirname(second_source), second_source)
+		assert(vim.deep_equal({ links.get(first) }, { {}, {} }))
+		links.forget(first)
+		assert(vim.deep_equal({ links.get(first) }, { { first_source }, {} }))
+		assert(vim.deep_equal({ links.get(second) }, { {}, {} }))
+		links.forget()
+		assert(vim.deep_equal({ links.get(first) }, { { first_source }, {} }))
+		assert(vim.deep_equal({ links.get(second) }, { { second_source }, {} }))
+	]])
+end
+
 T["a terminal buffer resolves to its terminal directory"] = function()
 	child.lua([[
 		local dir = vim.fs.joinpath(root, "zone")

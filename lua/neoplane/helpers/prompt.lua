@@ -250,7 +250,7 @@ function M.mark_mergeable(task)
 				return
 			end
 			vim.fn.mkdir(directory, "p")
-			assert(vim.fn.writefile({ hash }, path) == 0, "Failed to write " .. path)
+			require("neoplane.terms.artifacts.merge_queue").write_mergeable(path, hash)
 			vim.notify("Created " .. path, vim.log.levels.INFO)
 		end
 	)

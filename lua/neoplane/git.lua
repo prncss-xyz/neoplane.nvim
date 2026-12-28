@@ -1,3 +1,4 @@
+local discovery = require("neoplane.helpers.discovery")
 local M = {}
 
 local config = require("neoplane.config")
@@ -1094,8 +1095,8 @@ end
 ---@return string|nil
 function M.default_branch_ref(cwd)
 	for _, branch in ipairs(config.default_branches) do
-		vim.fn.system({ "git", "-C", cwd, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
-		if vim.v.shell_error == 0 then
+		local _, code = discovery.system({ "git", "-C", cwd, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
+		if code == 0 then
 			return branch
 		end
 	end
@@ -1107,8 +1108,8 @@ end
 ---@return string? path
 ---@return string[] detached
 local function checked_out(cwd, branch)
-	local output = vim.fn.systemlist({ "git", "-C", cwd, "worktree", "list", "--porcelain" })
-	assert(vim.v.shell_error == 0, "Cannot list worktrees of " .. cwd)
+	local output, code = discovery.systemlist({ "git", "-C", cwd, "worktree", "list", "--porcelain" })
+	assert(code == 0, "Cannot list worktrees of " .. cwd)
 	local path, worktree
 	local detached = {}
 	for _, line in ipairs(output) do
@@ -1123,7 +1124,7 @@ local function checked_out(cwd, branch)
 end
 
 local function unnamed_apply_rebase(cwd)
-	local subject = vim.fn.system({
+	local subject, code = discovery.system({
 		"git",
 		"-C",
 		cwd,
@@ -1135,7 +1136,7 @@ local function unnamed_apply_rebase(cwd)
 		"HEAD",
 		"--",
 	})
-	local starting = vim.v.shell_error == 0 and vim.startswith(subject, "rebase (start): checkout ")
+	local starting = code == 0 and vim.startswith(subject, "rebase (start): checkout ")
 	return paths.in_apply_rebase(cwd) or starting
 end
 
@@ -1171,8 +1172,8 @@ end
 ---@param path string
 ---@return string
 function M.head(path)
-	local output = vim.fn.system({ "git", "-C", path, "rev-parse", "HEAD" })
-	assert(vim.v.shell_error == 0, "Cannot read HEAD of " .. path)
+	local output, code = discovery.system({ "git", "-C", path, "rev-parse", "HEAD" })
+	assert(code == 0, "Cannot read HEAD of " .. path)
 	return vim.trim(output)
 end
 
@@ -1180,8 +1181,8 @@ end
 ---@param path string
 ---@return boolean
 function M.dirty(path)
-	local output = vim.fn.system({ "git", "-C", path, "status", "--porcelain" })
-	assert(vim.v.shell_error == 0, "Cannot read the status of " .. path)
+	local output, code = discovery.system({ "git", "-C", path, "status", "--porcelain" })
+	assert(code == 0, "Cannot read the status of " .. path)
 	return output ~= ""
 end
 

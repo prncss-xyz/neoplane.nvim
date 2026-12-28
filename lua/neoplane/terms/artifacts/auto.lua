@@ -1,6 +1,11 @@
+local discovery = require("neoplane.helpers.discovery")
 local M = {}
 
 local started = false
+local startup_check
+local startup_checked = false
+---A completed presence trigger is true; a partial one records its last dispatched variant index.
+---@type table<string, true|integer>
 local fired = {}
 
 ---Task files auto mode no longer selects in this session.
@@ -62,24 +67,49 @@ local function lock_path()
 	return vim.fs.joinpath(vim.fn.stdpath("state"), "neoterm-auto.lock")
 end
 
-local function holder(path)
+local lock_pid_bytes = 32
+
+local function decode_lock_pid(data)
+	return tonumber(data) or 0
+end
+
+local function live_holder(path)
 	local fd = vim.uv.fs_open(path, "r", 420)
 	if not fd then
 		return nil
 	end
-	local data = vim.uv.fs_read(fd, 32, 0)
+	local data = vim.uv.fs_read(fd, lock_pid_bytes, 0)
 	vim.uv.fs_close(fd)
-	return tonumber(data) or 0
+	return decode_lock_pid(data)
+end
+
+local function owns_lock()
+	return live_holder(lock_path()) == vim.uv.os_getpid()
+end
+
+local function read_holder(path)
+	local data, opened = discovery.read(path, lock_pid_bytes)
+	if opened then
+		return decode_lock_pid(data)
+	end
+end
+
+local function owned_by_other(current, pid)
+	return current and current > 0 and current ~= pid and require("neoplane.helpers.process_alive")(current)
 end
 
 local function acquire()
 	local path = lock_path()
 	local pid = vim.uv.os_getpid()
-	local current = holder(path)
+	if discovery.is_async() and owned_by_other(read_holder(path), pid) then
+		return false
+	end
+	-- Never acquire or remove a lock based on the asynchronous observation.
+	local current = live_holder(path)
 	if current == pid then
 		return true
 	end
-	if current and current > 0 and require("neoplane.helpers.process_alive")(current) then
+	if owned_by_other(current, pid) then
 		return false
 	end
 	if current then
@@ -90,12 +120,12 @@ local function acquire()
 	assert(vim.fn.writefile({ tostring(pid) }, temporary) == 0, "Could not write auto lock: " .. temporary)
 	vim.uv.fs_link(temporary, path)
 	vim.uv.fs_unlink(temporary)
-	return holder(path) == pid
+	return live_holder(path) == pid
 end
 
 function M.release()
 	local path = lock_path()
-	if holder(path) == vim.uv.os_getpid() then
+	if live_holder(path) == vim.uv.os_getpid() then
 		vim.uv.fs_unlink(path)
 	end
 end
@@ -143,10 +173,101 @@ local function ready_source(step, task)
 	end
 end
 
-local function trigger(step, task, source, launch)
-	local checkouts = require("neoplane.terms.artifacts.paths").checkouts(source)
+local function presence_key(task, step)
+	return task.path .. "\0" .. step.name
+end
+
+local function check_presence(task)
+	return not task.flat and not task.blocked
+end
+
+---Record lost readiness before yielding, even if this snapshot never finishes discovery.
+local function reconcile_fired(tasks, steps)
+	if next(fired) == nil then
+		return
+	end
+	local retained = {}
+	for _, task in ipairs(tasks) do
+		if check_presence(task) then
+			for _, step in ipairs(steps) do
+				local key = presence_key(task, step)
+				if fired[key] and ready_source(step, task) then
+					retained[key] = fired[key]
+				end
+			end
+		end
+	end
+	fired = retained
+end
+
+local function checkout_lookup(async)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local branches, sources = {}, {}
+	local function current_branch(checkout)
+		-- A link written through an alias can follow a branch switch in any checkout of this project.
+		local revision = async and paths.link_revision(paths.project(checkout)) or nil
+		local entry = branches[checkout]
+		if not entry or entry.revision ~= revision then
+			entry = { branch = paths.current_branch(checkout), revision = revision }
+			branches[checkout] = entry
+		end
+		return entry.branch
+	end
+	local resolve = paths.checkout_resolver(current_branch, async)
+	return {
+		current_branch = current_branch,
+		checkouts = function(source, revision)
+			local entry = sources[source]
+			if not entry or entry.revision ~= revision then
+				entry = { checkouts = resolve(source), revision = revision }
+				sources[source] = entry
+			end
+			return entry.checkouts
+		end,
+	}
+end
+
+local function writable(step)
+	return step.fork == "fork" or step.fork == "required"
+end
+
+---@return "handled"|"unavailable"|"deferred"|"retry_links", integer? undispatched_variant
+local function trigger(step, task, source, launch, lookup, first_variant, dispatch)
+	local paths = require("neoplane.terms.artifacts.paths")
+	local async = discovery.is_async()
+	local function link_revision()
+		return async and paths.link_revision(task.project) or nil
+	end
+	local function checkout_context(revision)
+		local checkouts = lookup.checkouts(source, revision)
+		local branch = async and #checkouts == 1 and lookup.current_branch(checkouts[1]) or nil
+		return checkouts, branch
+	end
+	local revision = link_revision()
+	local checkouts, branch = checkout_context(revision)
+	if revision ~= link_revision() then
+		return "retry_links", first_variant
+	end
+	local function revalidate_checkouts()
+		for _ = 1, 2 do
+			local latest = link_revision()
+			if revision == latest then
+				return nil
+			end
+			local current, current_branch = checkout_context(latest)
+			if latest == link_revision() then
+				if branch ~= current_branch or not vim.deep_equal(checkouts, current) then
+					return "retry_links"
+				end
+				revision = latest
+				return nil
+			end
+		end
+		return "deferred"
+	end
 	if #checkouts ~= 1 then
-		vim.notify(
+		discovery.on_main(
+			vim.notify,
 			string.format(
 				"Auto step %s skipped for %s: expected one checkout, found %d%s",
 				step.name,
@@ -156,11 +277,45 @@ local function trigger(step, task, source, launch)
 			),
 			vim.log.levels.WARN
 		)
-		return
+		return "handled"
 	end
 	local cwd = checkouts[1]
 	local commands = require("neoplane.terms.artifacts.commands")
-	for _, definition in ipairs(commands.for_file({ cwd = cwd, file = source, steps = { step }, executables = false })) do
+	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
+	local blocked_by_merge
+	local ok, definitions = pcall(commands.for_file, {
+		cwd = cwd,
+		file = source,
+		steps = { step },
+		executables = false,
+		first_variant = first_variant,
+		current_branch = async and function()
+			return branch
+		end or lookup.current_branch,
+		checkouts = function()
+			return checkouts
+		end,
+		blocks_writable = function(project)
+			blocked_by_merge = merge_queue.blocks_writable(project)
+			return blocked_by_merge
+		end,
+	})
+	if async and blocked_by_merge then
+		return "deferred"
+	end
+	-- A build error from a superseded checkout does not consume the trigger.
+	local link_outcome = revalidate_checkouts()
+	if link_outcome then
+		return link_outcome, first_variant
+	end
+	if not ok then
+		error(definitions, 0)
+	end
+	if #definitions == 0 then
+		return "unavailable"
+	end
+	for offset, definition in ipairs(definitions) do
+		local variant = first_variant + offset - 1
 		definition.confirm = false
 		definition.hidden = true
 		definition.auto_step = true
@@ -168,8 +323,29 @@ local function trigger(step, task, source, launch)
 			definition.auto_launch = launch
 			launch.terminal = commands.has_terminal(definition)
 		end
-		commands.run(definition)
+		local outcome
+		for _ = 1, 2 do
+			link_outcome = revalidate_checkouts()
+			if link_outcome then
+				return link_outcome, variant
+			end
+			local marker_revision
+			if async and writable(step) then
+				marker_revision = merge_queue.marker_revision()
+				if merge_queue.blocks_writable(task.project) then
+					return "deferred"
+				end
+			end
+			outcome = discovery.on_main(dispatch, commands.run, definition, variant, marker_revision, revision)
+			if outcome ~= "recheck" then
+				break
+			end
+		end
+		if outcome ~= "dispatched" then
+			return "deferred"
+		end
 	end
+	return "handled"
 end
 
 local function positive_integer_option(name, default)
@@ -198,11 +374,13 @@ local function process_merges(tasks)
 	local leading
 	if processing then
 		leading = acquire()
+	elseif discovery.is_async() then
+		leading = read_holder(lock_path()) == vim.uv.os_getpid()
 	else
-		leading = holder(lock_path()) == vim.uv.os_getpid()
+		leading = owns_lock()
 	end
 	if leading then
-		merge_queue.evaluate(tasks, processing and not isolation)
+		merge_queue.evaluate(tasks, processing and not isolation, discovery.is_async() and owns_lock or nil)
 	end
 end
 
@@ -212,11 +390,15 @@ end
 ---and starts in task order once a slot frees.
 ---A writable step refused because its project has a queued or running merge keeps its fired mark as it was.
 ---@param tasks table[] indexed tasks
-function M.check(tasks)
+local function check(tasks)
 	if fresh_barrier or exiting() then
 		return
 	end
 	local steps = auto_steps()
+	local async = discovery.is_async()
+	if async then
+		reconcile_fired(tasks, steps)
+	end
 	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
 	local leading = #steps > 0 and acquire()
 	local limit = positive_integer_option("max_parallel_auto_steps", 4)
@@ -227,12 +409,12 @@ function M.check(tasks)
 		return precedes(left.parts, right.parts)
 	end)
 	local next_fired = {}
+	local lookup
 	for _, task in ipairs(ordered) do
-		if not task.flat and not task.blocked then
-			local queued = merge_queue.blocks_writable(task.project)
+		if check_presence(task) then
 			for _, step in ipairs(steps) do
 				local source = ready_source(step, task)
-				local key = task.path .. "\0" .. step.name
+				local key = presence_key(task, step)
 				if
 					source
 					and (
@@ -243,36 +425,86 @@ function M.check(tasks)
 					)
 				then
 					next_fired[key] = fired[key]
-				elseif source and queued and (step.fork == "fork" or step.fork == "required") then
+				elseif source and fired[key] ~= true and writable(step) and merge_queue.blocks_writable(task.project) then
 					next_fired[key] = fired[key]
 				elseif source then
-					local due = leading and not fired[key]
-					if not (due and active.auto_step_count() >= limit) then
-						next_fired[key] = true
-						if due then
-							local launch
-							if mode == "isolate" then
-								launch = {
-									path = task.path,
-									project = task.project,
-									step = step.name,
-									presence = true,
-									starting = true,
-								}
-								isolation = launch
-								launches[launch] = {}
-							end
-							local ok, err = pcall(trigger, step, task, source, launch)
-							if launch then
-								launch.starting = false
-								settle(launch)
-							end
-							if not ok then
-								vim.notify(
-									string.format("Auto step %s failed for %s: %s", step.name, task.cwd, err),
-									vim.log.levels.ERROR
+					local progress = fired[key]
+					local partial = type(progress) == "number"
+					if not leading or progress == true then
+						next_fired[key] = progress or true
+					elseif partial or active.auto_step_count() < limit then
+						local launch
+						if mode == "isolate" then
+							launch = {
+								path = task.path,
+								project = task.project,
+								step = step.name,
+								presence = true,
+								starting = true,
+							}
+							isolation = launch
+							launches[launch] = {}
+						end
+						local function dispatch(run, definition, index, marker_revision, link_revision)
+							if
+								async
+								and (
+									not owns_lock()
+									or (writable(step) and merge_queue.has_running_merge(task.project))
+									or (index == 1 and active.auto_step_count() >= limit)
 								)
+							then
+								return "deferred"
 							end
+							if link_revision and link_revision ~= require("neoplane.terms.artifacts.paths").link_revision(task.project) then
+								return "recheck"
+							end
+							if marker_revision and marker_revision ~= merge_queue.marker_revision() then
+								return "recheck"
+							end
+							-- A callback may publish a new snapshot before this reader resumes.
+							if async or partial then
+								fired[key] = index
+							end
+							run(definition)
+							return "dispatched"
+						end
+						lookup = lookup or checkout_lookup(async)
+						local first_variant = partial and progress + 1 or 1
+						local ok, result, retried_variant
+						while true do
+							local undispatched_variant
+							ok, result, undispatched_variant = pcall(trigger, step, task, source, launch, lookup, first_variant, dispatch)
+							if not ok or result ~= "retry_links" then
+								break
+							end
+							-- Retry once at this offset; a later check can continue after the last dispatch.
+							if retried_variant == undispatched_variant then
+								result = "deferred"
+								break
+							end
+							retried_variant = undispatched_variant
+							first_variant = undispatched_variant
+						end
+						if not ok or result ~= "unavailable" then
+							-- Templates and dispatch can change checkout state for later triggers.
+							lookup = nil
+						end
+						if launch then
+							launch.starting = false
+							settle(launch)
+						end
+						if not ok then
+							discovery.on_main(
+								vim.notify,
+								string.format("Auto step %s failed for %s: %s", step.name, task.cwd, result),
+								vim.log.levels.ERROR
+							)
+						end
+						if ok and result == "deferred" then
+							next_fired[key] = fired[key]
+						else
+							next_fired[key] = true
 						end
 					end
 				end
@@ -284,16 +516,54 @@ function M.check(tasks)
 		return
 	end
 	process_merges(tasks)
-	advance()
+	discovery.on_main(advance)
+end
+
+---Check a supplied task snapshot now, independently of the startup scan.
+function M.check(tasks)
+	startup_check = nil
+	startup_checked = started
+	return check(tasks)
+end
+
+local function check_at_startup(tasks)
+	if startup_check and startup_check.tasks == tasks then
+		startup_check.again = true
+		return
+	end
+	local scan = { tasks = tasks }
+	startup_check = scan
+	discovery.run(function()
+		check(tasks)
+	end, function()
+		return startup_check == scan and not fresh_barrier and not exiting() and mode == "off"
+	end, function(ok, err)
+		if startup_check ~= scan then
+			return
+		end
+		startup_check = nil
+		if ok == nil then
+			return
+		end
+		startup_checked = not (ok and scan.again)
+		if not ok then
+			vim.notify("Startup task discovery failed: " .. tostring(err), vim.log.levels.ERROR)
+		elseif scan.again then
+			M.wake()
+		end
+	end)
 end
 
 ---Reconsider everything `M.check` does for the indexed tasks, without the presence-based steps before `M.start`.
 function M.wake()
-	if fresh_barrier then
+	if fresh_barrier or exiting() then
 		return
 	end
 	local tasks = require("neoplane.terms.artifacts.tasks").get()
 	if started then
+		if not startup_checked and mode == "off" then
+			return check_at_startup(tasks)
+		end
 		return M.check(tasks)
 	end
 	process_merges(tasks)
@@ -358,7 +628,7 @@ end
 local function step_selector()
 	local paths = require("neoplane.terms.artifacts.paths")
 	local commands = require("neoplane.terms.artifacts.commands")
-	local branches = {}
+	local lookup = checkout_lookup()
 	local queued_projects = {}
 	local function blocks_writable(project)
 		if queued_projects[project] == nil then
@@ -366,15 +636,6 @@ local function step_selector()
 		end
 		return queued_projects[project]
 	end
-	local function current_branch(checkout)
-		local cached = branches[checkout]
-		if cached == nil then
-			cached = { paths.current_branch(checkout) }
-			branches[checkout] = cached
-		end
-		return cached[1]
-	end
-	local resolve = paths.checkout_resolver(current_branch)
 	local validated = false
 	local function auto_step(task)
 		if dismissed[task.path] or paused(task) or settled(task) then
@@ -391,13 +652,13 @@ local function step_selector()
 				file = auto_file(task, step),
 				step = step,
 				variant = (step.variants or {})[1],
-				current_branch = current_branch,
-				checkouts = resolve,
+				current_branch = lookup.current_branch,
+				checkouts = lookup.checkouts,
 				blocks_writable = blocks_writable,
 			})
 		end)
 	end
-	return { select = auto_step, resolve = resolve }
+	return { select = auto_step, resolve = lookup.checkouts }
 end
 
 ---@param accepts? fun(task: table): boolean leaves a task out before its step is looked up, which reads Git
@@ -765,6 +1026,9 @@ end
 function M.auto_trigger_next()
 	pick("Auto mode: ", { "off", "merge", "project", "scope", "max", "isolate" }, function(choice)
 		local leaving_isolate = mode == "isolate" and choice == "off"
+		if choice ~= mode then
+			startup_check = nil
+		end
 		mode = choice
 		return leaving_isolate
 	end)

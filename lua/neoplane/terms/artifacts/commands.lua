@@ -1,3 +1,4 @@
+local discovery = require("neoplane.helpers.discovery")
 local config = require("neoplane.config")
 local dirs = config.dirs
 local paths = require("neoplane.terms.artifacts.paths")
@@ -39,9 +40,43 @@ local function resolve_command(command, source, target, step, name, variant, cwd
 		variant = variant,
 		message = not paths.source(source).default and paths.commit_message(source) or nil,
 	}
+	local async = discovery.is_async()
+	local callback_ref
+	local function read_source_branch()
+		return require("neoplane.git").default_branch_ref(cwd)
+	end
+	local function resolve_source_branch()
+		local branch
+		if callback_ref then
+			if not callback_ref[1] then
+				error(callback_ref[2], 0)
+			end
+			branch = callback_ref[2]
+		else
+			branch = read_source_branch()
+		end
+		vars.source_branch = assert(branch, "Cannot determine default branch")
+		return vars.source_branch
+	end
+	local function apply_function(template)
+		if not async or rawget(vars, "source_branch") ~= nil then
+			return discovery.on_main(M.apply_template, template, vars)
+		end
+		local ref = table.pack(pcall(read_source_branch))
+		return discovery.on_main(function()
+			-- Only a callback that reads this ref adds it to vars. Unused probes cannot escape the callback.
+			callback_ref = ref
+			local ok, result = pcall(M.apply_template, template, vars)
+			callback_ref = nil
+			if not ok then
+				error(result, 0)
+			end
+			return result
+		end)
+	end
 	local function resolve(value)
 		if type(value) == "function" then
-			return resolve(M.apply_template(value, vars))
+			return resolve(apply_function(value))
 		end
 		if type(value) == "table" then
 			local result = {}
@@ -60,15 +95,14 @@ local function resolve_command(command, source, target, step, name, variant, cwd
 			vars.branch = assert(paths.current_branch(cwd), "Cannot determine current branch")
 		end
 		if value:find("{source_branch}", 1, true) then
-			vars.source_branch =
-				assert(require("neoplane.git").default_branch_ref(cwd), "Cannot determine default branch")
+			resolve_source_branch()
 		end
 		return M.apply_template(value, vars)
 	end
 	setmetatable(vars, {
 		__index = function(_, key)
 			if key == "source_branch" then
-				return resolve("{source_branch}")
+				return resolve_source_branch()
 			end
 		end,
 	})
@@ -278,7 +312,7 @@ local function context(opts)
 	local project = relative and paths.project(cwd) or nil
 	local source = vim.fs.abspath(opts.file)
 	local artifact_dir = project and vim.fs.joinpath(dirs.artifacts, project) or nil
-	if artifact_dir == nil or vim.fs.relpath(artifact_dir, source) == nil or vim.fn.filereadable(source) == 0 then
+	if artifact_dir == nil or vim.fs.relpath(artifact_dir, source) == nil or not discovery.readable(source) then
 		return nil
 	end
 	local branch = current_branch(cwd)
@@ -309,7 +343,7 @@ local function available_step(configured_step, ctx, ignore_targets)
 		if step_matches_source({ source = name, target = step.target }, source) then
 			candidate = source
 		end
-		if vim.fn.filereadable(candidate) == 1 then
+		if discovery.readable(candidate) then
 			step.source = name
 			selected_source = candidate
 		end
@@ -318,7 +352,7 @@ local function available_step(configured_step, ctx, ignore_targets)
 	local blocked = false
 	if not ignore_targets then
 		for _, name in ipairs(targets) do
-			blocked = blocked or vim.fn.filereadable(vim.fs.joinpath(vim.fs.dirname(source), name)) == 1
+			blocked = blocked or discovery.readable(vim.fs.joinpath(vim.fs.dirname(source), name))
 		end
 	end
 	step.target = targets[1]
@@ -327,6 +361,7 @@ local function available_step(configured_step, ctx, ignore_targets)
 	end
 end
 
+---Build definitions for a file. For a single presence step, `first_variant` skips variants already dispatched.
 function M.for_file(opts)
 	local definitions = {}
 	local ctx = context(opts)
@@ -336,8 +371,10 @@ function M.for_file(opts)
 	for _, configured_step in ipairs(opts.steps or {}) do
 		local step, selected_source = available_step(configured_step, ctx)
 		if step then
-			for _, variant in ipairs(step.variants or { false }) do
-				table.insert(definitions, definition(step, selected_source, ctx.cwd, variant or nil))
+			for index, variant in ipairs(step.variants or { false }) do
+				if index >= (opts.first_variant or 1) then
+					table.insert(definitions, definition(step, selected_source, ctx.cwd, variant or nil))
+				end
 			end
 		end
 	end

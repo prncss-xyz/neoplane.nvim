@@ -1,3 +1,4 @@
+local discovery = require("neoplane.helpers.discovery")
 local config = require("neoplane.config")
 local dirs = config.dirs
 local M = {}
@@ -24,7 +25,7 @@ end
 
 local function location_key(path)
 	path = vim.fs.normalize(vim.fs.abspath(path))
-	return vim.uv.fs_realpath(path) or path
+	return discovery.realpath(path) or path
 end
 
 local function unique_locations(paths)
@@ -42,7 +43,7 @@ local function unique_locations(paths)
 end
 
 function M.is_directory(path)
-	local stat = vim.uv.fs_stat(path)
+	local stat = discovery.stat(path)
 	return stat ~= nil and stat.type == "directory"
 end
 
@@ -124,7 +125,7 @@ end
 ---@param checkout string
 ---@return string?
 function M.rebase_head(checkout)
-	local head_names = vim.fn.systemlist({
+	local head_names, code = discovery.systemlist({
 		"git",
 		"-C",
 		checkout,
@@ -135,11 +136,16 @@ function M.rebase_head(checkout)
 		"--git-path",
 		"rebase-apply/head-name",
 	})
-	if vim.v.shell_error ~= 0 then
+	if code ~= 0 then
 		return nil
 	end
 	for _, head_name in ipairs(head_names) do
-		if vim.fn.filereadable(head_name) == 1 then
+		if discovery.is_async() then
+			local head = discovery.read(head_name)
+			if head then
+				return head:match("^[^\r\n]+")
+			end
+		elseif vim.fn.filereadable(head_name) == 1 then
 			return vim.fn.readfile(head_name)[1]
 		end
 	end
@@ -149,7 +155,7 @@ end
 ---@param checkout string
 ---@return boolean
 function M.in_apply_rebase(checkout)
-	local marker = vim.fn.system({
+	local marker, code = discovery.system({
 		"git",
 		"-C",
 		checkout,
@@ -158,7 +164,7 @@ function M.in_apply_rebase(checkout)
 		"--git-path",
 		"rebase-apply/rebasing",
 	})
-	return vim.v.shell_error == 0 and vim.fn.filereadable(vim.trim(marker)) == 1
+	return code == 0 and discovery.readable(vim.trim(marker))
 end
 
 ---Whether `checkout` has a rebase of either backend in progress.
@@ -193,10 +199,11 @@ end
 ---@param checkout string
 ---@return string?
 function M.current_branch(checkout)
-	local branch = vim.trim(vim.fn.system({ "git", "-C", checkout, "branch", "--show-current" }))
-	if vim.v.shell_error ~= 0 then
+	local output, code = discovery.system({ "git", "-C", checkout, "branch", "--show-current" })
+	if code ~= 0 then
 		return nil
 	end
+	local branch = vim.trim(output)
 	if branch ~= "" then
 		return branch
 	end
@@ -254,7 +261,7 @@ local function owner_steps(project, steps, prefixed)
 	local root = M.project_artifacts(project)
 	for count = #steps, 0, -1 do
 		local folder = vim.fs.joinpath(root, unpack(steps, 1, count))
-		if vim.fn.filereadable(vim.fs.joinpath(folder, "task.md")) == 1 then
+		if discovery.readable(vim.fs.joinpath(folder, "task.md")) then
 			return vim.list_slice(steps, 1, count)
 		end
 	end
@@ -328,8 +335,14 @@ function M.commit_message(path)
 	local scope = steps[1] ~= "misc" and "(" .. steps[1] .. ")" or ""
 	local subject = prefix .. scope .. ": " .. change
 	local body = vim.fs.joinpath(vim.fs.dirname(identity.task), "implementation.md")
-	if vim.fn.filereadable(body) == 1 then
-		return subject .. "\n\n" .. vim.trim(table.concat(vim.fn.readfile(body), "\n"))
+	local text
+	if discovery.is_async() then
+		text = discovery.read(body)
+	elseif vim.fn.filereadable(body) == 1 then
+		text = table.concat(vim.fn.readfile(body), "\n")
+	end
+	if text then
+		return subject .. "\n\n" .. vim.trim(text)
 	end
 	return subject
 end
@@ -358,7 +371,7 @@ end
 function M.folder_branches(folder)
 	local branches = { M.source(vim.fs.joinpath(folder, "task.md")).branch }
 	if M.is_directory(folder) then
-		for name, kind in vim.fs.dir(folder) do
+		for name, kind in discovery.dir(folder) do
 			if kind == "file" then
 				vim.list_extend(branches, M.branches(M.source(vim.fs.joinpath(folder, name))))
 			end
@@ -382,7 +395,7 @@ local function linking_project(checkout)
 		return nil
 	end
 	local real = location_key(checkout)
-	for name in vim.fs.dir(dirs.projects) do
+	for name in discovery.dir(dirs.projects) do
 		if vim.fs.relpath(location_key(vim.fs.joinpath(dirs.projects, name)), real) then
 			return name
 		end
@@ -417,8 +430,8 @@ function M.link_values(checkout, branch)
 	end
 	local root = M.project_artifacts(project)
 	local pattern = "\\.neoterm-artifact(s|-source)$"
-	local output = vim.fn.system({ "git", "-C", checkout, "config", "--local", "--null", "--get-regexp", pattern })
-	if vim.v.shell_error ~= 0 then
+	local output, code = discovery.system({ "git", "-C", checkout, "config", "--local", "--null", "--get-regexp", pattern })
+	if code ~= 0 then
 		return {}, {}
 	end
 	local function values(name)
@@ -448,13 +461,24 @@ function M.link_values(checkout, branch)
 		vim.iter(values("neoterm-artifacts")):map(folder_inside):totable()
 end
 
-local function links(checkout, current_branch)
-	local branch = (current_branch or M.current_branch)(checkout)
+local function branch_links(checkout, branch)
 	if not branch then
 		return {}, {}
 	end
 	local sources, folders = M.link_values(checkout, branch)
 	return unique_locations(sources), unique_locations(folders)
+end
+
+local function links(checkout)
+	return branch_links(checkout, M.current_branch(checkout))
+end
+
+local link_writes = {}
+
+---The revision of successful artifact link writes in this project in this Neovim session.
+function M.link_revision(project)
+	local writes = link_writes[project]
+	return writes and writes.revision or 0
 end
 
 function M.link(checkout, folder, source)
@@ -478,6 +502,10 @@ function M.link(checkout, folder, source)
 	end
 	local output = vim.fn.system({ "git", "-C", checkout, "config", "--local", "--add", key, value })
 	assert(vim.v.shell_error == 0, "Failed to link checkout to artifacts: " .. vim.trim(output))
+	local writes = link_writes[project] or { revision = 0, branches = {} }
+	writes.revision = writes.revision + 1
+	writes.branches[branch] = writes.revision
+	link_writes[project] = writes
 end
 
 function M.folders(project, branch)
@@ -593,7 +621,7 @@ end
 ---@return boolean
 function M.is_direct_repo(project)
 	local root = vim.fs.joinpath(dirs.projects, project)
-	if vim.uv.fs_stat(vim.fs.joinpath(root, ".git")) == nil then
+	if discovery.stat(vim.fs.joinpath(root, ".git")) == nil then
 		return false
 	end
 	for _, branch in ipairs(config.default_branches) do
@@ -675,7 +703,7 @@ local function checkouts(path, get_links)
 	end
 	local candidates = {}
 	if M.is_directory(root) then
-		for name, kind in vim.fs.dir(root) do
+		for name, kind in discovery.dir(root) do
 			if kind == "directory" then
 				local checkout = vim.fs.joinpath(root, name)
 				local sources, folders = get_links(checkout)
@@ -717,18 +745,28 @@ function M.checkouts(path)
 	return checkouts(path, links)
 end
 
----The artifact sources and folders linked to the branch of each checkout, read once until forgotten. `forget` drops
----one checkout, or every checkout without an argument.
+---The artifact sources and folders linked to the branch of each checkout, read once unless forgotten or invalidated.
+---`forget` drops one checkout, or every checkout without an argument.
 ---@param current_branch? fun(checkout: string): string?
+---@param track_writes? boolean Also invalidate entries when the branch or its link revision changes.
 ---@return { get: (fun(checkout: string): string[], string[]), forget: fun(checkout?: string) }
-function M.link_cache(current_branch)
+function M.link_cache(current_branch, track_writes)
 	local cache = {}
 	return {
 		get = function(checkout)
-			if cache[checkout] == nil then
-				cache[checkout] = { links(checkout, current_branch) }
+			local entry = cache[checkout]
+			if not entry or track_writes then
+				local branch = (current_branch or M.current_branch)(checkout)
+				local writes = track_writes and link_writes[M.project(checkout)]
+				-- The config key is branch-specific, and worktrees can share their local Git config.
+				local revision = branch and writes and writes.branches[branch] or 0
+				if not entry or entry.branch ~= branch or entry.revision ~= revision then
+					local sources, folders = branch_links(checkout, branch)
+					entry = { sources = sources, folders = folders, branch = branch, revision = revision }
+					cache[checkout] = entry
+				end
 			end
-			return unpack(cache[checkout])
+			return entry.sources, entry.folders
 		end,
 		forget = function(checkout)
 			if checkout then
@@ -793,12 +831,13 @@ function M.linked_tasks(sources, linked_folders, task_folders)
 	return vim.tbl_keys(selected)
 end
 
----`checkouts` for several paths, reading the links of each checkout once. `current_branch` replaces
----`M.current_branch`, so the caller can share its own cached branch reads.
+---`checkouts` for several paths, reading the links of each checkout once. With `track_writes`, reread them when
+---the resolved branch or its link revision changes. `current_branch` can supply the caller's cached branch reads.
 ---@param current_branch? fun(checkout: string): string?
+---@param track_writes? boolean
 ---@return fun(path: string): string[]
-function M.checkout_resolver(current_branch)
-	local get_links = M.link_cache(current_branch).get
+function M.checkout_resolver(current_branch, track_writes)
+	local get_links = M.link_cache(current_branch, track_writes).get
 	return function(path)
 		return checkouts(path, get_links)
 	end
