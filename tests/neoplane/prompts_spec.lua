@@ -58,6 +58,7 @@ T["prompts run after a callback waited while a buffer detached"]["from"] = funct
 		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. package.path
 		local function contents() vim.cmd("new") end
 		package.loaded["neoplane.config"] = { prompts = { window = contents } }
+		package.loaded["neoplane.terms"] = { resolve_put_query = function(query) return query end }
 		vim.ui.select = function(choices, _, callback) callback(choices[1]) end
 		local detaching = vim.api.nvim_create_buf(false, true)
 		vim.api.nvim_buf_attach(detaching, false, { on_detach = function() vim.wait(50) end })

@@ -615,6 +615,258 @@ for name, case in pairs({
 	end
 end
 
+---Open `source.txt` with its cursor on line 2, column 3, and a running agent term, then an input term scoped to
+---another directory, focused in normal mode.
+local function open_input_after_agent()
+	child.lua([[
+		vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "first", "second" })
+		vim.bo.modified = false
+		source_window = vim.api.nvim_get_current_win()
+	]])
+	child.type_keys("jllviw<Esc>02l")
+	child.lua([[
+		config = require("neoplane.config")
+		config.middlewares = {}
+		config.commands = { helper = { cmd = "cat", tag = "agent" }, repl = { cmd = "cat" } }
+		terms.start({ key = "helper" })
+	]])
+	eventually([[vim.api.nvim_get_mode().mode == "t"]])
+	child.type_keys("<C-\\><C-n>")
+	child.lua([[
+		agent_buffer = host.current().bufnr
+		vim.api.nvim_set_current_win(source_window)
+		item = open_input({ cwd = other })
+		input_buffer = host.current().bufnr
+	]])
+	wait_insert()
+	child.type_keys("ab", "<Esc>")
+	eventually([[vim.api.nvim_get_mode().mode == "n"]])
+end
+
+T["put from an input term sends the last file position to it"] = MiniTest.new_set({
+	parametrize = {
+		{ { tag = "agent" }, "{position}", { "a@source.txt:L2C:3 b" } },
+		{ { tag = "agent" }, "{selection_contents}", { "asecond", "b" } },
+		{ {}, "{position}", { "a@source.txt:L2C:3 b" } },
+	},
+})
+
+T["put from an input term sends the last file position to it"]["for"] = function(query, text, expected)
+	open_input_after_agent()
+	child.lua("terms.put(...)", { query, text })
+	assert.same(expected, child.lua_get("lines(input_buffer)"))
+	assert.same(true, child.lua_get("vim.api.nvim_get_current_buf() == input_buffer"))
+end
+
+T["a put addressed elsewhere leaves the focused input term alone"] = MiniTest.new_set({
+	parametrize = {
+		{ [[{ key = "repl" }, "{path}"]] },
+		{ [[{ tag = "agent", key = "helper" }, "{path}"]] },
+		{ [[{ tag = "agent", cwd = dir }, "{path}"]] },
+		{ [[{ tag = "agent", prompt = "Select" }, "{path}"]] },
+		{ [[{}, "{path}", { new = true }]] },
+	},
+})
+
+T["a put addressed elsewhere leaves the focused input term alone"]["with"] = function(arguments)
+	open_input_after_agent()
+	child.lua("vim.ui.select = function(choices, _, callback) callback(choices[1]) end")
+	child.lua("terms.put(" .. arguments .. ")")
+	eventually([[host.current() ~= nil and vim.bo[host.current().bufnr].buftype == "terminal"]])
+	eventually([[table.concat(lines(host.current().bufnr), "\n"):find("source.txt", 1, true) ~= nil]])
+	assert.same({ "ab" }, child.lua_get("lines(input_buffer)"))
+end
+
+T["a count typed in an input term addresses the put to that term"] = function()
+	open_input_after_agent()
+	child.lua([[vim.keymap.set("n", "Z", function() terms.put({ tag = "agent" }, "{path}") end)]])
+	child.type_keys("2Z")
+	eventually([[table.concat(lines(agent_buffer), "\n"):find("source.txt", 1, true) ~= nil]])
+	assert.same({ "ab" }, child.lua_get("lines(input_buffer)"))
+end
+
+T["a prompt started from an input term is sent to it when the picker returns to the file"] =
+	MiniTest.new_set({ parametrize = { { "text" }, { "sender" } } })
+
+T["a prompt started from an input term is sent to it when the picker returns to the file"]["with"] = function(kind)
+	open_input_after_agent()
+	child.lua(
+		[[
+		local kind = ...
+		config.prompts = { Explain = kind == "text" and "Explain {position}" or require("neoplane.helpers.prompt").sender() }
+		vim.ui.select = function(choices, _, callback)
+			vim.api.nvim_set_current_win(source_window)
+			vim.schedule(function() callback(choices[1]) end)
+		end
+		vim.ui.input = function(_, callback) callback("{position}") end
+		require("neoplane.prompts").prompt()
+	]],
+		{ kind }
+	)
+	eventually([[lines(input_buffer)[1]:find("Explain @source.txt:L2C:3", 1, true) ~= nil]])
+end
+
+T["a prompt run directly from an input term is sent to it when the input returns to the file"] = function()
+	open_input_after_agent()
+	child.lua([[
+		vim.ui.input = function(_, callback)
+			vim.api.nvim_set_current_win(source_window)
+			callback("{position}")
+		end
+		require("neoplane.prompts").run(require("neoplane.helpers.prompt").sender(), "Explain")
+	]])
+	eventually([[lines(input_buffer)[1]:find("Explain @source.txt:L2C:3", 1, true) ~= nil]])
+end
+
+T["a count typed before a prompt addresses it"] = MiniTest.new_set({ parametrize = { { false }, { true } } })
+
+T["a count typed before a prompt addresses it"]["with a new agent"] = function(new_agent)
+	open_input_after_agent()
+	child.lua(
+		[[
+		local new_agent = ...
+		config.prompts = { Explain = "Explain" }
+		vim.ui.select = function(choices, _, callback) callback(choices[1]) end
+		terms.put = function(query, _, options) sent = { query.instance_count, options.new } end
+		vim.keymap.set("n", "Z", function() require("neoplane.prompts").prompt(new_agent) end)
+	]],
+		{ new_agent }
+	)
+	child.type_keys("7Z")
+	eventually("sent ~= nil")
+	assert.same({ 7, new_agent }, child.lua_get("sent"))
+end
+
+T["a count typed before running a sender with a new agent addresses it"] = function()
+	open_input_after_agent()
+	child.lua([[
+		vim.ui.input = function(_, callback) callback("text") end
+		terms.put = function(query, _, options) sent = { query.instance_count, options.new } end
+		vim.keymap.set("n", "Z", function()
+			require("neoplane.prompts").run(require("neoplane.helpers.prompt").sender(), "Explain", true)
+		end)
+	]])
+	child.type_keys("7Z")
+	eventually("sent ~= nil")
+	assert.same({ 7, true }, child.lua_get("sent"))
+end
+
+T["put from a file still sends to the agent while an input term and a terminal named input are open"] = function()
+	open_input_after_agent()
+	child.lua([[
+		config.commands.input = { cmd = "cat" }
+		terms.start({ key = "input" })
+	]])
+	eventually([[vim.api.nvim_get_mode().mode == "t"]])
+	child.type_keys("<C-\\><C-n>")
+	child.lua([[
+		vim.api.nvim_set_current_win(source_window)
+		terms.put({ tag = "agent" }, "{position}")
+	]])
+	eventually([[table.concat(lines(agent_buffer), "\n"):find("@source.txt:L2C:3", 1, true) ~= nil]])
+	assert.same({ "ab" }, child.lua_get("lines(input_buffer)"))
+end
+
+T["a put to an input term does nothing while its submission is pending"] = function()
+	open_input_after_agent()
+	child.lua([[
+		pending = open_input({ deferred_submit = true, on_submit = function() submitted_once = true end })
+		pending_buffer = host.current().bufnr
+		vim.api.nvim_win_set_buf(source_window, pending_buffer)
+		vim.api.nvim_set_current_win(source_window)
+	]])
+	child.type_keys("<C-CR>")
+	eventually("submitted_once == true")
+	child.lua([[
+		terms.put({ tag = "agent" }, "{position}")
+		next_tick()
+		result = {
+			current = vim.api.nvim_get_current_buf() == pending_buffer,
+			draft = lines(pending_buffer),
+			hidden = not shown_input(),
+			agent = table.concat(lines(agent_buffer)),
+		}
+	]])
+	assert.same({ current = true, draft = { "" }, hidden = true, agent = "" }, child.lua_get("result"))
+end
+
+T["a put from a second window on an input term inserts at the cursor of that window"] =
+	MiniTest.new_set({ parametrize = { { "float" }, { "split" } } })
+
+T["a put from a second window on an input term inserts at the cursor of that window"]["with layout"] = function(layout)
+	open_input_after_agent()
+	child.lua(
+		[[
+		host.set_layout(...)
+		vim.api.nvim_win_set_buf(source_window, input_buffer)
+		vim.api.nvim_set_current_win(source_window)
+		vim.api.nvim_win_set_cursor(source_window, { 1, 0 })
+		terms.put({ tag = "agent" }, "XY")
+	]],
+		{ layout }
+	)
+	wait_insert()
+	child.type_keys("z")
+	eventually([[lines(input_buffer)[1] ~= "XYab"]])
+	assert.same({ "XYzab" }, child.lua_get("lines(input_buffer)"))
+end
+
+T["typing after puts from Visual or Select mode continues after the inserted text"] = MiniTest.new_set({
+	parametrize = {
+		{ "0v", "XYxab" },
+		{ "0V", "XYxab" },
+		{ "0<C-v>", "XYxab" },
+		{ "0gh", "XYxab" },
+		{ "0gH", "XYxab" },
+		{ "0g<C-h>", "XYxab" },
+		{ "0i<C-o>v", "XYxab" },
+		{ "0i<C-o>V", "XYxab" },
+		{ "0i<C-o><C-v>", "XYxab" },
+		{ "0i<C-o>gh", "XYxab" },
+		{ "A<C-o>v", "aXYxb" },
+		{ "0v", "XYXYxab", "terms.put(...)" },
+		{ "0v$", "abXYx" },
+		{ "0i<C-o>v", "XYXYxab", "terms.put(...)" },
+		{ "0v", "XYXYxab", "vim.schedule_wrap(terms.put)(...)" },
+	},
+})
+
+T["typing after puts from Visual or Select mode continues after the inserted text"]["with"] = function(
+	keys,
+	expected,
+	second_put
+)
+	open_input_after_agent()
+	child.lua(([[
+		local function put(...)
+			terms.put(...)
+			%s
+		end
+		vim.keymap.set("v", "Z", function() put({ tag = "agent" }, "XY") end)
+	]]):format(second_put or ""))
+	child.type_keys(keys, "Z")
+	wait_insert()
+	child.type_keys("x")
+	eventually(([[lines(input_buffer)[1] == %q]]):format(expected))
+	assert.same("i", child.lua_get("vim.api.nvim_get_mode().mode"))
+end
+
+T["submitting right after a put from Visual mode leaves the file in Normal mode"] = function()
+	open_input_after_agent()
+	child.lua([[
+		vim.keymap.set("v", "Z", function()
+			terms.put({ tag = "agent" }, "XY")
+			vim.cmd.write()
+		end)
+	]])
+	child.type_keys("0v", "Z")
+	eventually("#submitted > 0")
+	child.lua("next_tick()")
+	assert.same({ "XYab" }, child.lua_get("submitted"))
+	assert.same("n", child.lua_get("vim.api.nvim_get_mode().mode"))
+end
+
 T["typing after a put continues after the inserted text"] = MiniTest.new_set({
 	parametrize = { { "hidden" }, { "shown in normal mode" } },
 })

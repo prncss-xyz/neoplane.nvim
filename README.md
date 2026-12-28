@@ -599,7 +599,7 @@ Terminal number 1 is not a terminal but the artifacts of the current checkout, w
 
 ### Sending text
 
-`put(query, text, options)` pastes `text` in a terminal without submitting it, and shows the terminal. With `{ new = true }` as `options`, it starts a new terminal. The placeholders of `text` describe the current file and cursor, or, outside a file, the last ones in the same working directory:
+`put(query, text, options)` pastes `text` in a terminal without submitting it, and shows the terminal. With `{ new = true }` as `options`, it starts a new terminal. The placeholders of `text` describe the current file and cursor, or, outside a file, the last ones in the same working directory. From an input term, a query without a count or a `prompt` that matches agents or any terminal sends the text to that input term, at its cursor, whatever its directory. A `cwd` in the query must still match, and `{ new = true }` still starts a new terminal:
 
 ```lua
 local terms = require("neoplane.terms")
@@ -617,7 +617,7 @@ terms.put({ tag = "agent" }, "{selection_span}\n{selection_contents}", { new = t
 | `{nvim_messages}` | The last line of `:messages`. |
 | `{filename}`, `{directory}`, `{extension}`, `{filetype}`, `{row}`, `{column}` | Parts of the path, and the cursor. |
 
-Paths and positions are written as references for agents (`@lua/init.lua:L3`), and as `lua/init.lua:3` for other terminals. An unknown placeholder raises an error, so pass a function returning the text when it can contain braces:
+Paths and positions are written as references for agents and input terms (`@lua/init.lua:L3`), and as `lua/init.lua:3` for other terminals. An unknown placeholder raises an error, so pass a function returning the text when it can contain braces:
 
 ```lua
 require("neoplane.terms").put({ key = "repl" }, function()
@@ -627,7 +627,7 @@ end)
 
 ### Prompts
 
-`prompts` maps names to texts, and `require("neoplane.prompts").prompt()` selects one and sends it to an agent. A text can use the placeholders above. `sender()` makes a prompt that first asks for an input, unless there is a visual selection, and sends the name of the prompt followed by the input; `sender(prefix)` sends `prefix` instead of the name.
+`prompts` maps names to texts, and `require("neoplane.prompts").prompt()` selects one and sends it to an agent, or to the input term it is called from. A text can use the placeholders above. `sender()` makes a prompt that first asks for an input, unless there is a visual selection, and sends the name of the prompt followed by the input; `sender(prefix)` sends `prefix` instead of the name.
 
 ```lua
 prompts = {

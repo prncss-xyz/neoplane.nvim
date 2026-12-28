@@ -249,12 +249,10 @@ end
 
 function M.sender(prefix)
 	return function(input, prompt, new_agent, query)
+		local terms = require("neoplane.terms")
+		query = query or terms.resolve_put_query({ tag = "agent" }, { new = new_agent })
 		input(prompt, function(contents)
-			require("neoplane.terms").put(
-				query or { tag = "agent" },
-				(prefix or prompt) .. " " .. contents,
-				{ new = new_agent }
-			)
+			terms.put(query, (prefix or prompt) .. " " .. contents, { new = new_agent })
 		end)
 	end
 end

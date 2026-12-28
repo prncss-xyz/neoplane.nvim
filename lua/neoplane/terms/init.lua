@@ -846,9 +846,34 @@ local function put(instance, invocation, arg)
 	instance.term:put(arg, true)
 end
 
+---Resolve the query of a put from the typed count, if any, and the current buffer. In an input term, a query without a
+---count or a selection prompt is addressed to that input term when it would match it as an agent, unless `opts.new` asks
+---for a new terminal. The default directories do not apply to it: its directory is the one its text is for.
+---@param query? table
+---@param opts? { new?: boolean } the options of the put
+---@return table query
+function M.resolve_put_query(query, opts)
+	query = vim.tbl_extend("force", {}, query or {})
+	query.instance_count = vim.v.count > 0 and vim.v.count or query.instance_count
+	if opts and opts.new or query.instance_count or query.prompt then
+		return query
+	end
+	local filter = get_filter(query)
+	local input = history.find(function(item)
+		return item.term.is_current
+			and item.term:is_current()
+			and filter(vim.tbl_extend("force", item, { tag = "agent" }))
+	end)
+	query.instance_count = input and input.instance_count
+	return query
+end
+
+---Send `arg` to the term matching `query`, as resolved by `resolve_put_query`, starting it when there is none. With
+---`opts.new`, send it to a new one.
 function M.put(query, arg, opts)
 	local invocation
 	invocation, arg = prepare_put(arg)
+	query = M.resolve_put_query(query, opts)
 	if opts and opts.new then
 		query = normalize_query(query)
 		return get_query_commands(query, get_filter(query), function(commands)

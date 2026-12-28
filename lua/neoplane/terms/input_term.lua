@@ -56,11 +56,15 @@ function M.create(opts, send)
 		return self.window ~= nil
 	end
 
+	function view:is_current()
+		return vim.api.nvim_get_current_buf() == self.bufnr
+	end
+
 	function view:close()
 		if self:is_open() then
-			local in_input_buffer = vim.api.nvim_get_current_buf() == self.bufnr
+			local current = self:is_current()
 			host.hide()
-			if in_input_buffer then
+			if current then
 				vim.cmd.stopinsert()
 			end
 		end
@@ -90,10 +94,25 @@ function M.create(opts, send)
 		send({ type = "focus" })
 	end
 
+	---Enter insert mode at the last cursor position. From Visual or Select mode, `startinsert` is not reliable, so a key
+	---is queued instead. It replaces an insert that another call left pending, and does nothing once insert mode is active
+	---or the input term was left.
 	local function enter_insert_at_cursor()
+		local from_visual = vim.fn.mode():match("[vVsS\19\22]") ~= nil
+		if from_visual then
+			vim.cmd.normal({ "\27", bang = true })
+			vim.cmd.stopinsert()
+		end
 		local row, col, line = clamped_cursor()
 		vim.api.nvim_win_set_cursor(view.window, { row, col })
-		vim.cmd.startinsert({ bang = col == #line })
+		if from_visual then
+			local key = col == #line and "A" or "i"
+			local enter =
+				[[<Cmd>if mode() ==# "n" && bufnr() == %d | stopinsert | call feedkeys("%s", "ni") | endif<CR>]]
+			vim.api.nvim_feedkeys(vim.keycode(enter:format(bufnr, key)), "ni", false)
+		else
+			vim.cmd.startinsert({ bang = col == #line })
+		end
 	end
 
 	local function teardown()
@@ -177,21 +196,24 @@ function M.create(opts, send)
 		end
 	end
 
-	---Insert `str` at the input term's last cursor position, leave the cursor after it and show it.
+	---Insert `str` at the cursor of the current window when it displays the input term, else at the input term's last
+	---cursor position, leave the cursor after it and show it. Do nothing while a submission is pending.
 	---@param str string
 	---@param start_insert? boolean
 	function term:put(str, start_insert)
-		if view:is_open() then
-			cursor = vim.api.nvim_win_get_cursor(view.window)
+		if submitting then
+			return
+		end
+		local source_window = view:is_current() and vim.api.nvim_get_current_win() or view.window
+		if source_window then
+			cursor = vim.api.nvim_win_get_cursor(source_window)
 		end
 		local row, col = clamped_cursor()
 		local lines = vim.split(str, "\n", { plain = true })
 		vim.api.nvim_buf_set_text(bufnr, row - 1, col, row - 1, col, lines)
-		cursor = { row + #lines - 1, (#lines == 1 and col or 0) + #lines[#lines] }
-		if view:is_open() then
-			vim.api.nvim_win_set_cursor(view.window, cursor)
-		end
 		self:focus(start_insert)
+		cursor = { row + #lines - 1, (#lines == 1 and col or 0) + #lines[#lines] }
+		vim.api.nvim_win_set_cursor(view.window, cursor)
 	end
 
 	term.kill = cancel
@@ -207,6 +229,11 @@ function M.create(opts, send)
 
 	function term:is_open()
 		return view:is_open()
+	end
+
+	---Whether the current buffer is the one of the input term.
+	function term:is_current()
+		return view:is_current()
 	end
 
 	function term:is_in_view()

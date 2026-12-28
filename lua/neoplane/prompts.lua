@@ -119,17 +119,15 @@ end
 
 function M.run(contents, prompt, new_agent)
 	local input = input_for_current_mode()
+	local query = vim.v.count > 0 and { tag = "agent", instance_count = vim.v.count } or nil
 	text_lock.schedule(function()
-		contents(input, prompt, new_agent)
+		contents(input, prompt, new_agent, query)
 	end)
 end
 
 function M.prompt(new_agent)
 	local input = input_for_current_mode()
-	local query = {
-		tag = "agent",
-		instance_count = vim.v.count > 0 and vim.v.count or nil,
-	}
+	local query = require("neoplane.terms").resolve_put_query({ tag = "agent" }, { new = new_agent })
 	local choices = vim.tbl_keys(config.prompts)
 	vim.ui.select(choices, {
 		prompt = "Select prompt: ",
