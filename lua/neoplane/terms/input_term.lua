@@ -3,6 +3,7 @@ local M = {}
 local host = require("neoplane.terms.host")
 local text_lock = require("neoplane.helpers.text_lock")
 local window = require("neoplane.terms.window")
+local processing_icon = require("neoplane.terms.format_item").processing_icon
 
 local submit_key = "<C-CR>"
 local cancel_key = "<C-c>"
@@ -18,9 +19,10 @@ local hide_key = "q"
 
 ---@param prompt string
 ---@return string
-local function winbar(prompt)
+local function winbar(prompt, processing)
 	return string.format(
-		" %s  ·  %s submit · %s cancel · %s hide",
+		" %s%s  ·  %s submit · %s cancel · %s hide",
+		processing and processing_icon or "",
 		(prompt:gsub("%%", "%%%%")),
 		submit_key,
 		cancel_key,
@@ -60,6 +62,8 @@ function M.create(opts, send)
 	local ended = false
 	local submitting = false
 	local cursor = { 1, 0 }
+	local prompt = opts.prompt
+	local item
 
 	local view = setmetatable({
 		bufnr = bufnr,
@@ -82,6 +86,26 @@ function M.create(opts, send)
 				vim.cmd.stopinsert()
 			end
 		end
+	end
+
+	local function update_winbar()
+		view.winbar = winbar(prompt, opts.deferred_submit and submitting)
+		if view:is_open() then
+			vim.wo[view.window].winbar = view.winbar
+		end
+	end
+
+	local function set_prompt(value)
+		prompt = value
+		item.display_name = value
+		update_winbar()
+	end
+
+	local function set_editing_blocked(blocked)
+		submitting = blocked
+		vim.bo[bufnr].modifiable = not blocked
+		update_winbar()
+		send({ type = "processing", value = blocked })
 	end
 
 	local function save_cursor()
@@ -144,7 +168,7 @@ function M.create(opts, send)
 		submitting = true
 		vim.cmd.stopinsert()
 		if opts.deferred_submit then
-			vim.bo[bufnr].modifiable = false
+			set_editing_blocked(true)
 		end
 		text_lock.schedule(function()
 			if ended then return end
@@ -154,15 +178,19 @@ function M.create(opts, send)
 				return opts.on_submit(contents)
 			end
 			view:close()
+			local settled = false
 			opts.on_submit(contents, function(success)
+				if settled then
+					return
+				end
+				settled = true
 				text_lock.run(function()
 					if ended then return end
 					if success then
 						ended = true
 						teardown()
 					else
-						submitting = false
-						vim.bo[bufnr].modifiable = true
+						set_editing_blocked(false)
 					end
 				end)
 			end)
@@ -175,15 +203,6 @@ function M.create(opts, send)
 		end
 		ended = true
 		teardown()
-	end
-
-	local item
-	local function set_prompt(prompt)
-		view.winbar = winbar(prompt)
-		item.display_name = prompt
-		if view:is_open() then
-			vim.wo[view.window].winbar = view.winbar
-		end
 	end
 
 	local term = {}
@@ -233,6 +252,9 @@ function M.create(opts, send)
 	term.kill = cancel
 
 	function term:restart()
+		if submitting then
+			return
+		end
 		vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {})
 		vim.bo[bufnr].modified = false
 		cursor = { 1, 0 }

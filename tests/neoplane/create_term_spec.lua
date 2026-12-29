@@ -34,6 +34,875 @@ local T = MiniTest.new_set({
 
 T["create_term"] = MiniTest.new_set()
 
+T["create_term"]["hands off a delayed launch without changing its visibility, focus or mode"] = MiniTest.new_set({
+	parametrize = { { "foreground hidden" }, { "unfocused split" }, { "background" }, { "background shown" } },
+})
+
+T["create_term"]["hands off a delayed launch without changing its visibility, focus or mode"]["with a real job"] = function(layout)
+	child.lua([[
+		local layout = ...
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
+		local background = vim.startswith(layout, "background")
+		if layout == "unfocused split" or layout == "background shown" then
+			require("neoplane").set_layout("split")
+		end
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(vim.tbl_extend("force", {}, item)) end
+		end
+		local terms = require("neoplane.terms")
+		editor = vim.api.nvim_get_current_win()
+		vim.fn.mkdir(root, "p")
+		terms.start({ key = "held", cmd = "pwd; cat", cwd = root, instance_count = 7, hidden = background })
+		assert(release)
+		function listed()
+			return terms.panel_history.filter(function(item) return item.key == "held" end)
+		end
+		pending = listed()[1]
+		assert(pending and pending.instance_count == 7 and pending.cwd == root)
+		if background then
+			assert(#vim.api.nvim_list_wins() == 1 and vim.api.nvim_get_current_win() == editor)
+		end
+		if layout == "background shown" then
+			terms.focus({ instance_count = 7 })
+		end
+		if layout ~= "background" then
+			blank = vim.api.nvim_get_current_buf()
+			view = vim.api.nvim_get_current_win()
+			assert(view ~= editor)
+			assert(vim.deep_equal({ "" }, vim.api.nvim_buf_get_lines(blank, 0, -1, false)))
+			assert(vim.bo[blank].buftype ~= "terminal")
+		end
+		if layout == "foreground hidden" then
+			terms.toggle({ instance_count = 7 })
+			assert(vim.api.nvim_get_current_win() == editor and #vim.fn.win_findbuf(blank) == 0)
+			view = nil
+		elseif view then
+			vim.api.nvim_set_current_win(editor)
+		end
+	]], { layout })
+	child.type_keys("i")
+	child.lua([[
+		assert(vim.api.nvim_get_mode().mode == "i")
+		release()
+		assert(vim.api.nvim_get_current_win() == editor and vim.api.nvim_get_mode().mode == "i")
+		assert(listed()[1] == pending and #listed() == 1 and pending.instance_count == 7 and pending.cwd == root)
+		local buffer = blank or vim.iter(vim.api.nvim_list_bufs()):find(function(buf)
+			return vim.bo[buf].buftype == "terminal"
+		end)
+		assert(buffer and vim.bo[buffer].buftype == "terminal" and is_running(vim.b[buffer].terminal_job_id))
+		assert(vim.deep_equal(vim.fn.win_findbuf(buffer), view and { view } or {}))
+		wait_for(function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), root)
+		end)
+		assert(vim.api.nvim_get_current_win() == editor and vim.api.nvim_get_mode().mode == "i")
+	]])
+	child.type_keys("<Esc>")
+end
+
+T["create_term"]["opens the blank term even when middleware runs the event loop before returning"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local saw_blank
+		package.loaded["neoplane.middlewares.hold"] = function(item)
+			wait_for(function() return host.current() ~= nil end)
+			saw_blank = vim.bo[host.current().bufnr].buftype ~= "terminal"
+			terms.toggle({ instance_count = 7 })
+			return item
+		end
+		vim.fn.mkdir(root, "p")
+		terms.start({ key = "held", cmd = "cat", cwd = root, instance_count = 7 })
+		assert(saw_blank and not host.current())
+		terms.read(7, { len = 1 }, function() vim.g.listed = true end)
+		assert(vim.g.listed)
+	]])
+end
+
+T["create_term"]["publishes a committed launch before checkout preparation but not before confirmation"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		local target = vim.fs.joinpath(root, "projects", "sample", "target")
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local confirm, checkout, failures
+		local function listed()
+			return terms.panel_history.filter(function(item) return item.key == "held" end)
+		end
+		package.loaded["neoplane.helpers.confirm"] = function(_, answer) confirm = answer end
+		require("neoplane.helpers.ensure_dir").ensure_dir = function() error("unexpected cwd-dependent file open") end
+		require("neoplane.git").ensure_worktree = function(cwd, continue)
+			assert(cwd == target and not vim.uv.fs_stat(cwd))
+			assert(#listed() == 1 and listed()[1].cwd == target and host.current())
+			assert(not checkout)
+			checkout = continue
+		end
+		local function start(confirmed)
+			terms.start({ key = "held", cmd = "pwd; cat", cmd_expanded = true, cwd = target, confirm = confirmed,
+				on_failure = function(_, reason) failures = reason end })
+		end
+		start(true)
+		assert(#listed() == 0 and not host.current() and not checkout)
+		confirm(false)
+		assert(#listed() == 0 and not host.current() and not checkout and failures == "the run was not confirmed")
+		start(true)
+		confirm(true)
+		local item = listed()[1]
+		local blank = host.current().bufnr
+		assert(item and item.cwd == target and vim.bo[blank].buftype ~= "terminal")
+		start(false)
+		assert(#listed() == 1 and failures == "a matching terminal is already preparing")
+		vim.fn.mkdir(target, "p")
+		checkout(true)
+		wait_for(function() return vim.tbl_contains(vim.api.nvim_buf_get_lines(blank, 0, -1, false), target) end)
+		assert(listed()[1] == item and host.current().bufnr == blank)
+	]])
+end
+
+T["create_term"]["resolves a checkout-dependent command factory before committing a term"] = MiniTest.new_set({
+	parametrize = { { "start" }, { "focus" }, { "prompt" }, { "raise" }, { "run" }, { "put" }, { "put new" } },
+})
+
+T["create_term"]["resolves a checkout-dependent command factory before committing a term"]["through query actions"] = function(action)
+	child.lua([[
+		local action = ...
+		local config = require("neoplane.config")
+		config.templates, config.middlewares = {}, {}
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local target = config.dirs.projects .. "/sample/feature"
+		local release, factory_calls, checkout_preparations = nil, 0, 0
+		config.commands = { chosen = function()
+			factory_calls = factory_calls + 1
+			if vim.uv.fs_stat(target) then
+				return { cmd = "echo factory-selected; cat" }
+			end
+		end }
+		require("neoplane.git").ensure_worktree = function(cwd, continue)
+			assert(cwd == target)
+			if vim.uv.fs_stat(cwd) then return continue(true) end
+			checkout_preparations = checkout_preparations + 1
+			release = continue
+		end
+		local query = { key = "chosen", cwd = target }
+		vim.ui.select = function(items, _, choose)
+			assert(#items == 1)
+			choose(items[1])
+		end
+		if action == "prompt" then
+			query.prompt = "Pick command"
+			terms.focus(query)
+		elseif action == "raise" or action == "run" then
+			terms.run_or_raise(action == "raise", query)
+		elseif action == "put" or action == "put new" then
+			terms.put(query, "input", { new = action == "put new" })
+		else
+			terms[action](query)
+		end
+		assert(factory_calls == 0, "the factory ran before checkout discovery")
+		assert(release and not host.current() and #terms.panel_history.filter(function() return true end) == 0)
+		vim.fn.mkdir(target, "p")
+		release(true)
+		assert(factory_calls == 1 and checkout_preparations == 1 and host.current())
+		local buffer = host.current().bufnr
+		wait_for(function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "factory-selected")
+		end)
+	]], { action })
+end
+
+T["create_term"]["keeps the typed count and template source through deferred discovery"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		terms = require("neoplane.terms")
+		local target = config.dirs.projects .. "/sample/feature"
+		local source = root .. "/source.lua"
+		vim.api.nvim_buf_set_name(0, source)
+		vim.bo.filetype = "lua"
+		config.commands, config.middlewares, config.templates = {}, {}, { "counted" }
+		package.loaded["neoplane.templates.counted"] = function(opts)
+			assert(opts.cwd == target and opts.file == source and opts.filetype == "lua")
+			return { { name = "counted", cmd = "echo counted-template; cat" } }
+		end
+		require("neoplane.git").ensure_worktree = function(cwd, continue)
+			assert(cwd == target)
+			if vim.uv.fs_stat(cwd) then return continue(true) end
+			assert(not release)
+			release = function()
+				vim.fn.mkdir(cwd, "p")
+				continue(true)
+			end
+		end
+		vim.keymap.set("n", "<F8>", function() terms.focus({ key = "counted", cwd = target }) end)
+	]])
+	child.type_keys("7", "<F8>")
+	child.lua([[
+		local host = require("neoplane.terms.host")
+		assert(release and not host.current())
+		vim.cmd.enew()
+		vim.api.nvim_buf_set_name(0, root .. "/other.txt")
+		vim.bo.filetype = "text"
+		release()
+		local listed = terms.panel_history.filter(function(item) return item.instance_count == 7 end)
+		assert(#listed == 1 and listed[1].key == "counted")
+		local buffer = assert(host.current()).bufnr
+		wait_for(function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "counted-template")
+		end)
+	]])
+end
+
+T["create_term"]["commits a known configured command without evaluating unrelated factories"] = MiniTest.new_set({
+	parametrize = { { "start" }, { "focus" }, { "put new" } },
+})
+
+T["create_term"]["commits a known configured command without evaluating unrelated factories"]["before checkout"] = function(action)
+	child.lua([[
+		local action = ...
+		local config = require("neoplane.config")
+		config.templates, config.middlewares = {}, {}
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local target = config.dirs.projects .. "/sample/feature"
+		config.commands = {
+			chosen = "echo configured-command; cat",
+			unrelated = function() error("an unrelated factory ran", 0) end,
+		}
+		local release
+		require("neoplane.git").ensure_worktree = function(cwd, continue)
+			assert(cwd == target and not vim.uv.fs_stat(cwd))
+			assert(host.current())
+			release = continue
+		end
+		local query = { key = "chosen", cwd = target }
+		if action == "put new" then
+			terms.put(query, "input", { new = true })
+		else
+			terms[action](query)
+		end
+		assert(release)
+		local buffer = host.current().bufnr
+		assert(vim.bo[buffer].buftype ~= "terminal")
+		vim.fn.mkdir(target, "p")
+		release(true)
+		wait_for(function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "configured-command")
+		end)
+		assert(host.current().bufnr == buffer)
+	]], { action })
+end
+
+T["create_term"]["reports a command factory error before exposing a term"] = MiniTest.new_set({
+	parametrize = { { "start" }, { "focus" }, { "prompt" }, { "raise" }, { "put new" }, { "deferred focus" } },
+})
+
+T["create_term"]["reports a command factory error before exposing a term"]["through query actions"] = function(action)
+	child.lua([[
+		local action = ...
+		local config = require("neoplane.config")
+		config.commands = { chosen = function() error("factory exploded", 0) end }
+		config.templates, config.middlewares = {}, {}
+		vim.fn.mkdir(root, "p")
+		local terms = require("neoplane.terms")
+		local failures, release = {}
+		if action == "deferred focus" then
+			require("neoplane.git").ensure_worktree = function(_, continue) release = continue end
+		end
+		local function invoke(query)
+			if action == "prompt" then
+				query.prompt = "Pick command"
+				terms.focus(query)
+			elseif action == "raise" then
+				terms.run_or_raise(true, query)
+			elseif action == "put new" then
+				terms.put(query, "input", { new = true })
+			elseif action == "deferred focus" then
+				terms.focus(query)
+			else
+				terms[action](query)
+			end
+		end
+		invoke({ key = "chosen", cwd = root, on_failure = function(code, reason)
+			assert(code == nil)
+			table.insert(failures, reason)
+		end })
+		if action == "deferred focus" then
+			assert(release and #failures == 0)
+			release(true)
+		end
+		assert(vim.deep_equal(failures, { "factory exploded" }), vim.inspect(failures))
+		assert(not require("neoplane.terms.host").current())
+		assert(#terms.panel_history.filter(function() return true end) == 0)
+		local query = { key = "chosen", cwd = root }
+		local ok, err
+		if action == "deferred focus" then
+			invoke(query)
+			ok, err = pcall(release, true)
+		else
+			ok, err = pcall(invoke, query)
+		end
+		assert(not ok and tostring(err):find("factory exploded", 1, true), tostring(err))
+	]], { action })
+end
+
+T["create_term"]["discards pending sends but delivers the launch-triggering paste without raising a hidden view"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		vim.fn.mkdir(root, "p")
+		local editor = vim.api.nvim_get_current_win()
+		local source = root .. "/source.txt"
+		vim.api.nvim_buf_set_name(0, source)
+		terms.put({ key = "held", cmd = "cat", cwd = root, instance_count = 7 }, function(ctx)
+			assert(ctx.file == source)
+			return "launch-triggering paste\n"
+		end)
+		local blank = host.current().bufnr
+		terms.put({ instance_count = 7 }, function() error("pending send was not discarded") end)
+		terms.toggle({ instance_count = 7 })
+		vim.api.nvim_buf_set_name(0, root .. "/different.txt")
+		release()
+		wait_for(function()
+			return table.concat(vim.api.nvim_buf_get_lines(blank, 0, -1, false), "\n"):find("launch-triggering paste", 1, true)
+		end)
+		assert(not host.current() and vim.api.nvim_get_current_win() == editor)
+	]])
+end
+
+T["create_term"]["drops a pending continuation and frees the blank term once"] = MiniTest.new_set({
+	parametrize = {
+		{ "kill" }, { "delete" }, { "kill during expansion" }, { "failure" },
+		{ "wipe without events", false }, { "wipe without events", true },
+		{ "unload and reload without events", false }, { "unload and reload without events", true },
+	},
+})
+
+T["create_term"]["drops a pending continuation and frees the blank term once"]["without starting a late job"] = function(action, hidden)
+	child.lua([[
+		local action, hidden = ...
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
+		local release, jobs, detachments = nil, 0, 0
+		local failures = {}
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function(err) continue(item, err) end
+		end
+		vim.api.nvim_create_autocmd("TermOpen", { callback = function() jobs = jobs + 1 end })
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local put = require("neoplane.put.init")
+		local expand = put.expand_values
+		put.expand_values = function(value, ctx)
+			if value == "trigger during expansion" then
+				terms.kill_in_dir(root)
+				return "no job"
+			end
+			return expand(value, ctx)
+		end
+		terms.subscribe(function(event, item)
+			if item.key == "held" and event.type == "detach" then detachments = detachments + 1 end
+		end)
+		vim.fn.mkdir(root, "p")
+		local function start(key)
+			terms.start({ key = key, cmd = "cat", cwd = root, instance_count = 7,
+				env = key == "held" and action == "kill during expansion" and { EARLY = "trigger during expansion" } or nil,
+				on_failure = function(code, reason) assert(code == nil); table.insert(failures, reason) end })
+		end
+		start("held")
+		local blank = host.current().bufnr
+		local resume = release
+		if hidden then
+			terms.toggle({ instance_count = 7 })
+			assert(not host.current() and vim.api.nvim_buf_is_loaded(blank))
+		end
+		if action == "kill" then
+			terms.kill_in_dir(root)
+		elseif action == "delete" then
+			vim.api.nvim_buf_delete(blank, { force = true })
+		elseif action == "wipe without events" then
+			vim.cmd("noautocmd bwipeout! " .. blank)
+		elseif action == "unload and reload without events" then
+			vim.cmd("noautocmd bunload! " .. blank)
+			assert(not vim.api.nvim_buf_is_loaded(blank))
+			vim.fn.bufload(blank)
+			assert(vim.api.nvim_buf_is_loaded(blank))
+		elseif action == "kill during expansion" then
+			resume()
+		else
+			resume("preparation failed")
+		end
+		assert(not host.current())
+		if action ~= "unload and reload without events" then
+			assert(not vim.api.nvim_buf_is_valid(blank))
+		end
+		assert(#terms.panel_history.filter(function(item) return item.key == "held" end) == 0,
+			"cancellation retained the term before its continuation resumed")
+		config.middlewares = {}
+		start("replacement")
+		resume()
+		resume("late failure")
+		assert(jobs == 1 and detachments == 1, vim.inspect({ jobs, detachments, failures }))
+		assert(vim.deep_equal(failures, action == "failure" and { "preparation failed" } or {}), vim.inspect(failures))
+	]], { action, hidden })
+end
+
+T["create_term"]["uses the typed count of a preparing term instead of a mapping’s command key"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		local terms = require("neoplane.terms")
+		host = require("neoplane.terms.host")
+		vim.fn.mkdir(root, "p")
+		terms.start({ key = "held", cmd = "cat", cwd = root, instance_count = 7 })
+		blank = host.current().bufnr
+		vim.keymap.set("n", "<F3>", function() terms.toggle({ key = "shell" }) end)
+		vim.keymap.set("n", "<F4>", function() terms.run_or_raise(true, { key = "shell" }) end)
+		vim.keymap.set("n", "<F5>", function()
+			terms.start({ key = "shell", cwd = root, on_failure = function(_, reason) collision = reason end })
+		end)
+		vim.ui.select = function() error("a counted raise opened a picker") end
+	]])
+	child.type_keys("7", "<F3>")
+	child.lua([[assert(not host.current())]])
+	child.type_keys("7", "<F4>")
+	child.lua([[assert(host.current().bufnr == blank)]])
+	child.type_keys("7", "<F5>")
+	child.lua([[assert(collision == "Terminal instance 7 already exists" and host.current().bufnr == blank)]])
+end
+
+T["create_term"]["distinguishes preview cancellation in BufEnter from a failure"] = MiniTest.new_set({
+	parametrize = { { "cancel" }, { "float swap" }, { "split swap" }, { "reported failure" }, { "raised failure" } },
+})
+
+T["create_term"]["distinguishes preview cancellation in BufEnter from a failure"]["for a committed artifact step"] = function(action)
+	child.lua([[
+		local action = ...
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local checkout_calls, failure, detachments = 0, nil, 0
+		require("neoplane.git").ensure_project = function() checkout_calls = checkout_calls + 1 end
+		terms.subscribe(function(event, item)
+			if event.type == "detach" and item.key == "held" then detachments = detachments + 1 end
+		end)
+		local editor = vim.api.nvim_get_current_win()
+		local layout = action:match("^(%a+) swap$")
+		if layout then
+			require("neoplane").set_layout(layout)
+			vim.fn.mkdir(root, "p")
+			terms.start({ key = "earlier", cmd = "cat", cwd = root })
+		end
+		vim.api.nvim_create_autocmd("BufEnter", { once = true, callback = function(event)
+			if action == "cancel" or layout then
+				vim.api.nvim_buf_delete(event.buf, { force = true })
+			else
+				error("preview failed", 0)
+			end
+		end })
+		local ok, err = pcall(require("neoplane.terms.artifacts.commands").run, {
+			name = "held", cmd = "cat", cwd = config.dirs.projects .. "/sample/branch",
+			checkout_project = "sample", checkout_branch = "branch",
+			on_failure = action == "reported failure" and function(_, reason) failure = reason end or nil,
+		})
+		if action == "raised failure" then
+			assert(not ok and tostring(err):find("preview failed", 1, true), tostring(err))
+		elseif action == "reported failure" then
+			assert(ok and failure and failure:find("preview failed", 1, true), tostring(err))
+		else
+			assert(ok and not failure and vim.api.nvim_get_current_win() == editor, tostring(err))
+		end
+		assert(checkout_calls == 0 and detachments == 1 and not host.current())
+		assert(#terms.panel_history.filter(function(item) return item.key == "held" end) == 0)
+	]], { action })
+end
+
+T["create_term"]["a cancellation on first WinEnter closes only the partial host window"] = MiniTest.new_set({
+	parametrize = { { "split" }, { "float" } },
+})
+
+T["create_term"]["a cancellation on first WinEnter closes only the partial host window"]["during a pending launch"] = function(layout)
+	child.lua([[
+		local layout = ...
+		require("neoplane").set_layout(layout)
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
+		local release, reports = nil, 0
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		local terms = require("neoplane.terms")
+		local windows = vim.api.nvim_list_wins()
+		local editor = vim.api.nvim_get_current_win()
+		vim.fn.mkdir(root, "p")
+		vim.api.nvim_create_autocmd("WinEnter", { once = true, callback = function()
+			terms.kill_in_dir(root)
+		end })
+		terms.start({ key = "held", cwd = root, cmd = "cat", on_failure = function() reports = reports + 1 end })
+		release()
+		assert(reports == 0 and #terms.panel_history.filter(function() return true end) == 0)
+		assert(vim.deep_equal(vim.api.nvim_list_wins(), windows), vim.inspect(vim.api.nvim_list_wins()))
+		assert(vim.api.nvim_get_current_win() == editor)
+	]], { layout })
+end
+
+T["create_term"]["a failure during initial BufWinEnter does not keep a partial host"] = MiniTest.new_set({
+	parametrize = { { "split", false }, { "float", false }, { "split", true }, { "float", true } },
+})
+
+T["create_term"]["a failure during initial BufWinEnter does not keep a partial host"]["unless the autocmd replaced its buffer"] = function(layout, replaces)
+	child.lua([[
+		local layout, replaces = ...
+		require("neoplane").set_layout(layout)
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
+		local release, reports = nil, {}
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local editor = vim.api.nvim_get_current_win()
+		local original = vim.api.nvim_win_get_buf(editor)
+		local replacement = vim.api.nvim_create_buf(true, true)
+		local partial
+		vim.fn.mkdir(root, "p")
+		vim.api.nvim_create_autocmd("BufWinEnter", { once = true, callback = function()
+			partial = vim.api.nvim_get_current_win()
+			assert(partial ~= editor)
+			if replaces then
+				vim.api.nvim_win_set_buf(partial, replacement)
+			end
+			error("Window was closed immediately", 0)
+		end })
+		terms.start({ key = "held", cwd = root, cmd = "cat",
+			on_failure = function(_, reason) table.insert(reports, reason) end })
+		release()
+		assert(#reports == 1 and reports[1]:find("BufWinEnter Autocommands", 1, true)
+			and reports[1]:find("Window was closed immediately", 1, true), vim.inspect(reports))
+		assert(not host.current() and #terms.panel_history.filter(function() return true end) == 0)
+		assert(vim.api.nvim_get_current_win() == editor and vim.api.nvim_win_get_buf(editor) == original)
+		if replaces then
+			assert(vim.api.nvim_win_get_buf(partial) == replacement)
+			assert(#vim.api.nvim_list_wins() == 2)
+		else
+			assert(not vim.api.nvim_win_is_valid(partial) and #vim.api.nvim_list_wins() == 1)
+		end
+	]], { layout, replaces })
+end
+
+T["create_term"]["continues a launch hidden when an autocmd successfully takes away its preview"] = MiniTest.new_set({
+	parametrize = {
+		{ "split", "WinEnter", "close" }, { "float", "WinEnter", "close" },
+		{ "split", "BufWinEnter", "close" }, { "float", "BufWinEnter", "close" },
+		{ "split", "BufWinEnter", "delete" }, { "float", "BufWinEnter", "delete" },
+		{ "split", "WinEnter", "replace" }, { "float", "WinEnter", "replace" },
+		{ "split", "BufEnter", "close" }, { "float", "BufEnter", "close" },
+		{ "split", "BufEnter", "replace" }, { "float", "BufEnter", "replace" },
+	},
+})
+
+T["create_term"]["continues a launch hidden when an autocmd successfully takes away its preview"]["with a real job"] = function(layout, event, action)
+	child.lua([[
+		local layout, event, action = ...
+		require("neoplane").set_layout(layout)
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local editor = vim.api.nvim_get_current_win()
+		vim.fn.mkdir(root, "p")
+		if event == "BufEnter" then
+			terms.start({ key = "earlier", cwd = root, cmd = "cat" })
+			vim.api.nvim_exec_autocmds("BufWinEnter", { buffer = host.current().bufnr })
+		end
+		local release, reports, blank, taken = nil, {}, nil, nil
+		config.middlewares = { "hold" }
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		local replacement = vim.api.nvim_create_buf(true, true)
+		vim.api.nvim_create_autocmd(event, { once = true, nested = true, callback = function()
+			taken = vim.api.nvim_get_current_win()
+			blank = vim.api.nvim_win_get_buf(taken)
+			assert(taken ~= editor and vim.bo[blank].buftype ~= "terminal")
+			if action == "close" then
+				vim.api.nvim_win_close(taken, true)
+			elseif action == "delete" then
+				vim.api.nvim_buf_delete(blank, { force = true })
+			else
+				vim.api.nvim_win_set_buf(taken, replacement)
+			end
+		end })
+		terms.start({ key = "held", cwd = root, cmd = "echo handoff-kept; cat", instance_count = 7,
+			on_failure = function(_, reason) table.insert(reports, reason) end })
+		vim.wait(25)
+		local function listed()
+			return terms.panel_history.filter(function(item) return item.key == "held" end)[1]
+		end
+		if action == "delete" then
+			release()
+			assert(not vim.api.nvim_buf_is_valid(blank) and not listed() and #reports == 0)
+			assert(#vim.api.nvim_list_wins() == 1 and not host.current())
+			return
+		end
+		local pending = listed()
+		assert(pending and pending.status == "preparing" and release and #reports == 0, vim.inspect(reports))
+		local focused = vim.api.nvim_get_current_win()
+		local mode = vim.api.nvim_get_mode().mode
+		release()
+		assert(listed() == pending and pending.instance_count == 7 and #reports == 0)
+		assert(vim.api.nvim_get_current_win() == focused and vim.api.nvim_get_mode().mode == mode and not host.current())
+		if action == "close" then
+			assert(not vim.api.nvim_win_is_valid(taken) and #vim.api.nvim_list_wins() == 1)
+		else
+			assert(vim.api.nvim_win_get_buf(taken) == replacement and #vim.api.nvim_list_wins() == 2)
+		end
+		assert(vim.bo[blank].buftype == "terminal" and #vim.fn.win_findbuf(blank) == 0)
+		wait_for(function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(blank, 0, -1, false), "handoff-kept")
+		end)
+	]], { layout, event, action })
+end
+
+T["create_term"]["a nested focus during first BufWinEnter keeps only its own host"] = MiniTest.new_set({
+	parametrize = { { "split", false }, { "float", false }, { "split", true }, { "float", true } },
+})
+
+T["create_term"]["a nested focus during first BufWinEnter keeps only its own host"]["without closing a replacement"] = function(layout, replaces)
+	child.lua([[
+		local layout, replaces = ...
+		require("neoplane").set_layout(layout)
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		local terms = require("neoplane.terms")
+		local host = require("neoplane.terms.host")
+		local editor = vim.api.nvim_get_current_win()
+		vim.fn.mkdir(root, "p")
+		terms.start({ key = "other", cwd = root, cmd = "cat", instance_count = 8, hidden = true })
+		local release, reports = nil, {}
+		config.middlewares = { "hold" }
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		local replacement = vim.api.nvim_create_buf(true, true)
+		local partial, blank, winner
+		vim.api.nvim_create_autocmd("BufWinEnter", { once = true, nested = true, callback = function()
+			partial = vim.api.nvim_get_current_win()
+			blank = vim.api.nvim_win_get_buf(partial)
+			assert(partial ~= editor and vim.bo[blank].buftype ~= "terminal")
+			if replaces then
+				vim.api.nvim_win_set_buf(partial, replacement)
+			end
+			terms.focus({ instance_count = 8 })
+			winner = assert(host.current())
+		end })
+		terms.start({ key = "held", cwd = root, cmd = "echo nested-handoff; cat", instance_count = 7,
+			on_failure = function(_, reason) table.insert(reports, reason) end })
+		assert(#reports == 0 and host.current() == winner and winner.window ~= partial and release, vim.inspect(reports))
+		if replaces then
+			assert(#vim.api.nvim_list_wins() == 3 and vim.api.nvim_win_get_buf(partial) == replacement)
+		else
+			assert(#vim.api.nvim_list_wins() == 2 and not vim.api.nvim_win_is_valid(partial), vim.inspect(vim.api.nvim_list_wins()))
+		end
+		local focused = vim.api.nvim_get_current_win()
+		release()
+		assert(host.current() == winner and vim.api.nvim_get_current_win() == focused and #reports == 0)
+		assert(vim.bo[blank].buftype == "terminal" and #vim.fn.win_findbuf(blank) == 0)
+		wait_for(function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(blank, 0, -1, false), "nested-handoff")
+		end)
+	]], { layout, replaces })
+end
+
+T["create_term"]["a failed template provider cannot publish a command from its scheduled callback"] = MiniTest.new_set({
+	parametrize = { { "start", true }, { "prompt", true }, { "put", true }, { "start", false }, { "prompt", false }, { "put", false } },
+})
+
+T["create_term"]["a failed template provider cannot publish a command from its scheduled callback"]["after the failure is reported"] = function(action, handled)
+	child.lua([[
+		local action, handled = ...
+		local terms = require("neoplane.terms")
+		local config = require("neoplane.config")
+		config.commands, config.middlewares, config.templates = {}, {}, { "failing" }
+		local selected, reports, called = 0, {}, false
+		vim.fn.mkdir(root, "p")
+		package.loaded["neoplane.templates.failing"] = function(_, done)
+			vim.schedule(function()
+				done({ { name = "chosen", cmd = "cat" } })
+				called = true
+			end)
+			error("provider failed after scheduling", 0)
+		end
+		vim.ui.select = function(items, _, choose)
+			selected = selected + 1
+			choose(items[1])
+		end
+		local function launch()
+			local query = { key = "chosen", cwd = root, on_failure = handled and function(code, reason)
+				assert(code == nil)
+				table.insert(reports, reason)
+				assert(vim.wait(1000, function() return called end, 5))
+			end or nil }
+			if action == "prompt" then
+				query.prompt = "Select Command"
+				terms.focus(query)
+			elseif action == "put" then
+				terms.put(query, "input", { new = true })
+			else
+				terms.start(query)
+			end
+		end
+		local ok, err = pcall(launch)
+		assert(ok == handled and (ok or tostring(err):find("provider failed after scheduling", 1, true)), tostring(err))
+		wait_for(function() return called end)
+		assert(vim.deep_equal(reports, handled and { "provider failed after scheduling" } or {}), vim.inspect(reports))
+		assert(selected == 0 and not require("neoplane.terms.host").current())
+		assert(#terms.panel_history.filter(function() return true end) == 0)
+	]], { action, handled })
+end
+
+T["create_term"]["rechecks the checkout before a committed launch starts"] = MiniTest.new_set({
+	parametrize = {
+		{ "picker", "removed" }, { "picker", "ready" }, { "picker", "in flight" }, { "picker", "in flight fails" },
+		{ "artifact", "in flight" }, { "artifact", "in flight fails" },
+	},
+})
+
+T["create_term"]["rechecks the checkout before a committed launch starts"]["using real Git worktrees"] = function(entry, mode)
+	child.lua([[
+		local entry, mode = ...
+		local inflight = vim.startswith(mode, "in flight")
+		local fails = mode == "in flight fails"
+		local config = require("neoplane.config")
+		local terms = require("neoplane.terms")
+		local repo = config.dirs.projects .. "/sample/main"
+		local target = config.dirs.projects .. "/sample/feature"
+		local function run(args)
+			local result = vim.system(vim.list_extend({ "git", "-C", repo }, args), { text = true }):wait()
+			assert(result.code == 0, result.stderr)
+		end
+		vim.fn.mkdir(repo, "p")
+		run({ "init", "-b", "main" })
+		run({ "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "Test" })
+		run({ "worktree", "add", "-b", "feature", target })
+		config.default_branches, config.middlewares, config.templates = { "main" }, {}, {}
+		config.commands = { chosen = function() return "pwd; cat" end }
+		local release, attempted
+		if inflight then
+			local system = require("neoplane.helpers.system")
+			package.loaded["neoplane.helpers.system"] = function(cmd, opts, done)
+				return system(cmd, opts, function(result, err)
+					if cmd[1] == "git" and cmd[4] == "worktree" and cmd[5] == "add" then
+						assert(not release)
+						release = function() done(result, err) end
+					else
+						done(result, err)
+					end
+				end)
+			end
+		end
+		local ensure_worktree = require("neoplane.git").ensure_worktree
+		local select, reports = nil, {}
+		vim.ui.select = function(items, _, choose)
+			assert(#items == 1)
+			select = function() choose(items[1]) end
+		end
+		local function recreate()
+			run({ "worktree", "remove", target })
+			assert(not vim.uv.fs_stat(target))
+			if inflight then
+				if fails then
+					local hook = repo .. "/.git/hooks/post-checkout"
+					vim.fn.writefile({ "#!/bin/sh", "exit 1" }, hook)
+					assert(vim.uv.fs_chmod(hook, 493))
+				end
+				ensure_worktree(target, function(ok) attempted = ok end)
+				wait_for(function() return release ~= nil end)
+				assert(vim.uv.fs_stat(target), "Git did not leave its new worktree on disk")
+			end
+		end
+		local function report(_, reason) table.insert(reports, reason) end
+		if entry == "picker" then
+			terms.focus({ key = "chosen", cwd = target, prompt = "Select Command", on_failure = report })
+			assert(select and #terms.panel_history.filter(function() return true end) == 0)
+			if mode ~= "ready" then recreate() end
+			select()
+		else
+			local source = root .. "/source.md"
+			vim.fn.writefile({ "Task" }, source)
+			local frontmatter = require("neoplane.helpers.frontmatter")
+			local update = frontmatter.update
+			frontmatter.update = function(...)
+				update(...)
+				recreate()
+			end
+			require("neoplane.terms.artifacts.commands").run({ name = "chosen", cwd = target, cmd = "pwd; cat",
+				checkout_project = "sample", checkout_branch = "feature", step_source = source, step_label = "Choose",
+				on_failure = report })
+		end
+		if inflight then
+			local pending = terms.panel_history.filter(function() return true end)[1]
+			assert(pending and pending.status == "preparing" and attempted == nil and #reports == 0, vim.inspect(reports))
+			release()
+			assert(attempted == not fails)
+		end
+		if fails then
+			wait_for(function() return #reports > 0 end)
+			assert(vim.deep_equal(reports, { "no worktree at " .. target }), vim.inspect(reports))
+			assert(#terms.panel_history.filter(function() return true end) == 0)
+			assert(not require("neoplane.terms.host").current())
+			return
+		end
+		wait_for(function()
+			local shown = require("neoplane.terms.host").current()
+			return shown and vim.tbl_contains(vim.api.nvim_buf_get_lines(shown.bufnr, 0, -1, false), target)
+		end)
+		assert(#reports == 0)
+	]], { entry, mode })
+end
+
+T["create_term"]["shows processing during ordinary completion without changing outcomes or working callbacks"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		config.commands, config.templates, config.middlewares = {}, {}, {}
+		local terms = require("neoplane.terms")
+		local format = require("neoplane.terms.format_item").format_item(false)
+		local calls = {}
+		config.on_status = function(item) table.insert(calls, item.status) end
+		config.on_working_change = function(working) table.insert(calls, working) end
+		local function listed()
+			return terms.panel_history.filter(function(item) return item.key == "held" end)[1]
+		end
+		vim.fn.mkdir(root, "p")
+		terms.start({ key = "held", cmd = "read -r line; echo complete", cwd = root, hidden = true, osc_status = true,
+			on_success = function(output)
+				assert(listed().status == "success" and vim.startswith(format(listed()), "◌ "))
+				assert(not terms.has_working())
+				assert(vim.tbl_contains(output.lines(10), "complete"))
+				table.insert(calls, "success callback")
+			end })
+		local buffer = vim.iter(vim.api.nvim_list_bufs()):find(function(buf) return vim.bo[buf].buftype == "terminal" end)
+		vim.api.nvim_exec_autocmds("TermRequest", { buffer = buffer, data = { sequence = "\27]7501;state=working\7" } })
+		assert(listed().status == "working" and vim.startswith(format(listed()), "● ") and terms.has_working())
+		vim.api.nvim_chan_send(vim.b[buffer].terminal_job_id, "\n")
+		wait_for(function() return #calls == 5 end)
+		assert(vim.deep_equal(calls, { true, "working", false, "success", "success callback" }), vim.inspect(calls))
+		assert(vim.startswith(format(listed()), "✔ "))
+	]])
+end
+
 for _, mode in ipairs({ "default", false, true }) do
 	T["create_term"]["URL detection: " .. tostring(mode)] = function()
 		child.lua("detect_urls = " .. (mode == "default" and "nil" or tostring(mode)))

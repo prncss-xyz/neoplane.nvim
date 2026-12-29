@@ -2238,21 +2238,6 @@ local broken_starts = {
 		config.steps[1].command = { tag = "agent", agent = "typo", prompt = "x" }
 		reason = "Unknown agent: typo"
 	]],
-	template = [[
-		config.templates = { "slow" }
-		package.loaded["neoplane.templates.slow"] = function(_, done)
-			vim.schedule(function() done({ {} }) end)
-		end
-		reason = "Template definition must have a name"
-	]],
-	["after a template"] = [[
-		config.templates = { "slow" }
-		package.loaded["neoplane.templates.slow"] = function(_, done)
-			vim.schedule(function() done({}) end)
-		end
-		middleware("broken", function() error("boom") end)
-		reason = "boom"
-	]],
 	job = [[
 		middleware("vanish", function(item, continue)
 			vim.schedule(function()
@@ -2327,7 +2312,7 @@ each(
 			assert(vim.wait(1000, function() return resume ~= nil end))
 			select_mode("off")
 		end
-		assert(is_active("alpha/one/a/task.md"))
+		assert(is_active("alpha/one/a/task.md") == (kind ~= "confirmed"))
 		local ok, err = pcall(resume)
 		assert(not ok and err:find("boom", 1, true), tostring(err))
 		assert(#notifications == 0, vim.inspect(notifications))
@@ -2387,9 +2372,13 @@ each("a start goes on when a template's program is not installed", { "mise", "ma
 		end
 		config.templates = { template }
 		vim.v.errmsg = ""
-		select_mode("scope")
-		expect_running("alpha/one/a/task.md")
-		assert(missing and auto.is_enabled() and vim.v.errmsg == "", vim.v.errmsg)
+		terms.start({ key = "fallback", cwd = checkout("alpha"), hidden = true })
+		assert(vim.wait(3000, function()
+			return missing and #terms.panel_history.filter(function(item)
+				return item.key == "fallback" and item.status == "idle"
+			end) == 1
+		end, 10), vim.v.errmsg)
+		assert(vim.v.errmsg == "", vim.v.errmsg)
 	]],
 		{ template }
 	)
@@ -2415,47 +2404,43 @@ T["a project directory that cannot be created turns auto mode off"] = function()
 	]])
 end
 
-each(
-	"a manual start that succeeds after a failed one is busy again",
-	{ "focus", "put", "toggle", "restart" },
-	function(retry)
-		child.lua(
-			[[
-		local retry = ...
-		local failures, creates, started = 0, 0, nil
+T["a committed artifact start that cannot start its job relinquishes its claim and can be retried"] = function()
+	child.lua([[
+		local failures = {}
+		local task = "alpha/one/a/task.md"
 		middleware("vanish", function(item)
-			started = item
-			item.on_failure = function() failures = failures + 1 end
+			item.on_failure = function(code, reason)
+				assert(code == nil)
+				table.insert(failures, reason)
+			end
 			vim.fn.delete(checkout("alpha"), "rf")
 			return item
 		end)
-		add("alpha/one/a/task.md")
-		local active = require("neoplane.terms.artifacts.active")
-		local add_owner = active.add
-		replace("neoplane.terms.artifacts.active", "add", function(path, project, owner)
-			creates = creates + (owner == started and 1 or 0)
-			add_owner(path, project, owner)
-		end)
-		start_manually("alpha/one/a/task.md", false)
-		assert(failures == 1 and creates == 1 and not is_busy("alpha/one/a/task.md"))
-		started.term:focus()
-		assert(failures == 2 and creates == 1 and not is_busy("alpha/one/a/task.md"))
+		add(task)
+		start_manually(task, false)
+		assert(#failures == 1 and failures[1]:find("valid directory", 1, true))
+		assert(not is_active(task))
+		assert(#terms.panel_history.filter(function(item) return item.task_path == artifacts .. "/" .. task end) == 0)
 		vim.fn.mkdir(checkout("alpha"), "p")
-		started.term[retry](started.term, "")
+		config.middlewares = {}
+		start_manually(task, false)
+		expect_running(task)
+		assert(is_busy(task) and #failures == 1)
+		local item = terms.panel_history.filter(function(candidate) return candidate.task_path == artifacts .. "/" .. task end)[1]
+		assert(item and item.instance_count == 2)
+	]])
+end
+
+T["a selected artifact launch does not wait for unrelated template discovery"] = function()
+	child.lua([[
+		add("alpha/one/a/task.md")
+		config.templates = { "unrelated" }
+		package.loaded["neoplane.templates.unrelated"] = function() error("unexpected command discovery") end
+		select_mode("scope")
 		expect_running("alpha/one/a/task.md")
-		assert(creates == 2 and is_busy("alpha/one/a/task.md"), creates)
-		select_mode("max")
-		expect_running("alpha/one/a/task.md")
-		expect_launched()
-		started.term:restart()
-		assert(vim.wait(1000, function() return creates == 3 end))
-		expect_running("alpha/one/a/task.md")
-		assert(creates == 3, creates)
-	]],
-			{ retry }
-		)
-	end
-)
+		assert(auto.is_enabled())
+	]])
+end
 
 T["a step without a terminal counts for its project while it keeps its task active"] = function()
 	child.lua([[
@@ -2661,6 +2646,42 @@ T["terms of every origin keep their task active, counted once, until they are re
 		vim.api.nvim_buf_delete(merge_term("gamma/one/merge/task.md"), { force = true })
 		expect_running("alpha/two/x/task.md", "beta/two/y/task.md", "gamma/two/z/task.md", "zeta/one/a/task.md")
 		expect_launched("zeta/one/a/task.md", "alpha/two/x/task.md", "beta/two/y/task.md", "gamma/two/z/task.md")
+	]])
+end
+
+T["a cancelled pending automatic term releases its claim and stays dismissed while another starts"] = function()
+	child.lua([[
+		local active = require("neoplane.terms.artifacts.active")
+		local first = "alpha/one/a/task.md"
+		local second = "beta/one/b/task.md"
+		local callbacks = {}
+		local function pending(relative)
+			return terms.panel_history.filter(function(item) return item.task_path == artifacts .. "/" .. relative end)[1]
+		end
+		middleware("defer", function(item, continue)
+			callbacks[vim.fs.relpath(artifacts, item.task_path)] = function()
+				continue({ key = item.key, cmd = item.cmd, cmd_expanded = true, cwd = item.cwd, exit_policy = item.exit_policy })
+			end
+		end)
+		add(first, second)
+		select_mode("max")
+		assert(vim.wait(3000, function() return callbacks[first] ~= nil end))
+		assert(active.occupancy().count == 1 and pending(first) and not callbacks[second])
+		terms.kill_in_dir(pending(first).cwd)
+		callbacks[first]()
+		assert(auto.mode() == "max" and not pending(first) and not active.has(artifacts .. "/" .. first))
+		assert(vim.wait(3000, function() return callbacks[second] ~= nil end))
+		local item = pending(second)
+		assert(item and active.occupancy().count == 1 and #running() == 0)
+		callbacks[second]()
+		expect_running(second)
+		expect_launched(first, second)
+		assert(pending(second) == item and active.occupancy().count == 1 and active.is_busy(item.task_path))
+		assert(auto.mode() == "max" and #notifications == 0, vim.inspect(notifications))
+		write("beta/one/b/plan.md")
+		answer(second, 0)
+		expect_running()
+		expect_launched(first, second)
 	]])
 end
 

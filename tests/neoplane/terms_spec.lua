@@ -70,6 +70,7 @@ T["screen status events"]["marks unseen changes as seen when focus is regained i
 
 		local terms = require("neoplane.terms")
 		terms.focus({})
+		item = terms.panel_history.filter(function(candidate) return candidate.key == "agent" end)[1]
 
 		-- a status change that arrives while neovim lacks focus is unseen,
 		-- even though the terminal window stays displayed
@@ -216,7 +217,9 @@ T["task tracking"]["keeps a task active from terminal creation until it detaches
 		package.loaded["neoplane.git"] = { ensure_worktree = function(_, callback) callback(true) end }
 		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 		local active = require("neoplane.terms.artifacts.active")
-		require("neoplane.terms").focus({})
+		local terms = require("neoplane.terms")
+		terms.focus({})
+		item = terms.panel_history.filter(function(candidate) return candidate.key == "plan" end)[1]
 		assert(active.is_busy("/a/task.md"))
 		send({ type = "status", value = "working" })
 		assert(active.is_busy("/a/task.md"))
@@ -2432,12 +2435,17 @@ T["ending a term"]["a start whose buffer is deleted by an autocmd fails once"]["
 			end
 			vim.v.errmsg = ""
 			assert(dismissed == (path:find("automatic") and true or nil), label)
-			local first = path == "focus" or path == "deferred focus"
+			local first = path == "focus"
 			assert(logged("create") == (first and 1 or 0), label)
 			assert(#vim.api.nvim_list_wins() == windows - (visible and 1 or 0), label)
-			if path == "hidden" then
-				assert(item == nil, label)
-				expect(log, reporting and { "on_failure nil" } or {})
+			if path == "hidden" or path == "deferred focus" then
+				if path == "deferred focus" then
+					assert(item and not is_listed(item) and logged("detach") == 1, label)
+					assert(logged("status failure ended") == (reporting and 1 or 0), label)
+				else
+					assert(item == nil, label)
+					expect(log, reporting and { "on_failure nil" } or {})
+				end
 				expect(#vim.api.nvim_list_bufs(), buffers)
 				log = {}
 				item = start_term({})
@@ -3173,8 +3181,6 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		end
 		worktree_results = { false }
 		abandon_fork("fork-no-worktree")
-		worktree_results = { true, false }
-		abandon_fork("command-no-worktree")
 		assert(#notified == 0, vim.inspect(notified))
 		return failures
 	]])
@@ -3187,7 +3193,6 @@ T["start"]["reports through on_failure every start that ends before a term exist
 		{ key = "shared", code = vim.NIL, reason = "a matching terminal is already preparing" },
 		{ key = "counted", code = vim.NIL, reason = "Terminal instance 7 already exists" },
 		{ key = "fork-no-worktree", code = vim.NIL, reason = "no worktree at /tmp" },
-		{ key = "command-no-worktree", code = vim.NIL, reason = "no worktree at /tmp" },
 	})
 end
 
@@ -3371,7 +3376,7 @@ T["start"]["falls back to a free number when run_or_raise does not raise"] = fun
 	MiniTest.expect.equality(started, { command = 2 })
 end
 
-T["start"]["starts a fork under its own number when the count names a reserved one"] = function()
+T["start"]["does not take a pending term’s published count for a fork"] = function()
 	stub_pending_starts()
 	local started = child.lua([[
 		HeldKey = "holder"
@@ -3382,7 +3387,7 @@ T["start"]["starts a fork under its own number when the count names a reserved o
 		Drain()
 		return Started
 	]])
-	MiniTest.expect.equality(started, { holder = 7, forked = 2 })
+	MiniTest.expect.equality(started, { holder = 7 })
 end
 
 T["start"]["frees the number of a start that raises"] = MiniTest.new_set({
@@ -3494,11 +3499,11 @@ T["start"]["keeps the number of a term when an error follows its creation"] = fu
 	MiniTest.expect.equality(result, { ok = false, started = { raising = 2, next = 3 } })
 end
 
-T["start"]["keeps a retaken number when a start that raised is resumed"] = MiniTest.new_set({
+T["start"]["ignores late resumes of a start that raised"] = MiniTest.new_set({
 	parametrize = { { false }, { true } },
 })
 
-T["start"]["keeps a retaken number when a start that raised is resumed"]["with or without on_failure"] = function(
+T["start"]["ignores late resumes of a start that raised"]["with or without on_failure"] = function(
 	reporting
 )
 	stub_pending_starts()
@@ -3527,7 +3532,7 @@ T["start"]["keeps a retaken number when a start that raised is resumed"]["with o
 		Terms.start(Definition("raising", { hidden = true, on_failure = on_failure }))
 		assert(pcall(again) == reporting)
 		Terms.start(Definition("retaking", { hidden = true }))
-		assert(pcall(again) == reporting)
+		assert(pcall(again))
 		Terms.start(Definition("next", { hidden = true }))
 		broken = false
 		again()
@@ -3536,18 +3541,11 @@ T["start"]["keeps a retaken number when a start that raised is resumed"]["with o
 		{ reporting }
 	)
 	MiniTest.expect.equality(result.started, { retaking = 2, next = 3 })
-	local taken = "Terminal instance 2 already exists"
-	if reporting then
-		local raised = { key = "raising", reason = "boom" }
-		MiniTest.expect.equality(result.failures, { raised, raised, { key = "raising", reason = taken } })
-		MiniTest.expect.equality(result.notified, {})
-	else
-		MiniTest.expect.equality(result.failures, {})
-		MiniTest.expect.equality(result.notified, { taken })
-	end
+	MiniTest.expect.equality(result.failures, reporting and { { key = "raising", reason = "boom" } } or {})
+	MiniTest.expect.equality(result.notified, {})
 end
 
-T["start"]["takes its freed number again when a raising step is retried"] = function()
+T["start"]["does not restart a failed launch within its middleware continuation"] = function()
 	stub_pending_starts()
 	local started = child.lua([[
 		package.loaded["neoplane.middlewares.wait"] = function(item, continue)
@@ -3568,7 +3566,7 @@ T["start"]["takes its freed number again when a raising step is retried"] = func
 		Terms.start(Definition("next", { hidden = true }))
 		return Started
 	]])
-	MiniTest.expect.equality(started, { raising = 2, next = 3 })
+	MiniTest.expect.equality(started, { next = 2 })
 end
 
 T["start"]["reports a refused command through the query's on_failure"] = MiniTest.new_set({

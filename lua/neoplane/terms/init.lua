@@ -59,22 +59,6 @@ local function reclaim_instance(item)
 	end
 end
 
----Wrap `callback`, a step of the start holding `reservation`: an error it raises frees the reserved instance number,
----then is raised again. A number that the start's term or another item owns by then stays taken.
----@param reservation table
----@param callback function
----@return function
-local function release_on_error(reservation, callback)
-	return function(...)
-		local ok, result = pcall(callback, ...)
-		if ok then
-			return result
-		end
-		release_instance(reservation)
-		error(result, 0)
-	end
-end
-
 local function subscribe(listener)
 	next_listener_id = next_listener_id + 1
 	local id = next_listener_id
@@ -111,7 +95,7 @@ end
 
 ---@return boolean? unseen whether `config.on_status` must be called for a new status
 local function apply_event(event, item)
-	if event.type == "create" then
+	if event.type == "preparing" or event.type == "create" then
 		if item.status == "killed" then
 			set_status(item, "idle")
 		end
@@ -138,6 +122,8 @@ local function apply_event(event, item)
 			end
 		end
 		table.insert(item.term.url, event.value)
+	elseif event.type == "processing" then
+		item.processing = event.value or nil
 	elseif event.type == "title" then
 		item.title = event.value ~= "" and event.value or nil
 	elseif event.type == "cwd" then
@@ -153,14 +139,18 @@ local function apply_event(event, item)
 		if current == item then
 			history.purge(item.instance_count)
 		end
-		vim.schedule(function()
-			local replacement = history.find(function(candidate)
-				return candidate.instance_count == item.instance_count
+		if event.pending then
+			release_instance(item)
+		else
+			vim.schedule(function()
+				local replacement = history.find(function(candidate)
+					return candidate.instance_count == item.instance_count
+				end)
+				if replacement ~= item then
+					release_instance(item)
+				end
 			end)
-			if replacement ~= item then
-				release_instance(item)
-			end
-		end)
+		end
 	end
 end
 
@@ -171,8 +161,12 @@ local function track_task(event, item)
 		return
 	end
 	local active = require("neoplane.terms.artifacts.active")
-	if event.type == "create" then
-		active.add(item.task_path, item.task_project, item, item.status ~= "preparing")
+	if event.type == "preparing" or event.type == "create" then
+		if event.prepared then
+			active.retain(item.task_path, item)
+		else
+			active.add(item.task_path, item.task_project, item, event.type == "create")
+		end
 	elseif event.type == "detach" and not event.restarting or event.type == "restart_failed" then
 		active.remove(item.task_path, item)
 	elseif event.type == "status" then
@@ -217,8 +211,13 @@ local function notify(event, item)
 	end
 end
 
-local function announce(item, dispose)
-	local ok, err = pcall(notify, { type = "create" }, item)
+local function announce(item, dispose, event, show)
+	local ok, err = pcall(function()
+		notify(event or { type = "create" }, item)
+		if show then
+			show()
+		end
+	end)
 	if ok then
 		return
 	end
@@ -256,48 +255,150 @@ local function announce(item, dispose)
 	error(err, 0)
 end
 
-function M.fork(definition)
-	local existing = history.find(function(item)
-		return item.status == "preparing"
-			and item.key == definition.name
+local function find_preparing(definition, except)
+	for _, item in pairs(instance_owners) do
+		if item ~= except
+			and item.status == "preparing"
+			and item.key == definition.key
 			and item.task_path == definition.task_path
 			and item.checkout_project == definition.checkout_project
 			and item.checkout_branch == definition.checkout_branch
-	end)
-	if existing then
-		return
+			and (item.checkout_project or item.cwd == definition.cwd)
+		then
+			return item
+		end
 	end
+end
+
+local function reserve_launch(definition, requested_instance, controllable)
+	local item = vim.tbl_extend("force", {}, definition)
+	item.status = "preparing"
+	item.changed = nil
+	item.processing = true
+	item.controllable = controllable
 	local noop = function() end
-	local item = vim.tbl_extend("force", definition, {
-		key = definition.name,
-		display_name = definition.name,
-		status = "preparing",
-		term = {
-			status_changed_at = os.time(),
-			focus = noop,
-			toggle = noop,
-			restart = noop,
-			kill = noop,
-			put = noop,
-			read = noop,
-			is_in_view = function()
-				return false
-			end,
-		},
-	})
-	reserve_instance(item)
-	announce(item)
+	local function preview()
+		if not item.preview then
+			local terminal = require("neoplane.terms.terminal").preview()
+			item.preview = terminal
+			local function cancel()
+				if item.preview == terminal and not item.handing_off then
+					M.finish_fork(item, nil, { dismissed = true, deleting = true })
+				end
+			end
+			assert(vim.api.nvim_buf_attach(terminal.bufnr, false, { on_detach = cancel }))
+			vim.api.nvim_create_autocmd({ "BufUnload", "BufDelete", "BufWipeout" }, {
+				buffer = terminal.bufnr,
+				once = true,
+				callback = cancel,
+			})
+		end
+		return item.preview
+	end
+	local function show_preview()
+		if item.finished or not item.controllable then
+			return
+		end
+		local host = require("neoplane.terms.host")
+		local ok, err = pcall(function()
+			if host.show(preview(), true) and not item.finished then
+				notify({ type = "focus" }, item)
+			end
+		end)
+		if not ok and not item.cancelled then
+			error(err, 0)
+		end
+	end
+	local function focus()
+		start_guard.wrap(item, show_preview, item.report_start_failure or item.on_failure)()
+	end
+	item.term = {
+		status_changed_at = os.time(),
+		focus = focus,
+		toggle = function()
+			if item.preview and item.preview:is_open() then
+				item.preview:close()
+			else
+				focus()
+			end
+		end,
+		restart = noop,
+		kill = function(_, retired, merging)
+			if item.handing_off then
+				item.held_kill = item.held_kill or { retired = retired, merging = merging }
+			elseif item.controllable then
+				M.finish_fork(item, nil, { dismissed = not retired and not merging })
+			end
+		end,
+		put = noop,
+		read = noop,
+		is_in_view = function()
+			return require("neoplane.terms.window").is_in_view(item.preview and item.preview.window)
+		end,
+	}
+	reserve_instance(item, requested_instance)
+	item.reveal = function(show)
+		if item.finished then
+			return
+		end
+		if not item.announced then
+			item.announced = true
+			announce(item, function()
+				if item.preview then
+					item.preview:shutdown()
+				end
+			end, { type = "preparing" })
+		end
+		if show and not item.preview then
+			show_preview()
+		end
+	end
 	return item
 end
 
----Remove a forking item, once.
----@param item? table
----@param failure? string why its start ended without a term
-function M.finish_fork(item, failure)
-	if item and not item.finished then
-		item.finished = true
-		notify({ type = "detach", failure = failure }, item)
+function M.fork(definition, controllable)
+	definition = vim.tbl_extend("keep", { key = definition.name, display_name = definition.name }, definition)
+	if find_preparing(definition) then
+		return
+	end
+	local launch = reserve_launch(definition, nil, controllable)
+	start_guard.wrap(launch, function()
+		local show = controllable and not definition.hidden
+		if show and not definition.workflow then
+			launch.origin = require("neoplane.terms.window").get_ctx()
+		end
+		launch.reveal(show)
+	end, definition.on_failure)()
+	return launch
+end
+
+function M.finish_fork(item, failure, cancellation)
+	if not item or item.finished then
+		return
+	end
+	item.finished = true
+	item.cancelled = cancellation ~= nil or nil
+	local preview = item.preview
+	item.preview = nil
+	local ok, err = true, nil
+	if item.announced then
+		ok, err = pcall(notify, {
+			type = "detach",
+			pending = true,
+			failure = failure,
+			cancelled = item.cancelled,
+			dismissed = cancellation and cancellation.dismissed or nil,
+		}, item)
+	else
 		release_instance(item)
+	end
+	if preview and not (cancellation and cancellation.deleting) then
+		text_lock.run(function()
+			preview:shutdown()
+		end)
+	end
+	if not ok then
+		error(err, 0)
 	end
 end
 
@@ -330,34 +431,83 @@ local function normalize_cmd(cmd)
 	return cmd
 end
 
+local launch_identity = { "task_path", "task_project", "checkout_project", "checkout_branch", "auto_launch", "auto_step" }
+
 ---@return string? reason why no term was created: its job, started at once for `prepare`, could not start
-local function create_and_notify(item, cb, forking, preparing)
-	if item.workflow then
-		local term, run = require("neoplane.terms.workflow_term").create(item, function(event)
-			notify(event, item)
-		end)
+local function create_and_notify(item, cb, launch, preparing, paste, report_failure)
+	local preview = launch.preview
+	local function handoff(term, publish)
+		local prepared, held_kill = launch.announced and launch.task_path ~= nil, launch.held_kill
 		item.term = term
-		instance_owners[item.instance_count] = item
-		announce(item, function()
-			term:dispose()
+		item.instance_count = launch.instance_count
+		for _, field in ipairs(launch_identity) do
+			if launch[field] ~= nil then
+				item[field] = launch[field]
+			end
+		end
+		for key in pairs(launch) do
+			launch[key] = nil
+		end
+		for key, value in pairs(item) do
+			launch[key] = value
+		end
+		launch.status = item.status or "idle"
+		launch.finished = true
+		local event = { type = "create", prepared = prepared }
+		local function apply_held_kill()
+			if held_kill then
+				term:kill(held_kill.retired, held_kill.merging)
+			end
+		end
+		if publish then
+			publish(event, apply_held_kill)
+		else
+			notify(event, launch)
+			apply_held_kill()
+		end
+	end
+	if item.workflow then
+		launch.handing_off = true
+		local term, run = require("neoplane.terms.workflow_term").create(item, function(event)
+			notify(event, launch)
+		end, preview)
+		local previous
+		local ok, err = pcall(handoff, term, function(event, apply_held_kill)
+			announce(launch, function()
+				term:undo_start(previous)
+			end, event, function()
+				if not preview then
+					previous = require("neoplane.terms.host").current()
+					cb(launch)
+				end
+				apply_held_kill()
+			end)
 		end)
-		M.finish_fork(forking)
-		local previous = require("neoplane.terms.host").current()
-		local shown, err = pcall(cb, item)
-		if not shown then
-			term:undo_start(previous)
-			pcall(notify, { type = "detach" }, item)
-			error(err, 0)
+		if not ok then
+			if report_failure then
+				report_failure(nil, tostring(err))
+			else
+				error(err, 0)
+			end
+			return
 		end
 		run()
 		return
 	end
-	local ctx = require("neoplane.terms.window").get_ctx() or {}
+	local ctx = preview and (launch.origin or {}) or require("neoplane.terms.window").get_ctx() or {}
 	ctx =
 		vim.tbl_extend("force", ctx, { cwd = item.cwd, path = ctx.path or item.cwd, artifact_dir = item.artifact_dir })
 	local expand = require("neoplane.put.init").expand_values
 	item.cmd = normalize_cmd(item.cmd_expanded and item.cmd or expand(item.cmd, ctx))
 	local env = expand(item.env, ctx)
+	if launch.finished then
+		return
+	end
+	if preview and not vim.api.nvim_buf_is_loaded(preview.bufnr) then
+		return M.finish_fork(launch, nil, { dismissed = true, deleting = true })
+	end
+	launch.handing_off = true
+	local reported_failure = false
 	local term, start_failure = Term:new({
 		cmd = item.cmd,
 		env = env,
@@ -369,21 +519,37 @@ local function create_and_notify(item, cb, forking, preparing)
 		detect_urls = config.detect_urls,
 		auto_scroll = item.auto_scroll,
 		on_success = item.on_success,
-		on_failure = item.on_failure,
+		on_failure = item.on_failure and function(...)
+			reported_failure = true
+			return item.on_failure(...)
+		end,
 	}, function(event)
 		if event.type == "cwd" then
-			item.cwd = event.value
+			launch.cwd = event.value
 		end
-		notify(event, item)
-	end, preparing, config.min_runtime, config.notify)
+		notify(event, launch)
+	end, preparing or preview ~= nil, config.min_runtime, config.notify, preview)
 	if start_failure then
+		if preview and not preparing then
+			notify({ type = "status", value = "failure", ended = true }, launch)
+		end
 		return start_failure
 	end
-	item.term = term
-	instance_owners[item.instance_count] = item
-	notify({ type = "create" }, item)
-	M.finish_fork(forking)
-	cb(item)
+	handoff(term)
+	if preview then
+		if paste then
+			paste(launch, true)
+		end
+	else
+		local ok, err = pcall(cb, launch)
+		if not ok then
+			if report_failure and not reported_failure then
+				report_failure(nil, tostring(err))
+			else
+				error(err, 0)
+			end
+		end
+	end
 end
 
 ---End a start before its job exists: release the forking item, if any, then report through `on_failure(nil, reason)`
@@ -405,117 +571,137 @@ local function abandon_taken_instance(forking, on_failure, instance_count)
 	abandon(forking, on_failure, string.format("Terminal instance %d already exists", instance_count), true)
 end
 
-local function make_item(item, cb, requested_instance, query_on_failure, forking, preparing)
-	local function refusal_handler()
-		return query_on_failure or item.on_failure
-	end
-	local report_failure = refusal_handler()
-	local reservation = {}
-	local function failure(code, reason)
-		if not item.term then
-			release_instance(reservation)
-		end
-		report_failure(code, reason)
-	end
-	local on_failure = report_failure and failure or nil
+local function make_item(item, cb, requested_instance, query_on_failure, forking, preparing, paste)
+	local report_failure = query_on_failure or item.on_failure
 	if item.confirm == true and not item.auto_launch then
 		return require("neoplane.helpers.confirm")(
 			"Run " .. (item.name or item.key) .. "?",
 			start_guard.wrap(forking, function(confirmed)
 				if not confirmed then
-					abandon(forking, refusal_handler(), "the run was not confirmed")
-					return
+					return abandon(forking, report_failure, "the run was not confirmed")
 				end
 				local confirmed_item = vim.tbl_extend("force", item, { confirm = false })
-				make_item(confirmed_item, cb, requested_instance, query_on_failure, forking, preparing)
-			end, on_failure)
+				make_item(confirmed_item, cb, requested_instance, query_on_failure, forking, preparing, paste)
+			end, report_failure)
 		)
 	end
-	item.status = item.status or "idle"
-	item.changed = nil
-	if forking then
-		reservation.instance_count = forking.instance_count
-	elseif requested_instance and instance_owners[requested_instance] then
-		return abandon_taken_instance(nil, refusal_handler(), requested_instance)
-	else
-		reserve_instance(reservation, requested_instance)
+	assert(type(item.key) == "string" and item.key ~= "", "Cannot spawn an ad-hoc terminal without a key")
+	item.cwd = type(item.cwd) == "string" and item.cwd or vim.fn.getcwd()
+	if find_preparing(item, forking) then
+		return abandon(forking, report_failure, "a matching terminal is already preparing")
 	end
-	item.instance_count = reservation.instance_count
-	local function continuation(callback)
-		return start_guard.wrap(forking, release_on_error(reservation, callback), on_failure)
+	if requested_instance and instance_owners[requested_instance] and instance_owners[requested_instance] ~= forking then
+		return abandon_taken_instance(forking, report_failure, requested_instance)
 	end
-	local function start_reserved()
-		assert(type(item.key) == "string" and item.key ~= "", "Cannot spawn an ad-hoc terminal without a key")
-		item.cwd = type(item.cwd) == "string" and item.cwd or vim.fn.getcwd()
-		local function spawn()
-			local function apply(index)
-				local name = config.middlewares[index]
-				if not name then
-					if not forking then
-						local owner = instance_owners[reservation.instance_count]
-						if not owner then
-							reserve_instance(reservation, reservation.instance_count)
-						elseif owner ~= reservation then
-							return abandon_taken_instance(nil, refusal_handler(), reservation.instance_count)
-						end
-					end
-					local start_failure = create_and_notify(item, cb, forking, preparing)
-					if start_failure then
-						release_instance(reservation)
-						abandon(forking, item.on_failure, start_failure)
-					end
-					return
-				end
-				local continue = continuation(function(next_item, err)
-					if err then
-						release_instance(reservation)
-						abandon(forking, refusal_handler(), err, true)
+	local launch = forking or reserve_launch(item, requested_instance, true)
+	if launch.finished then
+		return
+	end
+	launch.controllable = true
+	launch.report_start_failure = report_failure
+	item.instance_count = launch.instance_count
+	local function guard(callback)
+		local used = false
+		return function(...)
+			if used or launch.finished then
+				return
+			end
+			if launch.preview and not vim.api.nvim_buf_is_loaded(launch.preview.bufnr) then
+				return M.finish_fork(launch, nil, { dismissed = true, deleting = true })
+			end
+			used = true
+			local ok, err = pcall(callback, ...)
+			if not ok and not launch.cancelled then
+				if not launch.finished then
+					local reported = start_guard.fail(launch, tostring(err))
+					if report_failure then
+						return report_failure(nil, tostring(err))
+					elseif reported then
 						return
 					end
-					item = next_item
-					apply(index + 1)
-				end)
-				local next_item = require("neoplane.middlewares." .. name)(item, continue)
-				if next_item then
-					continue(next_item)
 				end
+				error(err, 0)
 			end
-			apply(1)
 		end
-		local function create()
-			if type(item.cmd) == "function" then
-				return item.cmd(continuation(function(cmd)
-					item.cmd = cmd
-					spawn()
-				end))
-			end
-			spawn()
-		end
-		require("neoplane.git").ensure_worktree(
-			item.cwd,
-			continuation(function(ok)
-				if ok then
-					if item.artifact_dir then
-						require("neoplane.terms.artifacts.cwd").link(item.cwd, item.artifact_dir, item.artifact_source)
-					elseif
-						config.dirs
-						and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil
-						and require("neoplane.terms.artifacts.paths").project(item.cwd)
-					then
-						return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, function(folder)
-							item.artifact_dir = folder
-							create()
-						end)
-					end
-					create()
-				else
-					release_instance(reservation)
-					abandon(forking, refusal_handler(), "no worktree at " .. item.cwd)
-				end
-			end)
-		)
 	end
-	release_on_error(reservation, start_reserved)()
+	local function apply(index)
+		if launch.finished then
+			return
+		end
+		local name = config.middlewares[index]
+		if not name then
+			item.instance_count = launch.instance_count
+			item.cwd = item.cwd or launch.cwd
+			local start_failure = create_and_notify(item, cb, launch, preparing, paste, report_failure)
+			if start_failure then
+				abandon(launch, item.on_failure, start_failure)
+			end
+			return
+		end
+		local continue = guard(function(next_item, err)
+			if err then
+				return abandon(launch, report_failure, err, true)
+			end
+			item = next_item
+			apply(index + 1)
+		end)
+		local next_item = require("neoplane.middlewares." .. name)(item, continue)
+		if next_item then
+			continue(next_item)
+		end
+	end
+	local function create()
+		if type(item.cmd) == "function" then
+			return item.cmd(guard(function(cmd)
+				item.cmd = cmd
+				apply(1)
+			end))
+		end
+		apply(1)
+	end
+	local function expose()
+		if not launch.finished and not launch.handing_off then
+			launch.reveal(not preparing)
+		end
+	end
+	local ready = guard(function(ok)
+		if not ok then
+			return abandon(launch, report_failure, "no worktree at " .. item.cwd)
+		end
+		if item.artifact_dir then
+			require("neoplane.terms.artifacts.cwd").link(item.cwd, item.artifact_dir, item.artifact_source)
+		elseif
+			config.dirs
+			and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil
+			and require("neoplane.terms.artifacts.paths").project(item.cwd)
+		then
+			return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, guard(function(folder)
+				item.artifact_dir = folder
+				create()
+			end))
+		end
+		create()
+	end)
+	guard(function()
+		if not item.workflow then
+			launch.origin = launch.origin or require("neoplane.terms.window").get_ctx()
+		end
+		local reveal = guard(expose)
+		text_lock.schedule(reveal)
+		if item.auto_launch or item.auto_step then
+			reveal()
+		end
+		if launch.finished then
+			return
+		end
+		if not vim.uv.fs_stat(item.cwd) and config.dirs and vim.fs.relpath(config.dirs.projects, item.cwd) then
+			reveal()
+		end
+		if not launch.finished then
+			require("neoplane.git").ensure_worktree(item.cwd, ready)
+		end
+		reveal()
+	end)()
 end
 
 local lt_item =
@@ -568,30 +754,73 @@ local function without_query_options(query)
 	return item
 end
 
-local function get_query_commands(query, filter, callback, prefer_direct, forking, on_failure)
+local function get_query_commands(query, filter, callback, prefer_direct, forking)
 	local cwd = type(query.cwd) == "table" and query.cwd[1] or nil
-	if prefer_direct and query.tag == "agent" and not query.key then
-		local agent = require("neoplane.agent_selection").default()
-		assert(agent, "No agents configured")
-		local item = {
-			agent = agent,
-			key = agent,
-			name = agent,
-			display_name = agent,
-			tag = "agent",
-			cwd = cwd or vim.fn.getcwd(),
-		}
-		if filter(item) then
-			return callback({ [agent] = item })
+	local on_failure
+	if query.on_failure then
+		local reported = false
+		on_failure = function(code, reason)
+			if reported then
+				error(reason, 0)
+			end
+			reported = true
+			query.on_failure(code, reason)
 		end
 	end
-	get_commands(filter, cwd, callback, prefer_direct, forking, on_failure)
+	local function guard(action)
+		return start_guard.wrap(forking, action, on_failure)
+	end
+	local function resolved(commands)
+		return callback(commands, on_failure, guard)
+	end
+	local function before_discovery(discover)
+		if prefer_direct and query.cmd ~= nil then
+			return resolved({})
+		end
+		if not cwd then
+			return discover()
+		end
+		return require("neoplane.git").ensure_worktree(cwd, guard(function(ok)
+			if not ok then
+				return abandon(forking, on_failure, "no worktree at " .. cwd)
+			end
+			discover()
+		end))
+	end
+	return guard(function()
+		if prefer_direct and (query.workflow or forking and forking.definition_ready) then
+			return resolved({})
+		end
+		if prefer_direct and query.tag == "agent" and not query.key then
+			local agent = require("neoplane.agent_selection").default()
+			assert(agent, "No agents configured")
+			local item = {
+					agent = agent,
+					key = agent,
+					name = agent,
+					display_name = agent,
+					tag = "agent",
+					cwd = cwd or vim.fn.getcwd(),
+			}
+			if filter(item) then
+				return resolved({ [agent] = item })
+			end
+		end
+		get_commands(filter, cwd, resolved, prefer_direct, forking, on_failure, before_discovery)
+	end)()
 end
 
-local function with_query(query, cb, preparing)
+local function counted_term(query)
+	local instance = history.find(get_filter({ instance_count = query.instance_count }))
+	if instance and (vim.v.count > 0 or instance.status ~= "preparing" or not query.key or query.key == instance.key) then
+		return instance
+	end
+end
+
+local function with_query(query, cb, preparing, paste)
 	query = normalize_query(query)
 	if query.instance_count then
-		local instance = history.find(get_filter({ instance_count = query.instance_count }))
+		local instance = counted_term(query)
 		if instance then
 			return cb(instance)
 		end
@@ -610,42 +839,31 @@ local function with_query(query, cb, preparing)
 				end
 			end)
 		end
-		return get_query_commands(query, filter, function(commands)
+		return get_query_commands(query, filter, function(commands, on_failure, guard)
 			items = utils.all_of(commands)
 			table.sort(items, lt_item)
 			vim.ui.select(items, {
 				prompt = query.prompt,
 				format_item = format_item(query.cwd == vim.env.HOME),
-			}, function(item)
+			}, guard(function(item)
 				if item then
 					make_item(item, function(instance)
 						cb(instance, true)
-					end, query.instance_count, query.on_failure, nil, preparing)
+					end, query.instance_count, on_failure, nil, preparing, paste)
 				end
-			end)
+			end))
 		end)
 	end
 	local item = history.find(filter)
 	if item then
 		return cb(item)
 	end
-	get_query_commands(query, filter, function(commands)
-		item = any_command(commands)
-		local function created(instance)
+	get_query_commands(query, filter, function(commands, on_failure)
+		local command = any_command(commands)
+			or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
+		make_item(command, function(instance)
 			cb(instance, true)
-		end
-		if item then
-			make_item(item, created, query.instance_count, query.on_failure, nil, preparing)
-		else
-			make_item(
-				vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] }),
-				created,
-				query.instance_count,
-				query.on_failure,
-				nil,
-				preparing
-			)
-		end
+		end, query.instance_count, on_failure, nil, preparing, paste)
 	end, true)
 end
 
@@ -658,7 +876,7 @@ function M.run_or_raise(raise, query)
 	end
 	query = normalize_query(query)
 	if raise and query.instance_count then
-		local instance = history.find(get_filter({ instance_count = query.instance_count }))
+		local instance = counted_term(query)
 		if instance then
 			return instance.term:focus()
 		end
@@ -668,13 +886,13 @@ function M.run_or_raise(raise, query)
 	if raise and selected and selected.artifact then
 		return selected.term:focus()
 	end
-	get_query_commands(query, filter, function(items)
+	get_query_commands(query, filter, function(items, on_failure, guard)
 		local running = history.filter(filter)
 		local choices = raise and running or {}
 		local requested_instance = query.instance_count
 		if requested_instance and instance_owners[requested_instance] then
 			if raise then
-				return abandon_taken_instance(nil, query.on_failure, requested_instance)
+				return abandon_taken_instance(nil, on_failure, requested_instance)
 			end
 			requested_instance = nil
 		end
@@ -696,7 +914,7 @@ function M.run_or_raise(raise, query)
 		vim.ui.select(choices, {
 			prompt = "Select Command: ",
 			format_item = local_format_item,
-		}, function(item)
+		}, guard(function(item)
 			if not item then
 				return
 			end
@@ -705,8 +923,8 @@ function M.run_or_raise(raise, query)
 			end
 			make_item(item, function(instance)
 				instance.term:focus()
-			end, requested_instance, query.on_failure)
-		end)
+			end, requested_instance, on_failure)
+		end))
 	end)
 end
 
@@ -823,31 +1041,35 @@ function M.prepare(query)
 end
 
 local function prepare_put(arg)
-	local invocation, source
+	local invocation
+	local source = require("neoplane.terms.window").get_ctx()
 	if type(arg) == "string" then
 		local put = require("neoplane.put.init")
 		invocation = put.capture(arg)
-		source = require("neoplane.terms.window").get_ctx()
 		arg = put.template(arg, source)
 	end
 	return invocation, arg, source
 end
 
-local function put(instance, invocation, arg, source)
+local function put(instance, invocation, arg, source, quiet)
 	if instance.status == "preparing" then
 		return
 	end
 	local ctx = instance.term.get_ctx and instance.term.get_ctx(invocation)
-		or require("neoplane.terms.window").get_ctx(invocation)
-	if not ctx and source and not instance.term.get_ctx then
-		ctx = vim.tbl_extend("error", source, invocation)
+		or not quiet and require("neoplane.terms.window").get_ctx(invocation)
+	if not ctx and source and not instance.term.get_ctx and (quiet or invocation) then
+		ctx = vim.tbl_extend("error", source, invocation or {})
 	end
 	if ctx then
 		arg = arg(ctx, instance)
 	else
 		return
 	end
-	instance.term:put(arg, true)
+	if quiet then
+		instance.term:send_input(arg)
+	else
+		instance.term:put(arg, true)
+	end
 end
 
 ---Resolve the query of a put from the typed count, if any, and the current buffer. In an input term, a query without a
@@ -878,19 +1100,20 @@ function M.put(query, arg, opts)
 	local invocation, source
 	invocation, arg, source = prepare_put(arg)
 	query = M.resolve_put_query(query, opts)
+	local function paste(instance, quiet)
+		put(instance, invocation, arg, source, quiet)
+	end
 	if opts and opts.new then
 		query = normalize_query(query)
-		return get_query_commands(query, get_filter(query), function(commands)
+		return get_query_commands(query, get_filter(query), function(commands, on_failure)
 			local item = any_command(commands)
 				or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
-			make_item(item, function(instance)
-				put(instance, invocation, arg, source)
-			end, query.instance_count, query.on_failure)
+			make_item(item, paste, query.instance_count, on_failure, nil, false, paste)
 		end, true)
 	end
 	with_query(query, function(instance)
-		put(instance, invocation, arg, source)
-	end)
+		paste(instance)
+	end, false, paste)
 end
 
 function M.read(instance_count, opts, cb)
@@ -950,42 +1173,13 @@ function M.start(query, forking)
 	if holder and holder ~= forking then
 		return abandon_taken_instance(forking, query.on_failure, query.instance_count)
 	end
-	local function start_item(item)
+	return get_query_commands(query, get_filter(query), function(commands, on_failure)
+		local item = any_command(commands)
+			or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
 		make_item(item, query.hidden and prepare or function(instance)
 			instance.term:focus()
-		end, query.instance_count, query.on_failure, forking, not not query.hidden)
-	end
-	if query.workflow then
-		return start_item(vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] }))
-	end
-	local function start_command()
-		get_query_commands(
-			query,
-			get_filter(query),
-			start_guard.wrap(forking, function(commands)
-				local item = any_command(commands)
-					or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
-				start_item(item)
-			end, query.on_failure),
-			true,
-			forking,
-			query.on_failure
-		)
-	end
-	if query.cwd[1] then
-		require("neoplane.git").ensure_worktree(
-			query.cwd[1],
-			start_guard.wrap(forking, function(ok)
-				if ok then
-					start_command()
-				else
-					abandon(forking, query.on_failure, "no worktree at " .. query.cwd[1])
-				end
-			end, query.on_failure)
-		)
-	else
-		start_command()
-	end
+		end, query.instance_count, on_failure, forking, not not query.hidden)
+	end, true, forking)
 end
 
 ---Open an input term, focused in insert mode, holding a draft handed to `opts.on_submit` on Submit.

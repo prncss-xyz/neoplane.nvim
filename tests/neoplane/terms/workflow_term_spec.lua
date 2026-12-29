@@ -66,9 +66,18 @@ local T = MiniTest.new_set({
 
 T["the output is read-only, followed while its end is in view, and hidden or shown at will"] = function()
 	child.lua([[
-		start()
+		local format = require("neoplane.terms.format_item").format_item(false)
+		local function shows(icon, status, working)
+			local item = terms.panel_history.filter(function(row) return row.key == "work" end)[1]
+			assert(item.status == status and vim.startswith(format(item), icon))
+			assert(terms.has_working() == working)
+		end
+		start({ on_success = function(output)
+			shows("◌ ", "success", false)
+			table.insert(calls, { "success", output.lines(10) })
+		end })
 		assert(shown() and vim.api.nvim_get_current_buf() == bufnr and not vim.bo[bufnr].modifiable)
-		assert(terms.has_working())
+		shows("◌ ", "working", true)
 		console.write("one\r\ntw")
 		console.write("o\nthree")
 		assert(vim.deep_equal(lines(), { "one", "two", "three" }))
@@ -84,7 +93,8 @@ T["the output is read-only, followed while its end is in view, and hidden or sho
 		resume()
 		expect(function() return #calls == 1 end)
 		assert(vim.deep_equal(calls, { { "success", { "one", "two", "three", "four" } } }), vim.inspect(calls))
-		assert(shown() and listed() and not terms.has_working())
+		assert(shown() and listed())
+		shows("✔ ", "success", false)
 	]])
 end
 
@@ -258,6 +268,208 @@ T["a term that cannot be shown runs nothing, reports once and gives the host bac
 	]],
 		{ kind, message }
 	)
+end
+
+T["a failed preview show releases the launch and restores the previously visible term"] = MiniTest.new_set({
+	parametrize = {
+		{ "later focus", "split", "BufEnter" }, { "later toggle", "split", "BufEnter" },
+		{ "artifact commitment", "split", "BufEnter" },
+		{ "later focus", "split", "BufLeave" }, { "artifact commitment", "float", "BufLeave" },
+	},
+})
+
+T["a failed preview show releases the launch and restores the previously visible term"]["without running the workflow"] = function(path, layout, event)
+	child.lua([[
+		local path, layout, event = ...
+		local host = require("neoplane.terms.host")
+		require("neoplane").set_layout(layout)
+		start({ key = "shown", name = "shown", display_name = "shown" })
+		local previous, old_window = assert(host.current()), vim.api.nvim_get_current_win()
+		local windows = vim.api.nvim_list_wins()
+		local task = root .. "/artifacts/sample/feature/task.md"
+		local active = require("neoplane.terms.artifacts.active")
+		local release, shown_buffer, ran, dismissed
+		local checkout_calls, detachments = 0, 0
+		local config = require("neoplane.config")
+		config.middlewares = { "hold" }
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		terms.subscribe(function(event, item)
+			if item.task_path == task and event.type == "detach" then
+				detachments = detachments + 1
+				dismissed = event.dismissed
+			end
+		end)
+		local definition = {
+			key = "held", name = "held", display_name = "held", cwd = root,
+			task_path = task, task_project = "sample",
+			workflow = function() ran = true end,
+			on_failure = function(code, reason) table.insert(calls, { code, reason }) end,
+		}
+		if path ~= "artifact commitment" then
+			definition.hidden = true
+			terms.start(definition)
+			assert(release and active.is_busy(task) and host.current() == previous)
+		end
+		vim.api.nvim_create_autocmd(event, { once = true, callback = function(args)
+			shown_buffer = event == "BufEnter" and args.buf or nil
+			error("cannot show preview", 0)
+		end })
+		if path == "artifact commitment" then
+			definition.cwd = root .. "/projects/sample/feature"
+			definition.checkout_project = "sample"
+			definition.checkout_branch = "feature"
+			require("neoplane.git").ensure_project = function() checkout_calls = checkout_calls + 1 end
+			require("neoplane.terms.artifacts.commands").run(definition)
+		else
+			terms[path == "later focus" and "focus" or "toggle"]({ instance_count = 3 })
+		end
+		assert(#calls == 1 and calls[1][1] == nil and calls[1][2]:find("cannot show preview", 1, true), vim.inspect(calls))
+		assert(host.current() == previous and vim.api.nvim_get_current_win() == old_window,
+			"the preceding hosted view was not restored")
+		assert(vim.deep_equal(vim.api.nvim_list_wins(), windows), vim.inspect(vim.api.nvim_list_wins()))
+		assert(not shown_buffer or not vim.api.nvim_buf_is_valid(shown_buffer))
+		assert(detachments == 1 and not dismissed and not active.has(task) and checkout_calls == 0)
+		assert(#terms.panel_history.filter(function(item) return item.key == "held" end) == 0)
+		config.middlewares = {}
+		terms.start({ key = "replacement", instance_count = 3, cwd = root, cmd = "cat", hidden = true })
+		if release then release() end
+		assert(not ran and #calls == 1 and detachments == 1)
+	]], { path, layout, event })
+end
+
+T["rolls back a workflow that fails its create announcement"] = MiniTest.new_set({
+	parametrize = { { false }, { true } },
+})
+
+T["rolls back a workflow that fails its create announcement"]["for an immediate or prepared term"] = function(prepared)
+	child.lua([[
+		local prepared = ...
+		local active = require("neoplane.terms.artifacts.active")
+		local auto = require("neoplane.terms.artifacts.auto")
+		local task = root .. "/artifacts/sample/feature/task.md"
+		local config = require("neoplane.config")
+		local release, ran, detachments = nil, false, 0
+		local launch = prepared and { path = task, project = "sample", step = "work", terminal = true } or nil
+		if prepared then
+			active.add(task, "sample", launch)
+			config.middlewares = { "hold" }
+			package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+				release = function() continue(item) end
+			end
+			auto.subscribe_auto(function()
+				local listed = terms.panel_history.filter(function(item) return item.task_path == task end)
+				if listed[1] and listed[1].status == "idle" then error("create callback failed", 0) end
+			end)
+		else
+			active.subscribe(function()
+				if active.has(task) then error("create callback failed", 0) end
+			end)
+		end
+		terms.subscribe(function(event, item)
+			if item.task_path == task and event.type == "detach" then detachments = detachments + 1 end
+		end)
+		terms.start({ key = "held", display_name = "held", cwd = root, task_path = task, task_project = "sample",
+			workflow = function() ran = true end, auto_launch = launch, auto_step = prepared, hidden = true,
+			on_failure = function(code, reason) table.insert(calls, { code, reason }) end })
+		if prepared then
+			assert(release and active.occupancy().count == 1 and active.auto_step_count() == 1)
+			terms.focus({ instance_count = 2 })
+			release()
+		end
+		assert(#calls == 1 and calls[1][1] == nil and calls[1][2]:find("create callback failed", 1, true), vim.inspect(calls))
+		assert(not ran and detachments == 1 and not active.has(task) and active.auto_step_count() == 0)
+		assert(not listed() and not shown() and not terms.has_working())
+		assert(not vim.iter(vim.api.nvim_list_bufs()):any(function(buf)
+			return vim.startswith(vim.api.nvim_buf_get_name(buf), "neoplane://workflow/")
+		end))
+		config.middlewares = {}
+		start({ key = "replacement", hidden = true })
+		assert(listed(), "the failed workflow kept its instance count")
+	]], { prepared })
+end
+
+T["leaves an autocmd-installed replacement in its original host window when workflow show fails"] = MiniTest.new_set({
+	parametrize = { { "split" }, { "float" } },
+})
+
+T["leaves an autocmd-installed replacement in its original host window when workflow show fails"]["without reopening the preceding term"] = function(layout)
+	child.lua([[
+		require("neoplane").set_layout(...)
+		start({ key = "shown", display_name = "shown" })
+		local window = vim.api.nvim_get_current_win()
+		local windows = vim.api.nvim_list_wins()
+		local replacement = vim.api.nvim_create_buf(true, true)
+		vim.api.nvim_create_autocmd("BufEnter", { once = true, nested = true, callback = function()
+			vim.api.nvim_win_set_buf(window, replacement)
+			vim.wait(30)
+			error("replacement installed", 0)
+		end })
+		terms.start({ key = "held", display_name = "held", cwd = root,
+			workflow = function() error("must not run", 0) end,
+			on_failure = function(_, reason) table.insert(calls, reason) end })
+		vim.wait(30)
+		assert(#calls == 1 and calls[1]:find("replacement installed", 1, true), vim.inspect(calls))
+		assert(vim.deep_equal(vim.api.nvim_list_wins(), windows))
+		assert(vim.api.nvim_win_get_buf(window) == replacement and not shown())
+	]], { layout })
+end
+
+T["rolls back a prepared workflow when applying a held kill raises"] = function()
+	child.lua([[
+		require("neoplane").set_layout("split")
+		local active = require("neoplane.terms.artifacts.active")
+		local task = root .. "/artifacts/sample/feature/task.md"
+		local config = require("neoplane.config")
+		local release, ran, detachments = nil, false, 0
+		config.middlewares = { "hold" }
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		terms.subscribe(function(event, item)
+			if item.task_path == task and event.type == "detach" then detachments = detachments + 1 end
+		end)
+		terms.start({ key = "held", display_name = "held", cwd = root, task_path = task, task_project = "sample",
+			workflow = function() ran = true end,
+			on_failure = function(code, reason) table.insert(calls, { code, reason }) end })
+		local blank = vim.api.nvim_get_current_buf()
+		local instance_count = terms.panel_history.filter(function(item) return item.task_path == task end)[1].instance_count
+		assert(active.is_busy(task))
+		vim.api.nvim_create_autocmd("BufFilePost", { buffer = blank, once = true, callback = function()
+			terms.kill_in_dir(root)
+			vim.api.nvim_create_autocmd("WinLeave", { once = true, callback = function() error("cannot hide", 0) end })
+		end })
+		release()
+		assert(#calls == 1 and calls[1][1] == nil and calls[1][2]:find("cannot hide", 1, true), vim.inspect(calls))
+		assert(not ran and not active.has(task) and detachments == 1 and not listed())
+		assert(not vim.api.nvim_buf_is_valid(blank) and #vim.api.nvim_list_wins() == 1)
+		config.middlewares = {}
+		start({ key = "replacement", hidden = true, instance_count = instance_count })
+		assert(listed())
+	]])
+end
+
+T["does not report a workflow start failure twice when its handler raises"] = function()
+	child.lua([[
+		local active = require("neoplane.terms.artifacts.active")
+		local task = root .. "/artifacts/sample/feature/task.md"
+		active.subscribe(function()
+			if active.has(task) then error("create failed", 0) end
+		end)
+		local reports = 0
+		local ok, err = pcall(terms.start, { key = "held", display_name = "held", cwd = root,
+			task_path = task, task_project = "sample",
+			workflow = function() error("must not run", 0) end,
+			on_failure = function(code, reason)
+				reports = reports + 1
+				assert(code == nil and reason == "create failed", tostring(reason))
+				error("handler raised", 0)
+			end,
+		})
+		assert(not ok and err == "handler raised" and reports == 1, vim.inspect({ err, reports }))
+		assert(not active.has(task) and not listed())
+	]])
 end
 
 T["an error raised by on_success is reported, not swallowed"] = function()

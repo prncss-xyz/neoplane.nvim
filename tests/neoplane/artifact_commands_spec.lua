@@ -776,109 +776,101 @@ T["steps are offered for an artifact project without a checkout"] = function()
 	MiniTest.expect.equality(child.lua_get("cwd_started"), child.lua_get("expected"))
 end
 
-T["preparing steps are visible, inert, active, and launch only once"] = function()
+T["a committed artifact launch is listed under its intended checkout before Git or middleware finishes"] = function()
 	child.lua([[
-		local cwd = "/projects/sample/feature"
-		local task = "/artifacts/sample/feature/task.md"
-		local project_ready, checkout_ready, middleware_ready, panel_history
-		local projects, spawned, focused = 0, 0, 0
-		package.loaded["neoplane.config"] = {
-			dirs = { projects = "/projects", artifacts = "/artifacts" },
-			middlewares = { "test_fork" },
-			on_status = function() end,
-		}
-		package.loaded["neoplane.git"] = {
-			ensure_project = function(_, callback)
-				projects = projects + 1
-				project_ready = callback
-			end,
-			ensure_worktree = function(_, callback)
-				if checkout_ready then callback(true) else checkout_ready = callback end
-			end,
-		}
-		package.loaded["neoplane.middlewares.test_fork"] = function(item, callback)
-			middleware_ready = function(err) callback(vim.tbl_extend("force", {}, item), err) end
-		end
-		package.loaded["neoplane.terms.get_commands"] = {
-			get_commands = function(_, _, callback) callback({}) end,
-		}
-		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() end, link = function() end, contains = function() return false end }
-		package.loaded["neoplane.terms.create_term"] = {
-			new = function()
-				spawned = spawned + 1
-				return { focus = function() focused = focused + 1 end }
-			end,
-		}
-		package.loaded["neoplane.terms.term_panel"] = {
-			open = function(history) panel_history = history end,
-		}
+		local root = vim.fn.tempname()
+		local projects, artifacts = root .. "/projects", root .. "/artifacts"
+		local cwd = projects .. "/sample/feature"
+		local task = artifacts .. "/sample/feature/task.md"
+		local project_ready, checkout_ready, middleware_ready, confirm
+		local projects_started, links, git_queries = 0, 0, 0
+		package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() error("unexpected file open") end }
+		require("neoplane").setup({
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" }, templates = {}, middlewares = { "hold" },
+			term_panel = { width = 40, keybindings = {} },
+		})
+		local git = require("neoplane.git")
 		local terms = require("neoplane.terms")
 		local commands = require("neoplane.terms.artifacts.commands")
 		local active = require("neoplane.terms.artifacts.active")
-		terms.raise_panel()
+		local host = require("neoplane.terms.host")
 		local function items()
-			return panel_history.filter(function(item) return not item.artifact end)
+			return terms.panel_history.filter(function(item) return item.key == "do:feature" end)
+		end
+		git.ensure_project = function(project, continue)
+			assert(project == "sample" and not vim.uv.fs_stat(cwd))
+			assert(#items() == 1 and items()[1].cwd == cwd and host.current())
+			projects_started = projects_started + 1
+			project_ready = continue
+		end
+		git.ensure_worktree = function(dir, continue)
+			assert(dir == cwd)
+			if vim.uv.fs_stat(dir) then return continue(true) end
+			checkout_ready = continue
+		end
+		package.loaded["neoplane.helpers.confirm"] = function(_, answer) confirm = answer end
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			middleware_ready = function() continue(vim.tbl_extend("force", {}, item)) end
+		end
+		require("neoplane.terms.artifacts.cwd").link = function(dir)
+			assert(dir == cwd and vim.uv.fs_stat(cwd))
+			links = links + 1
 		end
 		local definition = {
-			name = "do:feature", cmd = "echo done", cwd = cwd, artifact_dir = "/artifacts/sample/feature",
-			checkout_project = "sample", checkout_branch = "feature",
-			task_path = task, task_project = "sample",
+			name = "do:feature", cmd = "pwd; cat", cwd = cwd, artifact_dir = vim.fs.dirname(task),
+			checkout_project = "sample", checkout_branch = "feature", task_path = task, task_project = "sample",
 		}
-		commands.run(vim.deepcopy(definition))
-		assert(#items() == 1 and items()[1].status == "preparing")
-		assert(active.has(task) and active.occupancy().count == 1)
-		local number = items()[1].instance_count
-		local query = { instance_count = number }
-		terms.focus(query)
-		terms.toggle(query)
-		terms.restart(query)
-		terms.kill_in_dir(cwd)
-		terms.read(number, {}, function() error("Unexpected read") end)
-		items()[1].term:put("hello")
-		commands.run(vim.deepcopy(definition))
+		local needs_confirmation = vim.tbl_extend("force", {}, definition, { confirm = true })
+		commands.run(needs_confirmation)
+		assert(#items() == 0 and not host.current() and projects_started == 0)
+		confirm(false)
+		assert(projects_started == 0 and not active.has(task))
+		commands.run(needs_confirmation)
+		confirm(true)
+		local pending, blank = items()[1], host.current().bufnr
+		assert(pending and vim.bo[blank].buftype ~= "terminal" and active.is_busy(task))
+		assert(active.occupancy().count == 1 and links == 0)
+		confirm = nil
+		commands.run(needs_confirmation)
+		assert(confirm)
+		confirm(true)
 		terms.start({ key = definition.name, cwd = cwd })
-		assert(projects == 1 and spawned == 0 and focused == 0)
-		project_ready("/projects/sample/main")
-		assert(#items() == 1 and items()[1].status == "preparing")
+		local system = vim.system
+		vim.system = function(cmd, opts, done)
+			if opts and opts.cwd == cwd then
+				assert(vim.uv.fs_stat(cwd), "a panel Git query used the missing checkout")
+				git_queries = git_queries + 1
+			end
+			return system(cmd, opts, done)
+		end
+		terms.raise_panel()
+		local rows = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+		assert(vim.iter(rows):any(function(line) return line:find("feature", 1, true) ~= nil end))
+		assert(git_queries == 0)
+		assert(projects_started == 1 and #items() == 1)
+		project_ready(projects .. "/sample/main")
+		assert(checkout_ready and not middleware_ready and links == 0)
+		vim.fn.mkdir(cwd, "p")
 		checkout_ready(true)
-		assert(spawned == 0 and items()[1].status == "preparing")
-		commands.run(vim.deepcopy(definition))
-		assert(projects == 1)
+		assert(items()[1] == pending and middleware_ready and links == 1)
+		assert(vim.bo[blank].buftype ~= "terminal")
 		middleware_ready()
-		assert(spawned == 1 and focused == 1)
-		assert(#items() == 1 and items()[1].status == "idle" and items()[1].instance_count == number)
-		assert(active.has(task) and active.occupancy().count == 1)
-		local retry = vim.deepcopy(definition)
-		retry.name = "retry:feature"
-		commands.run(vim.deepcopy(retry))
-		project_ready("/projects/sample/main")
-		local failure
-		vim.notify = function(message) failure = message end
-		middleware_ready("Could not prepare agent")
-		assert(failure == "Could not prepare agent" and #items() == 1)
-		assert(active.occupancy().count == 1)
-		retry.confirm = true
-		package.loaded["neoplane.helpers.confirm"] = function(_, callback) callback(false) end
-		commands.run(vim.deepcopy(retry))
-		project_ready("/projects/sample/main")
-		assert(#items() == 1 and spawned == 1)
-		assert(active.occupancy().count == 1)
-		local opened
-		package.loaded["neoplane.config"].create = function(path) opened = path end
-		package.loaded["neoplane.helpers.project_file"] = { get_project_file = function() return cwd .. "/README.md" end }
-		retry.confirm, retry.cmd, retry.tag = nil, nil, "open"
-		commands.run(vim.deepcopy(retry))
-		assert(#items() == 2 and items()[1].status == "preparing")
-		commands.run(vim.deepcopy(retry))
-		project_ready("/projects/sample/main")
-		assert(opened == cwd .. "/README.md" and #items() == 1 and spawned == 1)
+		assert(#items() == 1 and items()[1] == pending and pending.status == "idle")
+		assert(vim.bo[blank].buftype == "terminal" and active.is_busy(task) and active.occupancy().count == 1)
+		assert(vim.wait(3000, function()
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(blank, 0, -1, false), cwd)
+		end, 10))
+		assert(vim.wait(3000, function() return git_queries > 0 end, 10), "the panel kept the missing-checkout result")
+		terms.kill_in_dir(cwd)
+		vim.fn.delete(root, "rf")
 	]])
 end
 
 T["failed forks disappear and can be retried"] = function()
 	child.lua([[
 		local ready, panel_history
-		package.loaded["neoplane.config"] = { dirs = {} }
+		package.loaded["neoplane.config"] = { dirs = { projects = "/projects" } }
 		package.loaded["neoplane.git"] = {
 			ensure_project = function(_, callback) ready = callback end,
 			ensure_worktree = function(_, callback) ready = callback end,
@@ -895,7 +887,7 @@ T["failed forks disappear and can be retried"] = function()
 			return panel_history.filter(function(item) return not item.artifact end)
 		end
 		local definition = {
-			name = "do:feature", cmd = "echo done", cwd = "/projects/sample/feature",
+			name = "do:feature", cmd = "echo done", hidden = true, cwd = "/projects/sample/feature",
 			checkout_project = "sample", checkout_branch = "feature",
 			task_path = "/artifacts/sample/feature/task.md", task_project = "sample",
 		}
@@ -911,6 +903,173 @@ T["failed forks disappear and can be retried"] = function()
 		commands.run(vim.deepcopy(definition))
 		assert(#items() == 1 and active.has(definition.task_path))
 	]])
+end
+
+T["manual artifact checkout failure reports once and releases the claim"] = MiniTest.new_set({
+	parametrize = { { "project" }, { "worktree" }, { "raised" }, { "handler raises" } },
+})
+
+T["manual artifact checkout failure reports once and releases the claim"]["after delayed preparation"] = function(failure)
+	child.lua([[
+		local failure = ...
+		local root = vim.fn.tempname()
+		local projects, artifacts = root .. "/projects", root .. "/artifacts"
+		local repo, cwd = projects .. "/sample/main", projects .. "/sample/feature"
+		local task = artifacts .. "/sample/feature/task.md"
+		local notices, calls, lookup, ready = {}, {}, nil, nil
+		vim.notify = function(message) table.insert(notices, message) end
+		require("neoplane").setup({
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" }, templates = {}, middlewares = {},
+		})
+		if failure == "project" or failure == "handler raises" then
+			package.loaded["neoplane.helpers.system"] = function(command, _, done)
+				assert(command[1] == "gh" and command[2] == "repo" and command[3] == "view", vim.inspect(command))
+				lookup = function() done({ code = 1, stderr = "unavailable test repo" }) end
+			end
+		end
+		local git = require("neoplane.git")
+		if failure == "worktree" then
+			local function run(args)
+				local result = vim.system(vim.list_extend({ "git", "-C", repo }, args), { text = true }):wait()
+				assert(result.code == 0, result.stderr)
+			end
+			vim.fn.mkdir(repo, "p")
+			run({ "init", "-b", "main" })
+			run({ "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "Test" })
+			run({ "worktree", "add", "-b", "feature", root .. "/occupied" })
+		elseif failure == "raised" then
+			git.ensure_project = function(_, done) ready = function() done(repo) end end
+			git.ensure_worktree = function() error("checkout preparation raised", 0) end
+		end
+		local terms = require("neoplane.terms")
+		local commands = require("neoplane.terms.artifacts.commands")
+		local active = require("neoplane.terms.artifacts.active")
+		local function items()
+			return terms.panel_history.filter(function(item) return item.task_path == task end)
+		end
+		local detached
+		terms.subscribe(function(event, item)
+			if item.task_path == task and event.type == "detach" then detached = event end
+		end)
+		commands.run({ name = "manual", cmd = "cat", cwd = cwd, hidden = true,
+			checkout_project = "sample", checkout_branch = "feature", task_path = task, task_project = "sample",
+			on_failure = function(code, reason)
+				table.insert(calls, { code = code, reason = reason, released = not active.has(task) and #items() == 0 })
+				if failure == "handler raises" then error("on_failure raised", 0) end
+			end })
+		assert(#calls == 0 and active.has(task) and #items() == 1)
+		if lookup or ready then
+			local ok, err = pcall(lookup or ready)
+			assert(ok == (failure ~= "handler raises") and (ok or tostring(err):find("on_failure raised", 1, true)), tostring(err))
+		end
+		assert(vim.wait(3000, function() return not active.has(task) end, 5))
+		assert(#calls == 1 and calls[1].code == nil and calls[1].released, vim.inspect({ calls, notices }))
+		assert(calls[1].reason == ({ project = "no checkout of sample", worktree = "no worktree at " .. cwd,
+			raised = "checkout preparation raised", ["handler raises"] = "no checkout of sample" })[failure])
+		assert(detached and not detached.dismissed and #items() == 0)
+		local diagnostic = vim.tbl_filter(function(notice)
+			return notice:find("Failed to look up repo", 1, true) or notice:find("Failed to create worktree", 1, true)
+		end, notices)
+		assert(#diagnostic == (failure == "raised" and 0 or 1), vim.inspect(notices))
+		vim.fn.delete(root, "rf")
+	]], { failure })
+end
+
+T["artifact preparation reports a step recording error after checkout"] = MiniTest.new_set({
+	parametrize = { { "handled" }, { "handler raises" }, { "unhandled" } },
+})
+
+T["artifact preparation reports a step recording error after checkout"]["before handing off to a job"] = function(reporting)
+	child.lua([[
+		local reporting = ...
+		local root = vim.fn.tempname()
+		local projects, artifacts = root .. "/projects", root .. "/artifacts"
+		local checkout = projects .. "/sample/feature"
+		local task = artifacts .. "/sample/feature/task.md"
+		vim.fn.mkdir(checkout, "p")
+		require("neoplane").setup({ dirs = { projects = projects, artifacts = artifacts }, templates = {}, middlewares = {} })
+		local active = require("neoplane.terms.artifacts.active")
+		local terms = require("neoplane.terms")
+		local git = require("neoplane.git")
+		local ready, detach
+		local calls = {}
+		local function listed()
+			return terms.panel_history.filter(function(item) return item.task_path == task end)
+		end
+		git.ensure_project = function(_, done) done(checkout) end
+		git.ensure_worktree = function(_, done) ready = function() done(true) end end
+		terms.subscribe(function(event, item)
+			if item.task_path == task and event.type == "detach" then detach = event end
+		end)
+		require("neoplane.terms.artifacts.commands").run({ name = "manual", cmd = "cat", cwd = checkout, hidden = true,
+			checkout_project = "sample", checkout_branch = "feature", task_path = task, task_project = "sample",
+			step_source = task, step_label = "Record me",
+			on_failure = reporting ~= "unhandled" and function(code, reason)
+				table.insert(calls, { code = code, reason = reason, released = #listed() == 0 and not active.has(task) })
+				if reporting == "handler raises" then error("recording failure handler raised", 0) end
+			end or nil })
+		assert(ready and #listed() == 1 and active.is_busy(task) and not vim.uv.fs_stat(task))
+		local ok, err = pcall(ready)
+		assert(ok == (reporting == "handled"), tostring(err))
+		if reporting == "unhandled" then
+			assert(#calls == 0 and tostring(err):find("E484", 1, true), tostring(err))
+		else
+			assert(#calls == 1 and calls[1].code == nil and calls[1].released, vim.inspect(calls))
+			assert(calls[1].reason:find("E484", 1, true), vim.inspect(calls))
+			if not ok then assert(tostring(err):find("recording failure handler raised", 1, true), tostring(err)) end
+		end
+		assert(#listed() == 0 and not active.has(task) and detach and not detach.dismissed)
+		vim.fn.delete(root, "rf")
+	]], { reporting })
+end
+
+T["cancelling an artifact launch during step recording wins over a read error"] = MiniTest.new_set({
+	parametrize = { { true }, { false } },
+})
+
+T["cancelling an artifact launch during step recording wins over a read error"]["with a real BufReadPost"] = function(with_handler)
+	child.lua([[
+		local with_handler = ...
+		local root = vim.fn.tempname()
+		local projects, artifacts = root .. "/projects", root .. "/artifacts"
+		local checkout = projects .. "/sample/feature"
+		local task = artifacts .. "/sample/feature/task.md"
+		vim.fn.mkdir(checkout, "p")
+		vim.fn.mkdir(vim.fs.dirname(task), "p")
+		vim.fn.writefile({ "Task" }, task)
+		require("neoplane").setup({ dirs = { projects = projects, artifacts = artifacts }, templates = {}, middlewares = {} })
+		local active = require("neoplane.terms.artifacts.active")
+		local terms = require("neoplane.terms")
+		local git = require("neoplane.git")
+		local ready, reads, jobs, failures, detached = nil, 0, 0, {}, {}
+		local function listed()
+			return terms.panel_history.filter(function(item) return item.task_path == task end)
+		end
+		git.ensure_project = function(_, done) done(checkout) end
+		git.ensure_worktree = function(_, done) ready = function() done(true) end end
+		terms.subscribe(function(event, item)
+			if item.task_path == task and event.type == "detach" then table.insert(detached, event) end
+		end)
+		vim.cmd.edit(task)
+		vim.api.nvim_create_autocmd("BufReadPost", { buffer = vim.api.nvim_get_current_buf(), once = true, callback = function()
+			reads = reads + 1
+			terms.kill_in_dir(checkout)
+			error("step reload failed after cancellation", 0)
+		end })
+		vim.api.nvim_create_autocmd("TermOpen", { callback = function() jobs = jobs + 1 end })
+		require("neoplane.terms.artifacts.commands").run({ name = "manual", cmd = "cat", cwd = checkout, hidden = true,
+			checkout_project = "sample", checkout_branch = "feature", task_path = task, task_project = "sample",
+			step_source = task, step_label = "Record me",
+			on_failure = with_handler and function(_, reason) table.insert(failures, reason) end or nil })
+		assert(ready and #listed() == 1 and active.is_busy(task) and reads == 0)
+		local ok, err = pcall(ready)
+		ready()
+		assert(reads == 1 and jobs == 0 and #listed() == 0 and not active.has(task))
+		assert(#detached == 1 and detached[1].cancelled and detached[1].dismissed and not detached[1].failure)
+		assert(ok and #failures == 0, vim.inspect({ err, failures }))
+		vim.fn.delete(root, "rf")
+	]], { with_handler })
 end
 
 T["worktree steps are hidden while the task is in the merge queue"] = function()

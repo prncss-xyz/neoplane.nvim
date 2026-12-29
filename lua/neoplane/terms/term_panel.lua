@@ -326,7 +326,10 @@ local function update_git_status(state, dir)
 		return
 	end
 	if not vim.uv.fs_stat(dir) then
-		record_git_status(state, dir, false)
+		if cached then
+			state.git_statuses[dir] = nil
+			state.refresh()
+		end
 		return
 	end
 	state.git_statuses[dir] = { checked_at = os.time(), value = cached and cached.value }
@@ -360,22 +363,12 @@ local function update_git_status(state, dir)
 	end)
 end
 
----Whether two rows show the same thing, whatever their current text. A row of a preparing term is also matched by the
----term that replaces it for the same start.
+---Whether two rows show the same thing, whatever their current text.
 local function same_row(row, selected)
 	if row.url or selected.url then
 		return row.url == selected.url
 	end
-	local item, previous = row.item, selected.item
-	local replaced = item
-		and previous
-		and previous.status == "preparing"
-		and item.instance_count == previous.instance_count
-		and item.key == previous.key
-		and item.task_path == previous.task_path
-		and item.checkout_project == previous.checkout_project
-		and item.checkout_branch == previous.checkout_branch
-	return (item == previous or replaced)
+	return row.item == selected.item
 		and row.cwd == selected.cwd
 		and row.title == selected.title
 		and row.task_subtitle == selected.task_subtitle
@@ -585,6 +578,8 @@ local function open(query, history, subscribe, create_in_dir)
 		end
 		if
 			event.type == "create"
+			or event.type == "preparing"
+			or event.type == "processing"
 			or event.type == "focus"
 			or event.type == "status"
 			or event.type == "title"

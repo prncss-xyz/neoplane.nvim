@@ -141,6 +141,69 @@ local T = MiniTest.new_set({
 	},
 })
 
+T["shows an initially hidden preparing term in an already open task panel"] = function()
+	child.lua([[
+		add("misc/feat")
+		local dir = worktree("misc/feat")
+		local config = require("neoplane.config")
+		config.middlewares = { "hold" }
+		local release
+		package.loaded["neoplane.middlewares.hold"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		open_panel()
+		start("held", dir, "cat")
+		assert(vim.wait(1000, function()
+			return vim.iter(lines()):any(function(line)
+				return vim.startswith(line, "◌ held:2") and vim.endswith(line, "(preparing)")
+			end)
+		end), vim.inspect(lines()))
+		release()
+		assert(vim.wait(1000, function() return vim.tbl_contains(lines(), row("held", 2, "idle")) end), vim.inspect(lines()))
+		assert(vim.api.nvim_get_current_win() == panel_win)
+	]])
+end
+
+T["redraws task panel processing independently of status"] = MiniTest.new_set({
+	parametrize = { { false }, { true } },
+})
+
+T["redraws task panel processing independently of status"]["while and after a completion callback"] = function(wait_for_status)
+	child.lua([[
+		local wait_for_status = ...
+		add("misc/feat")
+		local dir = worktree("misc/feat")
+		local terms = require("neoplane.terms")
+		local config = require("neoplane.config")
+		local function shows(icon)
+			return vim.iter(lines()):any(function(line)
+				return vim.startswith(line, icon .. "held:2") and vim.endswith(line, "(success)")
+			end)
+		end
+		if wait_for_status then
+			config.on_status = function(item)
+				if item.key == "held" and item.status == "success" then
+					assert(vim.wait(1000, function() return shows("✔ ") end), vim.inspect(lines()))
+				end
+			end
+		end
+		open_panel()
+		local saw_completion
+		terms.start({ key = "held", cwd = dir, hidden = true, cmd = "read -r line; echo done",
+			on_success = function(output)
+				assert(vim.tbl_contains(output.lines(10), "done"))
+				saw_completion = vim.wait(1000, function() return shows("◌ ") end)
+			end })
+		local buffer = vim.iter(vim.api.nvim_list_bufs()):find(function(buf)
+			return vim.bo[buf].buftype == "terminal"
+		end)
+		vim.api.nvim_chan_send(vim.b[buffer].terminal_job_id, "\n")
+		assert(vim.wait(3000, function() return saw_completion ~= nil end) and saw_completion, vim.inspect(lines()))
+		assert(vim.wait(1000, function() return shows("✔ ") end), vim.inspect(lines()))
+		assert(not terms.has_working())
+	]], { wait_for_status })
+end
+
 T["lists the terms of a task worktree or directory under its row, unindented"] = function()
 	child.lua([[
 		add("misc")

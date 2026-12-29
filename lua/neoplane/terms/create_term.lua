@@ -175,6 +175,16 @@ local function run_then(action, continue)
 	end
 end
 
+local function complete(term, callback, ...)
+	local args = table.pack(...)
+	run_then(function()
+		term.send({ type = "processing", value = true })
+		callback(unpack(args, 1, args.n))
+	end, function()
+		term.send({ type = "processing", value = false })
+	end)
+end
+
 local function failed_first_start(term, terminal)
 	return term.start_failed and not term.attached_bufnr and not terminal.bufnr
 end
@@ -198,7 +208,7 @@ local function report_failure(term, job, report, exit_code, reason)
 	end
 	job.killed_during_failure_report = nil
 	if term.on_failure then
-		term.on_failure(exit_code, reason)
+		complete(term, term.on_failure, exit_code, reason)
 	end
 	if not ok then
 		error(err, 0)
@@ -269,7 +279,7 @@ end
 ---@param opts neoplane.TermOpts|table
 ---@return table? term nil when `prepare` is set, `opts.on_failure` is given and the job cannot start
 ---@return string? reason why that job could not start; it is not reported
-function Term:new(opts, send, prepare, min_runtime, notify)
+function Term:new(opts, send, prepare, min_runtime, notify, preview)
 	local instance = setmetatable({
 		send = send,
 		notify = notify,
@@ -341,7 +351,7 @@ function Term:new(opts, send, prepare, min_runtime, notify)
 		discards_failed_start = function()
 			return instance.held_kill ~= nil
 		end,
-	})
+	}, preview)
 
 	if prepare then
 		instance.terminal:spawn()
@@ -739,7 +749,7 @@ function Term:follow_request(terminal, job, exit_code)
 	end, function()
 		if not first_start_failed and not job.retired and not job.outcome_claimed and self.on_failure then
 			job.outcome_claimed = true
-			self.on_failure(job.killed_while_starting and job.stopped and 0 or exit_code)
+			complete(self, self.on_failure, job.killed_while_starting and job.stopped and 0 or exit_code)
 		end
 		job.request = nil
 	end)
@@ -803,7 +813,7 @@ function Term:on_exit(terminal, job_id, exit_code)
 	if not job.outcome_claimed then
 		job.outcome_claimed = true
 		if self.on_success then
-			self.on_success(job.output)
+			complete(self, self.on_success, job.output)
 		end
 	end
 end
@@ -832,11 +842,21 @@ function Term:is_in_view()
 end
 
 function Term:put(str, start_insert)
-	if not self:focus() or not self.terminal.job_id or self.job.request == "kill" then
+	if self:focus() then
+		self:send_input(str, start_insert)
+	end
+end
+
+function Term:send_input(str, start_insert)
+	local job_id = self.terminal.job_id
+	if not job_id or self.job.request == "kill" then
 		return
 	end
 	vim.schedule(function()
-		vim.api.nvim_chan_send(self.terminal.job_id, "\27[200~" .. str .. "\27[201~")
+		if self.terminal.job_id ~= job_id or self.job.request == "kill" then
+			return
+		end
+		vim.api.nvim_chan_send(job_id, "\27[200~" .. str .. "\27[201~")
 		if start_insert then
 			vim.schedule(function()
 				terminal_buffer.start_insert(self.terminal.bufnr)

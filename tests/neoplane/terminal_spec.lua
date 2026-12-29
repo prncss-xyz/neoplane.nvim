@@ -1546,7 +1546,9 @@ T["a job that cannot start reports a failure through on_failure, or raises witho
 				table.insert(failures, { code = code, reason = reason })
 			end,
 		}, function(event)
-			table.insert(events, event.type == "status" and event.value or event.type)
+			if event.type ~= "processing" then
+				table.insert(events, event.type == "status" and event.value or event.type)
+			end
 		end)
 		local before = vim.api.nvim_list_bufs()
 		local function attempt()

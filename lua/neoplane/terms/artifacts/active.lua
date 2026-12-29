@@ -71,6 +71,12 @@ function M.add(path, project, owner, is_retained)
 	end)
 end
 
+function M.retain(path, owner)
+	change(path, function()
+		retained[owner] = true
+	end)
+end
+
 ---@param path string
 ---@param owner table
 ---@param busy boolean

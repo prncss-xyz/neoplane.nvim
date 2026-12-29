@@ -1,9 +1,10 @@
 local M = {}
 
 local default_icon = "  "
+M.processing_icon = "◌ "
 
 local status_icons = {
-	preparing = "◌ ",
+	preparing = M.processing_icon,
 	idle = "○ ",
 	working = "● ",
 	blocked = "! ",
@@ -35,7 +36,7 @@ function M.format_item(global, include_title)
 		include_title = true
 	end
 	return function(item)
-		local res = status_icons[item.status] or default_icon
+		local res = item.processing and M.processing_icon or status_icons[item.status] or default_icon
 		local identifier = item.key .. ":" .. item.instance_count .. (item.changed and "*" or "")
 		res = res .. pad(identifier, 20)
 		if item.display_name and item.display_name ~= item.key then

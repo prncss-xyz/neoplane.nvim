@@ -836,10 +836,10 @@ settle = function(launch, report)
 		launches[launch] = nil
 		return
 	end
-	if launch.terminal and not launch.started and not launch.failed then
+	if launch.terminal and not launch.started and not launch.failed and not launch.cancelled then
 		fail(launch, "no terminal started", report)
 	end
-	if launch.started or launch.failed then
+	if launch.started or launch.failed or launch.cancelled then
 		release(launch, report)
 	elseif not launch.held then
 		launch.held = true
@@ -959,7 +959,7 @@ end
 ---@param item table
 function M.track(event, item)
 	local launch = item.auto_launch
-	if event.type == "create" then
+	if event.type == "preparing" or event.type == "create" then
 		launches[launch] = launches[launch] or {}
 		launches[launch][item] = true
 		if item.status ~= "preparing" then
@@ -967,6 +967,7 @@ function M.track(event, item)
 			require("neoplane.terms.artifacts.active").remove(launch.path, launch)
 		end
 	elseif event.type == "detach" and launches[launch] then
+		launch.cancelled = launch.cancelled or event.cancelled
 		if event.dismissed and not launch.presence then
 			dismissed[launch.path] = true
 		end

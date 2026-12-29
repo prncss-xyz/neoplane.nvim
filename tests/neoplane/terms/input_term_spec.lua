@@ -943,12 +943,18 @@ T["deferred submission hides the input and ignores completion after cancellation
 	child.lua([[
 		assert(not vim.bo[buf].modifiable)
 		assert(not shown_input())
-		assert(listed(item))
+		local function row_starts_with(icon)
+			return vim.iter(panel_lines()):any(function(line)
+				return vim.startswith(line, icon .. "input:" .. item.instance_count)
+			end)
+		end
+		assert(row_starts_with("◌ ") and not terms.has_working())
 		item.term:toggle()
-		assert(shown_input())
-		item.term:toggle()
+		assert(shown_input() and vim.wo.winbar:find("◌", 1, true))
+		terms.restart({ instance_count = item.instance_count })
 		finish(false)
-		assert(not shown_input())
+		assert(shown_input() and not vim.wo.winbar:find("◌", 1, true))
+		assert(row_starts_with("○ "))
 		assert(vim.bo[buf].modifiable and vim.deep_equal(lines(buf), { "draft" }))
 		item.term:focus()
 		finish = nil

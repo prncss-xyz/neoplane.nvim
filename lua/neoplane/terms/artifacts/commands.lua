@@ -439,12 +439,15 @@ function M.has_terminal(definition)
 	return definition.tag == "agent" or definition.workflow ~= nil or definition.cmd ~= nil
 end
 
-local function run_ready(definition, forking)
+local function run_ready(definition, forking, confirmed, on_handoff)
 	if definition.refusal then
 		return vim.notify(definition.refusal, vim.log.levels.ERROR)
 	end
 	if definition.step_label and definition.step_source and vim.endswith(definition.step_source, ".md") then
 		record_step(definition.step_source, definition.step_label)
+	end
+	if on_handoff then
+		on_handoff()
 	end
 	if not M.has_terminal(definition) then
 		if definition.tag == nil and definition.on_success == nil then
@@ -471,25 +474,37 @@ local function run_ready(definition, forking)
 	definition.key = definition.name
 	definition.display_name = definition.name
 	definition.cmd_expanded = true
-	require("neoplane.terms").start(definition, forking)
+	local query = confirmed and vim.tbl_extend("force", {}, definition, { confirm = false }) or definition
+	require("neoplane.terms").start(query, forking)
 end
 
-function M.run(definition)
-	if
-		definition.refusal
-		or not definition.checkout_project
-		or (definition.tag == nil and definition.cmd == nil and definition.on_success == nil)
+local function run(definition, terminal, confirmed)
+	if definition.refusal or not definition.checkout_project
+		or not terminal and definition.tag == nil and definition.on_success == nil
 	then
-		return run_ready(definition)
+		return run_ready(definition, nil, confirmed)
 	end
-	local forking = require("neoplane.terms").fork(definition)
+	local forking = require("neoplane.terms").fork(definition, terminal)
 	if not forking then
 		return
 	end
+	local checking = true
+	local on_failure = definition.on_failure and function(code, reason)
+		if not checking then
+			error(reason, 0)
+		end
+		checking = false
+		definition.on_failure(code, reason)
+	end or nil
+	local function fail_checkout(reason)
+		start_guard.fail(forking, reason)
+		if on_failure then
+			on_failure(nil, reason)
+		end
+	end
 	local prepare_worktree = start_guard.wrap(forking, function(checkout)
 		if not checkout then
-			start_guard.fail(forking, "no checkout of " .. definition.checkout_project)
-			return
+			return fail_checkout("no checkout of " .. definition.checkout_project)
 		end
 		definition.cwd = definition.checkout_branch
 				and paths.checkout(definition.checkout_project, definition.checkout_branch)
@@ -499,16 +514,35 @@ function M.run(definition)
 			start_guard.wrap(forking, function(ok)
 				if ok then
 					forking.cwd = definition.cwd
-					run_ready(definition, forking)
+					forking.definition_ready = true
+					run_ready(definition, forking, confirmed, function()
+						checking = false
+					end)
 				else
-					start_guard.fail(forking, "no worktree at " .. definition.cwd)
+					fail_checkout("no worktree at " .. definition.cwd)
 				end
-			end)
+			end, on_failure)
 		)
-	end)
+	end, on_failure)
 	start_guard.wrap(forking, function()
-		require("neoplane.git").ensure_project(definition.checkout_project, prepare_worktree)
-	end)()
+		if not forking.finished then
+			require("neoplane.git").ensure_project(definition.checkout_project, prepare_worktree)
+		end
+	end, on_failure)()
+end
+
+function M.run(definition)
+	local terminal = M.has_terminal(definition)
+	if terminal and definition.confirm == true and not definition.auto_launch and not definition.refusal then
+		return require("neoplane.helpers.confirm")("Run " .. definition.name .. "?", function(confirmed)
+			if confirmed then
+				run(definition, terminal, confirmed)
+			elseif definition.on_failure then
+				definition.on_failure(nil, "the run was not confirmed")
+			end
+		end)
+	end
+	return run(definition, terminal)
 end
 
 local function current_cwd(file)

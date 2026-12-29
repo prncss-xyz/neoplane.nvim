@@ -32,9 +32,10 @@ Terminal.__index = host.index(Terminal)
 local by_bufnr = {}
 
 ---@param opts neoplane.TerminalOpts
+---@param preview? neoplane.Terminal
 ---@return neoplane.Terminal
-function M.new(opts)
-	return setmetatable({
+function M.new(opts, preview)
+	local terminal = {
 		cmd = opts.cmd,
 		env = opts.env,
 		dir = opts.dir or vim.uv.cwd(),
@@ -46,7 +47,14 @@ function M.new(opts)
 		on_start_failure = opts.on_start_failure,
 		on_start_raise = opts.on_start_raise,
 		discards_failed_start = opts.discards_failed_start,
-	}, Terminal)
+	}
+	if preview then
+		for key, value in pairs(terminal) do
+			preview[key] = value
+		end
+		return preview
+	end
+	return setmetatable(terminal, Terminal)
 end
 
 ---@param bufnr integer
@@ -72,6 +80,15 @@ local function create_buffer(terminal)
 			by_bufnr[bufnr] = nil
 		end,
 	})
+end
+
+function M.preview()
+	local terminal = setmetatable({ blank = true }, Terminal)
+	create_buffer(terminal)
+	vim.bo[terminal.bufnr].buftype = "nofile"
+	vim.bo[terminal.bufnr].bufhidden = "hide"
+	vim.bo[terminal.bufnr].modifiable = false
+	return terminal
 end
 
 function Terminal:is_open()
@@ -220,14 +237,21 @@ end
 ---Start the job in the background, reusing the buffer while it is valid.
 function Terminal:spawn()
 	local reused = has_buffer(self)
+	local blank = self.blank
+	self.blank = nil
+	if blank then
+		assert(reused, "Cannot start a job in a deleted preview")
+		vim.bo[self.bufnr].buftype = ""
+		vim.bo[self.bufnr].modifiable = true
+	end
 	if not reused then
 		create_buffer(self)
 	end
 	start(self, function()
-		if not reused or not has_buffer(self) then
+		if blank or not reused or not has_buffer(self) then
 			discard_buffer(self)
 		end
-	end, not reused)
+	end, blank or not reused)
 end
 
 ---Show the terminal in the host window, starting a job first when it has no buffer. When the start fails, the host shows
@@ -242,15 +266,17 @@ function Terminal:open()
 	if created then
 		create_buffer(self)
 		local previous = host.current()
+		local previous_window = previous and previous.window
+		local shown
 		local function cleanup()
-			local shown = host.current()
-			if previous and has_buffer(previous) and (not shown or shown == self) then
-				attempt(host.show, previous)
+			local deleted_view = previous_window and not vim.api.nvim_win_is_valid(previous_window) and not has_buffer(self)
+			if shown or deleted_view then
+				attempt(host.restore, previous, self)
 			end
 			discard_buffer(self)
 		end
 		local function show()
-			host.show(self)
+			shown = host.show(self)
 		end
 		if not start(self, cleanup, false, show) then
 			return false

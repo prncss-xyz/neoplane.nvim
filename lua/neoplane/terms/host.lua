@@ -12,7 +12,7 @@ local group = vim.api.nvim_create_augroup("neoplane-terminal-host", { clear = tr
 ---@field close fun(self: neoplane.Hosted)
 
 ---@class neoplane.HostStrategy
----@field open fun(bufnr: integer, enter: boolean): integer
+---@field open fun(bufnr: integer, allow_hidden?: boolean): integer?
 ---@field swap fun(window: integer, bufnr: integer) replaces the buffer of the shown item with the one of another item
 ---@field refresh fun(window: integer)
 ---@field settle fun(window: integer, displayed: boolean) adapts the window once it stops or resumes displaying the item
@@ -22,6 +22,7 @@ local group = vim.api.nvim_create_augroup("neoplane-terminal-host", { clear = tr
 ---@field window integer
 ---@field strategy neoplane.HostStrategy
 ---@field settled_displayed boolean whether the window displayed the item when last settled
+---@field settle_suspended? boolean a show is under way or no longer owns the window
 
 ---The item last shown, its window and that window's strategy. The window may have closed or display another buffer
 ---since; `current` tells.
@@ -144,11 +145,27 @@ local function refresh_float(float)
 	vim.api.nvim_win_set_config(float, vim.tbl_extend("force", float_config(), { style = "" }))
 end
 
+local function open_window(bufnr, config, allow_hidden)
+	if not allow_hidden then
+		return vim.api.nvim_open_win(bufnr, false, config)
+	end
+	local ok, result = pcall(vim.api.nvim_open_win, bufnr, false, config)
+	if ok then
+		return result
+	end
+	if result ~= "Window was closed immediately" or not vim.api.nvim_buf_is_loaded(bufnr) then
+		error(result, 0)
+	end
+end
+
 ---@type table<neoplane.TerminalLayout, neoplane.HostStrategy>
 local strategies = {
 	float = {
-		open = function(bufnr, enter)
-			local window = vim.api.nvim_open_win(bufnr, enter, float_config())
+		open = function(bufnr, allow_hidden)
+			local window = open_window(bufnr, float_config(), allow_hidden)
+			if not window then
+				return
+			end
 			set_style(window, "")
 			vim.api.nvim_create_autocmd("WinClosed", {
 				group = group,
@@ -164,7 +181,6 @@ local strategies = {
 			set_style(window, "minimal")
 			clear_minimal_options(window)
 			vim.api.nvim_win_set_buf(window, bufnr)
-			refresh_float(window)
 		end,
 		refresh = refresh_float,
 		settle = function(window, displayed)
@@ -174,10 +190,12 @@ local strategies = {
 		end,
 	},
 	split = {
-		open = function(bufnr, enter)
+		open = function(bufnr, allow_hidden)
 			local config, axis = split_config()
-			local window = vim.api.nvim_open_win(bufnr, enter, config)
-			set_winfix(window, axis)
+			local window = open_window(bufnr, config, allow_hidden)
+			if window then
+				set_winfix(window, axis)
+			end
 			return window
 		end,
 		swap = vim.api.nvim_win_set_buf,
@@ -230,16 +248,14 @@ function M.layout()
 end
 
 ---@param hosted neoplane.Hosted
----@param enter boolean
----@return neoplane.Host
-local function open_host(hosted, enter)
+---@param allow_hidden? boolean
+---@return neoplane.Host?
+local function open_host(hosted, allow_hidden)
 	local strategy = assert(strategies[M.layout()], "Invalid terminal layout")
-	return {
-		item = hosted,
-		window = strategy.open(hosted.bufnr, enter),
-		strategy = strategy,
-		settled_displayed = true,
-	}
+	local window = strategy.open(hosted.bufnr, allow_hidden)
+	if window then
+		return { item = hosted, window = window, strategy = strategy, settled_displayed = true }
+	end
 end
 
 ---@param window integer
@@ -251,26 +267,135 @@ local function set_hosted_options(window, hosted)
 	set_local(window, "winbar", hosted.winbar or "")
 end
 
----Display a hosted buffer in the host window, opening a new host when the host window is closed or displays a buffer
----other than the shown item's. The item previously shown in the host loses its `window`.
+local function partial_window(existing)
+	local window
+	for _, candidate in ipairs(vim.api.nvim_list_wins()) do
+		if not existing[candidate] then
+			if window then
+				return
+			end
+			window = candidate
+		end
+	end
+	return window
+end
+
+local function close_partial(window, hosted)
+	if window and (not host or host.window ~= window) and displays(window, hosted) then
+		close_window(window)
+	end
+end
+
+local function restore_swap(previous, shown, focused)
+	if host ~= shown then
+		return
+	end
+	local window = previous.window
+	if not displays(window, previous.item) and not displays(window, shown.item) then
+		previous.settle_suspended = true
+		host = nil
+		return
+	end
+	host = previous
+	local was_suspended = previous.settle_suspended
+	previous.settle_suspended = true
+	if not displays(window, previous.item) then
+		pcall(previous.strategy.swap, window, previous.item.bufnr)
+	end
+	if host ~= previous then
+		return
+	end
+	if not displays(window, previous.item) then
+		host = nil
+		return
+	end
+	pcall(previous.strategy.refresh, window)
+	pcall(set_hosted_options, window, previous.item)
+	if vim.api.nvim_get_current_win() == window and vim.api.nvim_win_is_valid(focused) then
+		pcall(vim.api.nvim_set_current_win, focused)
+	end
+	previous.settle_suspended = was_suspended
+end
+
+---Display a hosted buffer, keeping the previous host in its window if the show fails and still owns that window.
 ---@param hosted neoplane.Hosted
----@return integer window
-function M.show(hosted)
-	local shown = displayed_host()
-	if shown then
-		if shown.item == hosted then
-			shown.strategy.refresh(shown.window)
+---@param allow_hidden? boolean keep a loaded preview when an autocmd successfully hides it
+---@return integer? window
+function M.show(hosted, allow_hidden)
+	local previous = displayed_host()
+	local original = host
+	local focused = vim.api.nvim_get_current_win()
+	local shown, existing
+	local function owns_view(owns, reason)
+		if owns then
+			return true
+		end
+		if not allow_hidden or not vim.api.nvim_buf_is_loaded(hosted.bufnr) then
+			error(reason, 0)
+		end
+		if host == shown then
+			if previous then
+				previous.settle_suspended = true
+			end
+			host = nil
+		elseif not previous then
+			close_partial(shown.window, hosted)
+		end
+		return false
+	end
+	local ok, result = pcall(function()
+		if previous then
+			shown = vim.tbl_extend("force", previous, { item = hosted, settle_suspended = true })
+			host = shown
+			if previous.item ~= hosted then
+				shown.strategy.swap(shown.window, hosted.bufnr)
+			end
 		else
-			shown.item = hosted
-			shown.strategy.swap(shown.window, hosted.bufnr)
+			existing = {}
+			for _, window in ipairs(vim.api.nvim_list_wins()) do
+				existing[window] = true
+			end
+			shown = open_host(hosted, allow_hidden)
+			if not shown or not owns_view(host == original, "Terminal host changed while opening") then
+				return
+			end
+			shown.settle_suspended = true
+			host = shown
+		end
+		if not owns_view(host == shown and displays(shown.window, hosted), "Terminal host changed while showing") then
+			return
+		end
+		if previous then
+			shown.strategy.refresh(shown.window)
 		end
 		vim.api.nvim_set_current_win(shown.window)
-	else
-		shown = open_host(hosted, true)
-		host = shown
+		if not owns_view(host == shown and displays(shown.window, hosted), "Terminal host changed while entering") then
+			return
+		end
+		set_hosted_options(shown.window, hosted)
+		shown.settle_suspended = nil
+		return shown.window
+	end)
+	if ok then
+		return result
 	end
-	set_hosted_options(shown.window, hosted)
-	return shown.window
+	if previous then
+		restore_swap(previous, shown, focused)
+	else
+		if host == shown then
+			host = original
+		end
+		local window = shown and shown.window or existing and partial_window(existing)
+		pcall(close_partial, window, hosted)
+	end
+	error(result, 0)
+end
+
+function M.restore(previous, failed)
+	local shown = M.current()
+	if previous and previous ~= failed and previous.bufnr and vim.api.nvim_buf_is_valid(previous.bufnr) and (not shown or shown == failed) then
+		M.show(previous)
+	end
 end
 
 ---@param window integer
@@ -311,7 +436,7 @@ function M.set_layout(layout)
 	local previous_focused = vim.api.nvim_get_current_win() == previous
 	local moved
 	vim.api.nvim_win_call(previous, function()
-		moved = open_host(shown.item, false)
+		moved = assert(open_host(shown.item))
 	end)
 	host = moved
 	if previous_focused then
@@ -382,7 +507,12 @@ vim.api.nvim_create_autocmd("BufWinEnter", {
 		end
 		text_lock.schedule(function()
 			local displayed = displays(entered.window, entered.item)
-			if vim.api.nvim_win_is_valid(entered.window) and displayed ~= entered.settled_displayed then
+			if
+				not entered.settle_suspended
+				and (not host or host == entered or host.window ~= entered.window)
+				and vim.api.nvim_win_is_valid(entered.window)
+				and displayed ~= entered.settled_displayed
+			then
 				entered.settled_displayed = displayed
 				entered.strategy.settle(entered.window, displayed)
 			end

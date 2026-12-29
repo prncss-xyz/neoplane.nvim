@@ -535,7 +535,9 @@ function M.toggle()
 	end)
 	local term_events = { create = true, focus = true, status = true, cwd = true, detach = true }
 	local unsubscribe_terms = require("neoplane.terms").subscribe(function(event, item)
-		if term_events[event.type] then
+		if event.type == "preparing" or event.type == "processing" then
+			schedule_refresh()
+		elseif term_events[event.type] then
 			if event.type ~= "status" and item.cwd then
 				local checkout =
 					require("neoplane.terms.artifacts.paths").checkout_locator()(item.term.shell_dir or item.cwd)

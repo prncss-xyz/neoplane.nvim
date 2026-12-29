@@ -20,9 +20,9 @@ local window = require("neoplane.terms.window")
 ---@param send fun(event: table)
 ---@return table term
 ---@return fun() run starts the workflow, once `item` is listed
-function M.create(item, send)
-	local bufnr = vim.api.nvim_create_buf(false, true)
-	local view = setmetatable({ bufnr = bufnr }, { __index = host.index({}) })
+function M.create(item, send, preview)
+	local view = preview or setmetatable({ bufnr = vim.api.nvim_create_buf(false, true) }, { __index = host.index({}) })
+	local bufnr = view.bufnr
 	local term = { status_changed_at = os.time(), url = {} }
 	local closes_on_exit = require("neoplane.terms.closes_on_exit")(item.exit_policy or "keep")
 	local detached, ended, killed, dismissed = false, false, false, false
@@ -122,9 +122,8 @@ function M.create(item, send)
 	---goes. Whatever these raise, the other steps go on.
 	---@param previous? neoplane.Hosted what the host showed before
 	function term:undo_start(previous)
-		local shown = host.current()
-		if previous and vim.api.nvim_buf_is_valid(previous.bufnr) and (not shown or shown == view) then
-			pcall(host.show, previous)
+		if view.window then
+			pcall(host.restore, previous, view)
 		end
 		pcall(hide)
 		if not detached then
@@ -180,35 +179,44 @@ function M.create(item, send)
 	})
 	vim.keymap.set("n", "q", hide, { buffer = bufnr, silent = true })
 
+	local function run_workflow()
+		local ok, result = pcall(function()
+			send({ type = "status", value = "working", visible = true })
+			return item.workflow({ write = write, run = run_process })
+		end)
+		local reason
+		if not ok then
+			reason = tostring(result):gsub("\nstack traceback:.*", "")
+			write(reason .. "\n")
+		end
+		local value = ok and "success" or killed and "killed" or "failure"
+		local reported, report_error = pcall(send, { type = "status", value = value, ended = true })
+		ended = true
+		if detached then
+			send({ type = "detach", dismissed = dismissed })
+		elseif killed or closes_on_exit(ok and not result and 0 or 1) then
+			term:dispose()
+		end
+		if ok and item.on_success then
+			item.on_success(output)
+		elseif not ok and item.on_failure then
+			item.on_failure(1, reason)
+		elseif not ok and not killed then
+			vim.notify(reason, vim.log.levels.ERROR, { title = item.display_name })
+		end
+		if not reported then
+			error(report_error, 0)
+		end
+	end
+
 	local function run()
 		vim.async
 			.run(function()
-				local ok, result = pcall(function()
-					send({ type = "status", value = "working", visible = true })
-					return item.workflow({ write = write, run = run_process })
-				end)
-				local reason
+				send({ type = "processing", value = true })
+				local ok, err = pcall(run_workflow)
+				send({ type = "processing", value = false })
 				if not ok then
-					reason = tostring(result):gsub("\nstack traceback:.*", "")
-					write(reason .. "\n")
-				end
-				local value = ok and "success" or killed and "killed" or "failure"
-				local reported, report_error = pcall(send, { type = "status", value = value, ended = true })
-				ended = true
-				if detached then
-					send({ type = "detach", dismissed = dismissed })
-				elseif killed or closes_on_exit(ok and not result and 0 or 1) then
-					term:dispose()
-				end
-				if ok and item.on_success then
-					item.on_success(output)
-				elseif not ok and item.on_failure then
-					item.on_failure(1, reason)
-				elseif not ok and not killed then
-					vim.notify(reason, vim.log.levels.ERROR, { title = item.display_name })
-				end
-				if not reported then
-					error(report_error, 0)
+					error(err, 0)
 				end
 			end)
 			:raise_on_error()

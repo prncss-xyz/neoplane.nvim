@@ -424,23 +424,11 @@ T["terminal panel"]["returns to the same row when the filter is cancelled after 
 			items = { successor, added }
 			return 6
 		end)
-		local start = { key = "b", task_path = "/tasks/b.md", checkout_project = "project", checkout_branch = "branch" }
-		for field, value in pairs(start) do
-			item[field], successor[field] = value, value
-		end
 		prepared = cancelled_from(3, function()
-			items = { successor, added }
+			item.status = "idle"
+			items = { item, added }
 			return 6
 		end, "preparing")
-		unrelated = {}
-		for field, value in pairs(start) do
-			successor[field] = "other"
-			unrelated[field] = cancelled_from(3, function()
-				items = { successor, added }
-				return 6
-			end, "preparing")[2]
-			successor[field] = value
-		end
 		vanished = cancelled_from(4, function()
 			item.title = nil
 			return 5
@@ -458,7 +446,6 @@ T["terminal panel"]["returns to the same row when the filter is cancelled after 
 	assert.same(5, child.lua_get("taken_over[2]"))
 	assert.same(3, child.lua_get("reused[2]"))
 	assert.same(5, child.lua_get("prepared[2]"))
-	assert.same({ key = 3, task_path = 3, checkout_project = 3, checkout_branch = 3 }, child.lua_get("unrelated"))
 	assert.same(4, child.lua_get("vanished[2]"))
 end
 
