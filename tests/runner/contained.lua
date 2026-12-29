@@ -36,105 +36,134 @@ local function contain(cmd)
 end
 
 ---@param process table
-local function require_support(process)
-	local function unsupported(reason)
-		error(
-			"Contained test workers are not available: "
-				.. vim.trim(reason)
-				.. "\nThey need Linux, `unshare` from util-linux 2.35 or later and unprivileged user namespaces; see tests/README.md."
-				.. "\nUnset NEOPLANE_TEST_WORKERS to run the specs directly.",
-			0
-		)
-	end
+---@return string? reason Why workers cannot be contained on this host
+local function unsupported(process)
 	if vim.fn.executable("unshare") == 0 then
-		unsupported("`unshare` is not installed.")
+		return "`unshare` is not installed."
 	end
 	local result = process.run(contain({ "true" }), { timeout_ms = probe_timeout_ms, on_interrupt = function() end })
 	if not result then
-		unsupported("`unshare` did not finish.")
+		return "`unshare` did not finish."
 	elseif result.code ~= 0 or result.signal ~= 0 then
-		unsupported("`unshare` could not create namespaces.\n" .. result.stderr)
+		return "`unshare` could not create namespaces.\n" .. vim.trim(result.stderr)
 	end
 end
 
----@param result? vim.SystemCompleted
+---@param outcome RunnerOutcome
 ---@param launched boolean
----@return string?
-local function describe_failure(result, launched)
-	if not result then
-		return ("timed out after %g s"):format(worker_timeout_ms / 1000)
+---@return string? failure Nil when the worker passed
+local function describe_failure(outcome, launched)
+	local result = outcome.result
+	local failure
+	if outcome.ending == "interruption" then
+		failure = "was interrupted"
+	elseif outcome.ending == "timeout" then
+		failure = ("timed out after %g s"):format(worker_timeout_ms / 1000)
 	elseif not launched then
-		return "could not be launched: " .. vim.trim(result.stderr)
+		failure = "could not be launched: " .. vim.trim(result.stderr)
 	elseif result.signal ~= 0 then
-		return "killed by signal " .. result.signal
+		failure = "killed by signal " .. result.signal
 	elseif result.code > 128 and result.code <= 128 + 64 then
-		return "killed by signal " .. result.code - 128
+		failure = "killed by signal " .. result.code - 128
 	elseif result.code ~= 0 then
-		return "failed with exit code " .. result.code
+		failure = "failed with exit code " .. result.code
 	end
+	if outcome.survivors then
+		return ("%s; process group %d is still running"):format(failure or "passed", outcome.survivors)
+	end
+	return failure
 end
 
----@param survivors? integer
----@return string
-local function describe_survivors(survivors)
-	return survivors and ("; process group %d is still running"):format(survivors) or ""
-end
-
---- Runs each spec file in its own Neovim and PID namespace, one at a time, then exits Neovim.
+--- Runs each spec file in its own Neovim and PID namespace, as many at a time as `NEOPLANE_TEST_WORKERS` says, then
+--- exits Neovim. Returns without running anything when the host cannot contain workers and only one was requested.
 ---@param root string
 ---@param specs string[]
 function M.run(root, specs)
-	if vim.env.NEOPLANE_TEST_WORKERS ~= "1" then
-		error("NEOPLANE_TEST_WORKERS must be 1, the only supported number of contained workers.", 0)
+	local requested = vim.env.NEOPLANE_TEST_WORKERS
+	if not requested:match("^[1-8]$") then
+		error(("NEOPLANE_TEST_WORKERS must be a whole number from 1 to 8, not %q."):format(requested), 0)
 	end
+	local workers = tonumber(requested)
 	local process = dofile(vim.fs.joinpath(root, "tests", "runner", "process.lua"))
-	require_support(process)
+	local reason = unsupported(process)
+	if reason then
+		reason = "Contained test workers are not available: "
+			.. reason
+			.. "\nThey need Linux, `unshare` from util-linux 2.35 or later and unprivileged user namespaces; see tests/README.md.\n"
+		if workers > 1 then
+			error(reason .. "Unset NEOPLANE_TEST_WORKERS to run the specs directly.", 0)
+		end
+		io.stderr:write(reason .. "Running the specs directly instead.\n")
+		return
+	end
 	dofile(vim.fs.joinpath(root, "tests", "runner", "mini_test.lua")).ensure(root)
 
 	local runs = vim.fs.joinpath(root, ".tests", "runs")
-	vim.fn.mkdir(runs, "p")
+	local created, err, code = vim.uv.fs_mkdir(runs, tonumber("755", 8))
+	assert(created or code == "EEXIST", err)
 	local logs = assert(vim.uv.fs_mkdtemp(vim.fs.joinpath(runs, os.date("%Y%m%d-%H%M%S-XXXXXX"))))
 
-	local failed = 0
-	for index, spec in ipairs(specs) do
+	local passed, failed, interrupted = 0, 0, 0
+	---@param index integer
+	---@param spec string
+	---@return RunnerJob
+	local function job(index, spec)
 		local log = vim.fs.joinpath(logs, ("%03d-%s"):format(index, vim.fs.basename(spec):sub(1, -5)))
 		local output_log, nvim_log = log .. ".output.log", log .. ".nvim.log"
-		local function report(outcome)
-			local output = vim.uv.fs_stat(output_log) and vim.fn.readblob(output_log) or ""
-			io.stdout:write(
-				("%s %s\n%s\nOutput: %s\nNeovim log: %s\n\n"):format(spec, outcome, output, output_log, nvim_log)
-			)
-			io.stdout:flush()
-		end
-
-		local cmd = contain({
-			"sh",
-			"-c",
-			worker_script,
-			"sh",
-			output_log,
-			vim.v.progpath,
-			"-l",
-			"tests/minit.lua",
-			"--",
-			spec,
-		})
-		local result, survivors = process.run(cmd, {
+		return {
+			cmd = contain({
+				"sh",
+				"-c",
+				worker_script,
+				"sh",
+				output_log,
+				vim.v.progpath,
+				"-l",
+				"tests/minit.lua",
+				"--",
+				spec,
+			}),
 			env = { NVIM_LOG_FILE = nvim_log },
 			timeout_ms = worker_timeout_ms,
-			on_interrupt = function(survivors)
-				report("was interrupted" .. describe_survivors(survivors))
+			on_settled = function(outcome)
+				local launched = vim.uv.fs_stat(output_log) ~= nil
+				local failure = describe_failure(outcome, launched)
+				if not failure then
+					passed = passed + 1
+					return
+				elseif outcome.ending == "interruption" then
+					interrupted = interrupted + 1
+				else
+					failed = failed + 1
+				end
+				io.stdout:write(
+					("%s %s\n%s\nOutput: %s\nNeovim log: %s\n\n"):format(
+						spec,
+						failure,
+						launched and vim.fn.readblob(output_log) or "",
+						output_log,
+						nvim_log
+					)
+				)
+				io.stdout:flush()
 			end,
-		})
-		local failure = describe_failure(result, vim.uv.fs_stat(output_log) ~= nil)
-		if failure or survivors then
-			failed = failed + 1
-			report((failure or "passed") .. describe_survivors(survivors))
-		end
+		}
+	end
+	local function print_totals(suffix)
+		io.stdout:write(("%d spec files passed, %d failed%s. Logs: %s\n"):format(passed, failed, suffix, logs))
+		io.stdout:flush()
 	end
 
-	io.stdout:write(("%d spec files passed, %d failed. Logs: %s\n"):format(#specs - failed, failed, logs))
-	io.stdout:flush()
+	local ordered = vim.list_slice(specs)
+	table.sort(ordered)
+	local jobs = {}
+	for index, spec in ipairs(ordered) do
+		jobs[index] = job(index, spec)
+	end
+	process.run_all(jobs, workers, function(not_started)
+		print_totals((", %d interrupted, %d not started"):format(interrupted, not_started))
+	end)
+	print_totals("")
 	vim.cmd.cquit({ count = failed > 0 and 1 or 0 })
 end
 

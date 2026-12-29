@@ -15,6 +15,10 @@ local T = MiniTest.new_set({
 				function wait_for(predicate, timeout)
 					assert(vim.wait(timeout or 5000, predicate, 10), "Timed out")
 				end
+				--- Returns a command that shows text on a line of its own, even when the terminal has echoed input before it.
+				function show_line(text)
+					return "printf '\\033[2K\\033[G" .. text .. "\\033[E'; cat"
+				end
 				function of_types(events, types)
 					return vim.tbl_filter(function(event)
 						return vim.tbl_contains(types, event.type)
@@ -178,7 +182,7 @@ T["create_term"]["resolves a checkout-dependent command factory before committin
 		config.commands = { chosen = function()
 			factory_calls = factory_calls + 1
 			if vim.uv.fs_stat(target) then
-				return { cmd = "echo factory-selected; cat" }
+				return { cmd = show_line("factory-selected") }
 			end
 		end }
 		require("neoplane.git").ensure_worktree = function(cwd, continue)
@@ -268,7 +272,7 @@ T["create_term"]["commits a known configured command without evaluating unrelate
 		local host = require("neoplane.terms.host")
 		local target = config.dirs.projects .. "/sample/feature"
 		config.commands = {
-			chosen = "echo configured-command; cat",
+			chosen = show_line("configured-command"),
 			unrelated = function() error("an unrelated factory ran", 0) end,
 		}
 		local release

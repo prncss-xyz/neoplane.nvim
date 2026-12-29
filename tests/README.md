@@ -16,25 +16,30 @@ By default, all selected specs run in one Neovim, which logs to `.tests/nvim.log
 
 ## Contained workers
 
-Set `NEOPLANE_TEST_WORKERS=1` to run each spec file in its own Neovim and PID namespace, one file at a time:
+Set `NEOPLANE_TEST_WORKERS` to run each spec file in its own Neovim and PID namespace, with up to that many files at a time:
 
 ```sh
-# Run the suite
-NEOPLANE_TEST_WORKERS=1 ./scripts/test
+# Run the suite, four files at a time
+NEOPLANE_TEST_WORKERS=4 ./scripts/test
 
 # Run some specs
-NEOPLANE_TEST_WORKERS=1 ./scripts/test tests/neoplane/git_spec.lua tests/neoplane/yaml_spec.lua
+NEOPLANE_TEST_WORKERS=2 ./scripts/test tests/neoplane/git_spec.lua tests/neoplane/yaml_spec.lua
+
+# Run one file at a time, to find a failure that depends on load
+NEOPLANE_TEST_WORKERS=1 ./scripts/test
 ```
 
-- **Values:** `1` is the only supported value. Leave the variable unset or empty for a direct run. A single explicit spec always runs directly, and the variable is then ignored.
+- **Values:** a whole number from `1` to `8`. Anything else stops the run before any spec. Leave the variable unset or empty for a direct run. A single explicit spec always runs directly, and the variable is then ignored.
+- **Selection:** as in a direct run, arguments that do not end in `_spec.lua` are ignored, and the whole suite runs when none are left. A path given twice runs once, but two spellings of the same path, such as `tests/a_spec.lua` and `./tests/a_spec.lua`, run twice. A missing file counts as a failed spec.
+- **Order:** files start in path order, whatever the order of the arguments. The next file starts as soon as a worker ends.
 - **Cleanup:** when a worker ends, for whatever reason, Linux kills every process it started, including terminal jobs. This also happens when you interrupt the run with Ctrl-C, `SIGTERM` or `SIGHUP`. It does not happen when the runner itself is killed with `SIGKILL`.
-- **Timeout:** a worker is killed 10 minutes after its launch. The run then goes on with the next spec.
-- **Output:** only failures and totals are printed. Each failure shows the spec, what went wrong, the worker's output and the log paths. The run exits with status 1 if any spec failed.
-- **Logs:** each run has its own directory, `.tests/runs/<date>-<time>-<random>/`. For each spec it holds `<number>-<spec>.output.log`, with everything the worker printed, and `<number>-<spec>.nvim.log`, the Neovim log. Old directories are not removed; delete `.tests/runs` when no run is active.
+- **Timeout:** a worker is killed 10 minutes after its own launch. Time spent waiting for a free slot does not count.
+- **Output:** only failures and totals are printed. Each failure shows the spec, what went wrong (failed, killed by a signal, timed out, could not be launched, was interrupted), the worker's output and the log paths. A failure does not stop the other specs. The run exits with status 1 if any spec failed or the run was interrupted.
+- **Logs:** each run has its own directory, `.tests/runs/<date>-<time>-<random>/`, so runs can overlap. For each spec it holds `<number>-<spec>.output.log`, with everything the worker printed, and `<number>-<spec>.nvim.log`, the Neovim log. The number is the position in the start order. Old directories are not removed; delete `.tests/runs` when no run is active.
 
 ### Requirements
 
-Contained workers need Linux, `unshare` from util-linux 2.35 or later, and unprivileged user namespaces. They have only been verified on WSL2 so far, not on native Linux. When something is missing, the run stops before any spec with the reason. Direct runs have no such requirements.
+Contained workers need Linux, `unshare` from util-linux 2.35 or later, and unprivileged user namespaces. They have only been verified on WSL2 so far, not on native Linux. When something is missing, `NEOPLANE_TEST_WORKERS=1` prints the reason and runs the specs directly instead; a higher number stops the run before any spec. Direct runs have no such requirements.
 
 To check a host:
 
