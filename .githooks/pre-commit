@@ -2,4 +2,26 @@
 set -euo pipefail
 
 unset $(git rev-parse --local-env-vars)
-exec scripts/test
+cd "$(git rev-parse --show-toplevel)"
+
+passed="$(git rev-parse --path-format=absolute --git-common-dir)/neoplane-passed"
+index="$(mktemp)"
+trap 'rm -f "$index"' EXIT
+
+contents() {
+	cp "$(git rev-parse --git-path index)" "$index"
+	GIT_INDEX_FILE="$index" git add -A
+	{ GIT_INDEX_FILE="$index" git write-tree; nvim --version; git --version; } | git hash-object --stdin
+}
+
+key="$(contents)"
+if [ -e "$passed/$key" ]; then
+	echo "Tests already passed for these contents"
+	exit 0
+fi
+
+scripts/test
+if [ "$(contents)" = "$key" ]; then
+	mkdir -p "$passed"
+	touch "$passed/$key"
+fi
