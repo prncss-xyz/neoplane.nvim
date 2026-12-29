@@ -3181,10 +3181,7 @@ T["nothing starts once Neovim exits"] = function()
 		{ evidence }
 	)
 	child.api_notify.nvim_command("qall!")
-	assert(vim.wait(10000, function()
-		return vim.uv.fs_stat(evidence) ~= nil
-	end, 10))
-	vim.uv.sleep(50)
+	assert(vim.fn.jobwait({ child.job.id }, 10000)[1] ~= -1)
 	child.restart({ "-u", "NONE" })
 	child.lua("root = vim.fn.tempname()")
 	assert.same({ "launched:" }, vim.fn.readfile(evidence))

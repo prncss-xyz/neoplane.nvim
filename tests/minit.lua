@@ -1,19 +1,17 @@
 #!/usr/bin/env -S nvim -l
 
 local root = vim.uv.cwd()
-local test_path = vim.fs.joinpath(root, ".tests", "mini.test")
 
-if not vim.uv.fs_stat(test_path) then
-	local output = vim.fn.system({
-		"git",
-		"clone",
-		"--depth=1",
-		"--branch=stable",
-		"https://github.com/nvim-mini/mini.test.git",
-		test_path,
-	})
-	assert(vim.v.shell_error == 0, output)
+local explicit = vim.list.unique(vim.tbl_filter(function(path)
+	return path:match("_spec%.lua$") ~= nil
+end, _G.arg))
+local specs = #explicit > 0 and explicit or vim.fn.globpath("tests", "**/*_spec.lua", true, true)
+
+if (vim.env.NEOPLANE_TEST_WORKERS or "") ~= "" and #explicit ~= 1 then
+	dofile(vim.fs.joinpath(root, "tests", "runner", "contained.lua")).run(root, specs)
 end
+
+local test_path = dofile(vim.fs.joinpath(root, "tests", "runner", "mini_test.lua")).ensure(root)
 
 vim.env.GIT_CONFIG_COUNT = "2"
 vim.env.GIT_CONFIG_KEY_0 = "commit.gpgsign"
@@ -30,10 +28,7 @@ local lua_assert = assert
 MiniTest.setup({
 	collect = {
 		find_files = function()
-			local files = vim.tbl_filter(function(path)
-				return path:match("_spec%.lua$") ~= nil
-			end, _G.arg)
-			return #files > 0 and files or vim.fn.globpath("tests", "**/*_spec.lua", true, true)
+			return specs
 		end,
 	},
 })

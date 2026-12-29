@@ -916,19 +916,16 @@ T["quitting Neovim waits for the update of the target to be recorded"] = functio
 		expect(function() return vim.uv.fs_stat(root .. "/updating") ~= nil end)
 	]])
 	local main, merged = unpack(child.lua_get([[{ main, folder .. "/merged.txt" }]]))
-	local pid = child.fn.getpid()
 	child.api_notify.nvim_command("qall!")
-	local function appears(path)
-		return vim.wait(3000, function()
-			return vim.uv.fs_stat(path) ~= nil
-		end, 10)
-	end
-	local left = appears(root .. "/leaving")
+	local loop_waker = assert(vim.uv.new_timer())
+	loop_waker:start(0, 10, function() end)
+	local left = vim.wait(3000, function()
+		return vim.uv.fs_stat(root .. "/leaving") ~= nil
+	end, 10)
+	loop_waker:close()
 	vim.uv.sleep(100)
 	vim.fn.writefile({}, root .. "/go")
-	vim.wait(5000, function()
-		return vim.uv.kill(pid, 0) ~= 0
-	end, 10)
+	assert(vim.fn.jobwait({ child.job.id }, 5000)[1] ~= -1)
 	local recorded = vim.fn.filereadable(merged) == 1 and vim.fn.readfile(merged)[1]
 	local function git(...)
 		return vim.trim(vim.fn.system({ "git", "-C", main, ... }))
@@ -1065,11 +1062,8 @@ T["no other merge starts once Neovim exits"] = function()
 		expect(function() return vim.uv.fs_stat(root .. "/updating") ~= nil end)
 	]])
 	local main, tip, other, approved = unpack(child.lua_get("{ main, tip, other_worktree, other_approved }"))
-	local pid = child.fn.getpid()
 	child.api_notify.nvim_command("qall!")
-	assert(vim.wait(10000, function()
-		return vim.uv.kill(pid, 0) ~= 0
-	end, 10))
+	assert(vim.fn.jobwait({ child.job.id }, 10000)[1] ~= -1)
 	local function head(cwd)
 		return vim.trim(vim.fn.system({ "git", "-C", cwd, "rev-parse", "HEAD" }))
 	end
