@@ -165,7 +165,11 @@ T["a step without a fork reads the branch of a rebasing default checkout on succ
 		assert(git(repo, "switch", "main") == 0)
 		local code = git(repo, "rebase", "feature")
 		assert(code ~= 0)
-		package.loaded["neoplane.terms"] = { fork = function() return {} end, finish_fork = function() end }
+		package.loaded["neoplane.terms"] = {
+			fork = function() return {} end,
+			set_fork_cwd = function() end,
+			finish_fork = function() end,
+		}
 		local commands = require("neoplane.terms.artifacts.commands")
 		local branch
 		local definitions = commands.for_file({

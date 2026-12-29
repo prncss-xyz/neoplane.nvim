@@ -106,7 +106,7 @@ T["expands variants in string and function templates"] = function()
 			table.insert(ensured, path)
 			callback(true)
 		end }
-		package.loaded["neoplane.terms"] = { fork = function() return {} end, finish_fork = function() end, start = function() error("Unexpected terminal") end }
+		package.loaded["neoplane.terms"] = { fork = function() return {} end, set_fork_cwd = function() end, finish_fork = function() end, start = function() error("Unexpected terminal") end }
 		for index = 1, 2 do
 			vim.ui.select = function(items, _, callback)
 				assert(calls == index - 1)
@@ -401,7 +401,7 @@ T["steps prepare their checkout before starting, including resumes and default b
 				checkout_ready = callback
 			end,
 		}
-		package.loaded["neoplane.terms"] = { fork = function() return {} end, finish_fork = function() end, start = function(item) started = item end }
+		package.loaded["neoplane.terms"] = { fork = function() return {} end, set_fork_cwd = function() end, finish_fork = function() end, start = function(item) started = item end }
 		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return cwd end }
 		for _, case in ipairs({
 			{ fork = "fork", branch = branch },
@@ -764,7 +764,7 @@ T["steps are offered for an artifact project without a checkout"] = function()
 		local commands = require("neoplane.terms.artifacts.commands")
 		local started
 		package.loaded["neoplane.git"] = { ensure_project = function(project, callback) callback(vim.fs.joinpath(projects, project, "main")) end, ensure_worktree = function(_, callback) callback(true) end }
-		package.loaded["neoplane.terms"] = { fork = function() return {} end, finish_fork = function() end, start = function(definition) started = definition.cwd end }
+		package.loaded["neoplane.terms"] = { fork = function() return {} end, set_fork_cwd = function() end, finish_fork = function() end, start = function(definition) started = definition.cwd end }
 		vim.ui.select = function(items, _, callback)
 			assert(#items == 1)
 			callback(items[1])
@@ -864,6 +864,45 @@ T["a committed artifact launch is listed under its intended checkout before Git 
 		assert(vim.wait(3000, function() return git_queries > 0 end, 10), "the panel kept the missing-checkout result")
 		terms.kill_in_dir(cwd)
 		vim.fn.delete(root, "rf")
+	]])
+end
+
+T["a preparing step getting its cwd stays behind a term used since"] = function()
+	child.lua([[
+		local cwd = "/projects/sample/feature"
+		local checkout_ready, step_held
+		local toggled = 0
+		package.loaded["neoplane.config"] = {
+			dirs = { projects = "/projects", artifacts = "/artifacts" },
+			middlewares = { "held" }, on_status = function() end,
+			terminal = { layout = "split", split = { side = "bottom", size = function() return 5 end } },
+		}
+		package.loaded["neoplane.middlewares.held"] = function(item)
+			if item.key ~= "work" then return item end
+			step_held = true
+		end
+		package.loaded["neoplane.git"] = {
+			ensure_project = function(_, callback) callback("/projects/sample/main") end,
+			ensure_worktree = function(dir, callback)
+				if dir == cwd and not checkout_ready then checkout_ready = callback else callback(true) end
+			end,
+		}
+		package.loaded["neoplane.terms.artifacts.cwd"] = { link = function() end, contains = function() return false end }
+		package.loaded["neoplane.terms.create_term"] = {
+			new = function() return { focus = function() end, toggle = function() toggled = toggled + 1 end } end,
+		}
+		package.loaded["neoplane.terms.get_commands"] = { get_commands = function(_, _, callback) callback({}) end }
+		local terms = require("neoplane.terms")
+		require("neoplane.terms.artifacts.commands").run({
+			name = "work", cmd = "echo done", cwd = cwd, artifact_dir = "/artifacts/sample/feature",
+			checkout_project = "sample", checkout_branch = "feature",
+			task_path = "/artifacts/sample/feature/task.md", task_project = "sample",
+		})
+		terms.focus({ key = "shell", cmd = "sh", cwd = "/projects/sample", artifact_dir = "/artifacts/sample" })
+		checkout_ready(true)
+		assert(step_held)
+		terms.toggle({ cwd = "/projects/sample" })
+		assert(toggled == 1, toggled)
 	]])
 end
 
@@ -1140,6 +1179,7 @@ T["a presence-based step refused while queued fires once the task leaves the que
 		local started = {}
 		package.loaded["neoplane.terms"] = {
 			fork = function() return {} end,
+			set_fork_cwd = function() end,
 			finish_fork = function() end,
 			start = function(definition) table.insert(started, definition.name:match("^[^:]+")) end,
 		}
@@ -1191,6 +1231,7 @@ T["a step that fired before the task was queued does not fire again when it leav
 		local started, hidden = {}, nil
 		package.loaded["neoplane.terms"] = {
 			fork = function() return {} end,
+			set_fork_cwd = function() end,
 			finish_fork = function() end,
 			start = function(definition)
 				hidden = definition.hidden
@@ -1336,6 +1377,7 @@ T["a plain step in a repository directly under projects runs at its root without
 		package.loaded["neoplane.helpers.frontmatter"] = { update = function() end }
 		package.loaded["neoplane.terms"] = {
 			fork = function() return {} end,
+			set_fork_cwd = function() end,
 			finish_fork = function() end,
 			start = function(definition) table.insert(started, definition.cwd) end,
 		}

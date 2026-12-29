@@ -202,4 +202,53 @@ T["the term panel raises a git status spawn failure while the directory exists"]
 	assert(child.lua_get("vim.v.errmsg"):find("spawn failed", 1, true) ~= nil, child.lua_get("vim.v.errmsg"))
 end
 
+T["a forked step shows git status as soon as its worktree is ready"] = function()
+	child.lua([[
+		local main = vim.fs.joinpath(projects, "sample", "main")
+		local source = vim.fs.joinpath(root, "artifacts", "sample", "scope", "feature", "task.md")
+		vim.fn.mkdir(main, "p")
+		vim.fn.mkdir(vim.fs.dirname(source), "p")
+		vim.fn.writefile({ "task" }, source)
+		local commands = require("neoplane.terms.artifacts.commands")
+		local definitions = commands.for_file({
+			cwd = main, file = source, executables = false,
+			steps = { { name = "work", source = "task.md", fork = "fork", command = "echo done" } },
+		})
+		assert(#definitions == 1, vim.inspect(definitions))
+		local definition = definitions[1]
+		local ready, release
+		require("neoplane.config").middlewares = { "held" }
+		package.loaded["neoplane.middlewares.held"] = function(item, continue)
+			release = function() continue(item) end
+		end
+		package.loaded["neoplane.git"] = {
+			ensure_project = function(_, callback) callback(main) end,
+			ensure_worktree = function(_, callback)
+				if ready then callback(true) else ready = callback end
+			end,
+		}
+		local terms = require("neoplane.terms")
+		terms.raise_panel()
+		panel_win = vim.api.nvim_get_current_win()
+		commands.run(definition)
+		assert(ready ~= nil)
+		vim.wait(100)
+		local before = panel_lines()
+		assert(#before == 2 and vim.endswith(before[2], "(preparing)"), vim.inspect(before))
+		assert(not vim.endswith(before[1], "?"), vim.inspect(before))
+		git_run("init", "-q", definition.cwd)
+		vim.fn.writefile({}, vim.fs.joinpath(definition.cwd, "untracked.txt"))
+		ready(true)
+		local function shows(status)
+			return vim.wait(2000, function()
+				local lines = panel_lines()
+				return vim.endswith(lines[1], "?") and lines[2] ~= nil and vim.endswith(lines[2], "(" .. status .. ")")
+			end)
+		end
+		assert(shows("preparing"), vim.inspect(panel_lines()))
+		release()
+		assert(shows("success"), vim.inspect(panel_lines()))
+	]])
+end
+
 return T

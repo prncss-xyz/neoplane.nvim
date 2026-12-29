@@ -513,7 +513,7 @@ local function run(definition, terminal, confirmed)
 			definition.cwd,
 			start_guard.wrap(forking, function(ok)
 				if ok then
-					forking.cwd = definition.cwd
+					require("neoplane.terms").set_fork_cwd(forking, definition.cwd)
 					forking.definition_ready = true
 					run_ready(definition, forking, confirmed, function()
 						checking = false

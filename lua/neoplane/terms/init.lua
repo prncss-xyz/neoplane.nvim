@@ -126,7 +126,7 @@ local function apply_event(event, item)
 		item.processing = event.value or nil
 	elseif event.type == "title" then
 		item.title = event.value ~= "" and event.value or nil
-	elseif event.type == "cwd" then
+	elseif event.type == "cwd" and item.status ~= "preparing" then
 		history.insert(item)
 	elseif event.type == "detach" then
 		set_working(item, false)
@@ -370,6 +370,14 @@ function M.fork(definition, controllable)
 		launch.reveal(show)
 	end, definition.on_failure)()
 	return launch
+end
+
+---Report that the directory of a forking item now exists, so that panels read it again.
+---@param item table item from `fork`
+---@param cwd string
+function M.set_fork_cwd(item, cwd)
+	item.cwd = cwd
+	notify({ type = "cwd" }, item)
 end
 
 function M.finish_fork(item, failure, cancellation)

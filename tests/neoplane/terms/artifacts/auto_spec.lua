@@ -46,6 +46,7 @@ local T = MiniTest.new_set({
 						active.add(item.task_path, item.task_project, item)
 						return item
 					end,
+					set_fork_cwd = function() end,
 					finish_fork = function(item)
 						active.remove(item.task_path, item)
 					end,
