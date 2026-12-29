@@ -993,7 +993,8 @@ each("the term panel follows discounted capacity without a new launch", { "merge
 end)
 
 each("keep restores stalled retained terms and blocks excess admissions", { "off", "max" }, function(mode)
-	child.lua([[
+	child.lua(
+		[[
 		local mode = ...
 		local a, b, c = "alpha/one/a/task.md", "beta/one/b/task.md", "beta/one/c/task.md"
 		add(a, b, c)
@@ -1017,7 +1018,9 @@ each("keep restores stalled retained terms and blocks excess admissions", { "off
 		kill(b)
 		expect_running(a)
 		expect_launched(b)
-	]], { mode })
+	]],
+		{ mode }
+	)
 end)
 
 each("discount admits a new task without removing a busy stalled term", { "project", "scope", "max" }, function(mode)
