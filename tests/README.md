@@ -49,6 +49,28 @@ unshare --user --map-current-user --pid --fork --kill-child -- true
 
 If this fails, check that `sysctl user.max_user_namespaces` is not `0`, and that no container, sandbox or security policy blocks user namespaces.
 
+## Term and auto mode specs
+
+The term and auto mode cases are spread over several specs. Run any of them by its path.
+
+| Spec | Cases |
+| --- | --- |
+| `tests/neoplane/terms_queries_spec.lua` | screen status, directory queries, URLs, task tracking, `browse` |
+| `tests/neoplane/terms_start_spec.lua` | `terms.start` and failed create notifications |
+| `tests/neoplane/terms_end_outcome_spec.lua` | how an ending term reports its outcome |
+| `tests/neoplane/terms_end_detach_spec.lua` | ends and restarts while a buffer closes, hides or detaches |
+| `tests/neoplane/terms_end_output_spec.lua` | buffers and output of ended terms |
+| `tests/neoplane/terms_end_starting_spec.lua` | terms that end, are killed or fail while they start |
+| `tests/neoplane/terms/artifacts/auto_modes_isolate_spec.lua` | isolate mode |
+| `tests/neoplane/terms/artifacts/auto_modes_capacity_spec.lua` | capacity, scopes and the stalled term policy |
+| `tests/neoplane/terms/artifacts/auto_modes_selection_spec.lua` | which tasks start, and confirmations |
+| `tests/neoplane/terms/artifacts/auto_modes_merge_spec.lua` | merges in auto mode |
+| `tests/neoplane/terms/artifacts/auto_modes_dismissal_spec.lua` | kills, restarts and dismissed tasks |
+| `tests/neoplane/terms/artifacts/auto_modes_lifecycle_spec.lua` | active tasks and failed launches |
+| `tests/neoplane/terms/artifacts/auto_modes_panel_spec.lua` | the mode picker, auto panel and term panel |
+
+Their shared setup is in the `*_setup.lua` files beside them, which each spec loads with `dofile`.
+
 ## Pre-commit hook
 
 `.githooks/pre-commit` runs the whole suite before each commit. Enable it once per clone:
