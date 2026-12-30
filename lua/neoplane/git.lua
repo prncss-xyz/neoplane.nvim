@@ -37,7 +37,7 @@ local function add_worktree(repo_root, worktree_path, branch, default_branch, ca
 				if not branch_exists then
 					command[#command + 1] = "-b"
 					command[#command + 1] = branch
-					command[#command + 1] = default_branch
+					command[#command + 1] = "refs/heads/" .. default_branch
 				else
 					command[#command + 1] = branch
 				end

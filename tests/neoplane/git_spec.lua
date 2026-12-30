@@ -378,6 +378,33 @@ T["different projects are obtained independently"] = function()
 	]=])
 end
 
+T["a new worktree starts at the local default branch tip"] = function()
+	child.lua([[
+		vim.system = real_system
+		local main = vim.fs.joinpath(projects, "sample", "main")
+		local remote = vim.fs.joinpath(vim.fs.dirname(projects), "remote.git")
+		vim.fn.mkdir(main, "p")
+		local function run(...)
+			local result = vim.system({ "git", "-C", main, ... }, { text = true }):wait()
+			assert(result.code == 0, result.stderr)
+			return vim.trim(result.stdout)
+		end
+		run("init", "--bare", "--initial-branch=main", remote)
+		run("init", "--initial-branch=main")
+		run("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "published")
+		run("remote", "add", "origin", remote)
+		run("push", "origin", "main")
+		run("tag", "main", "refs/remotes/origin/main")
+		run("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "local only")
+
+		local feature = vim.fs.joinpath(projects, "sample", "feature")
+		start("feature", "ensure_worktree", feature)
+		await(1)
+		assert(results.feature[1] == true, vim.inspect(notifications))
+		assert(run("rev-parse", "refs/heads/feature") == run("rev-parse", "refs/heads/main"))
+	]])
+end
+
 T["concurrent starts add each wanted worktree once"] = function()
 	child.lua([=[
 		upstream, holding = "main", "worktree add"
