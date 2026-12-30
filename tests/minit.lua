@@ -7,7 +7,7 @@ local explicit = vim.list.unique(vim.tbl_filter(function(path)
 end, _G.arg))
 local specs = #explicit > 0 and explicit or vim.fn.globpath("tests", "**/*_spec.lua", true, true)
 
-if (vim.env.NEOPLANE_TEST_WORKERS or "") ~= "" and #explicit ~= 1 then
+if #explicit ~= 1 then
 	dofile(vim.fs.joinpath(root, "tests", "runner", "contained.lua")).run(root, specs)
 end
 

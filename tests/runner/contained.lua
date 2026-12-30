@@ -24,7 +24,7 @@ local slow_specs = {
 ---
 --- Unset variables:
 --- - `NVIM`: `vim.system` sets it to the coordinator's server address, so the worker would seem nested in that Neovim.
---- - `NEOPLANE_TEST_WORKERS`: a spec that runs `scripts/test` itself must not inherit the opt-in.
+--- - `NEOPLANE_TEST_WORKERS`: a spec that runs `scripts/test` itself must not inherit the override.
 --- - `XDG_RUNTIME_DIR`: Neovim names its default socket there after its PID, and PIDs repeat across namespaces.
 local worker_script = [[
 exec >"$1" 2>&1
@@ -89,23 +89,23 @@ local function describe_failure(outcome, launched)
 	return failure
 end
 
---- Runs each spec file in its own Neovim and PID namespace, as many at a time as `NEOPLANE_TEST_WORKERS` says, then
---- exits Neovim. Returns without running anything when the host cannot contain workers and only one was requested.
+--- Runs each spec file in its own Neovim and PID namespace, up to the requested limit, then exits Neovim.
+--- Returns without running anything when the host cannot contain workers and parallel workers were not requested.
 ---@param root string
 ---@param specs string[]
 function M.run(root, specs)
-	local requested = vim.env.NEOPLANE_TEST_WORKERS
-	if not requested:match("^[1-8]$") then
+	local requested = vim.env.NEOPLANE_TEST_WORKERS or ""
+	if requested ~= "" and not requested:match("^[1-8]$") then
 		error(("NEOPLANE_TEST_WORKERS must be a whole number from 1 to 8, not %q."):format(requested), 0)
 	end
-	local workers = tonumber(requested)
+	local workers = requested == "" and 4 or tonumber(requested)
 	local process = dofile(vim.fs.joinpath(root, "tests", "runner", "process.lua"))
 	local reason = unsupported(process)
 	if reason then
 		reason = "Contained test workers are not available: "
 			.. reason
 			.. "\nThey need Linux, `unshare` from util-linux 2.35 or later and unprivileged user namespaces; see tests/README.md.\n"
-		if workers > 1 then
+		if requested ~= "" and workers > 1 then
 			error(reason .. "Unset NEOPLANE_TEST_WORKERS to run the specs directly.", 0)
 		end
 		io.stderr:write(reason .. "Running the specs directly instead.\n")

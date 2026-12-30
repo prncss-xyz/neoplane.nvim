@@ -12,24 +12,22 @@ Tests use the standalone `mini.test` runner with an isolated `.tests/` dependenc
 
 Place specs under `tests/` and name them `*_spec.lua`. The generated `.tests/` directory is intentionally ignored.
 
-By default, all selected specs run in one Neovim, which logs to `.tests/nvim.log`.
-
 ## Contained workers
 
-Set `NEOPLANE_TEST_WORKERS` to run each spec file in its own Neovim and PID namespace, with up to that many files at a time:
+By default, full-suite and explicit multi-file runs use up to four workers, each in its own Neovim and PID namespace. Set `NEOPLANE_TEST_WORKERS` to change the limit:
 
 ```sh
 # Run the suite, four files at a time
-NEOPLANE_TEST_WORKERS=4 ./scripts/test
+./scripts/test
 
 # Run some specs
-NEOPLANE_TEST_WORKERS=2 ./scripts/test tests/neoplane/git_spec.lua tests/neoplane/yaml_spec.lua
+./scripts/test tests/neoplane/git_spec.lua tests/neoplane/yaml_spec.lua
 
 # Run one file at a time, to find a failure that depends on load
 NEOPLANE_TEST_WORKERS=1 ./scripts/test
 ```
 
-- **Values:** a whole number from `1` to `8`. Anything else stops the run before any spec. Leave the variable unset or empty for a direct run. A single explicit spec always runs directly, and the variable is then ignored.
+- **Values:** a whole number from `1` to `8`; unset or empty selects the default of `4`. Any other value stops the run before any spec. A single explicit spec always runs directly, and the variable is then ignored.
 - **Selection:** as in a direct run, arguments that do not end in `_spec.lua` are ignored, and the whole suite runs when none are left. A path given twice runs once, but two spellings of the same path, such as `tests/a_spec.lua` and `./tests/a_spec.lua`, run twice. A missing file counts as a failed spec.
 - **Order:** known slow specs start first, longest first. [The runner's list](runner/contained.lua) records standalone wall times measured on the post-split WSL2 checkout. Other paths start in path order, regardless of argument order; only the exact listed spellings get priority. The next file starts as soon as a worker ends.
 - **Cleanup:** when a worker ends, for whatever reason, Linux kills every process it started, including terminal jobs. This also happens when you interrupt the run with Ctrl-C, `SIGTERM` or `SIGHUP`. It does not happen when the runner itself is killed with `SIGKILL`.
@@ -39,7 +37,7 @@ NEOPLANE_TEST_WORKERS=1 ./scripts/test
 
 ### Requirements
 
-Contained workers need Linux, `unshare` from util-linux 2.35 or later, and unprivileged user namespaces. They have only been verified on WSL2 so far, not on native Linux. When something is missing, `NEOPLANE_TEST_WORKERS=1` prints the reason and runs the specs directly instead; a higher number stops the run before any spec. Direct runs have no such requirements.
+Contained workers need Linux, `unshare` from util-linux 2.35 or later, and unprivileged user namespaces. They have only been verified on WSL2 so far, not on native Linux. When something is missing, the default and `NEOPLANE_TEST_WORKERS=1` print the reason and run the specs directly instead; an explicitly requested higher number stops the run before any spec. Direct runs have no such requirements and log to `.tests/nvim.log`.
 
 To check a host:
 

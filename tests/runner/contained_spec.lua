@@ -390,7 +390,7 @@ T["one explicit spec runs directly whatever the number of workers"] = function()
 	assert(vim.uv.fs_stat(root .. "/.tests/runs") == nil)
 end
 
-contained_case("selected specs start in path order and fill free slots up to the limit", function(limit)
+contained_case("selected specs start in path order and fill free slots up to the limit", function(limit, workers, full_suite)
 	local names = {}
 	for index = 1, limit + 2 do
 		names[index] = string.char(("a"):byte() + index - 1)
@@ -408,7 +408,7 @@ contained_case("selected specs start in path order and fill free slots up to the
 		wait_for("events", count.started * #"a started\n" + count.completed * #"a completed\n")
 	end
 
-	local process = start(tostring(limit), specs)
+	local process = start(workers, full_suite and {} or specs)
 	wait_for_events({ started = limit, completed = 0 })
 	vim.uv.sleep(300)
 	local events = vim.fn.readfile(root .. "/events")
@@ -434,7 +434,7 @@ contained_case("selected specs start in path order and fill free slots up to the
 	local code, output = finish(process)
 	assert(code == 0, output)
 	includes(output, limit + 2 .. " spec files passed, 0 failed")
-end, { { 1 }, { 8 } })
+end, { { 1, "1" }, { 8, "8" }, { 4, "", false }, { 4, "", true } })
 
 contained_case("measured slow specs start first, then unlisted paths in path order", function()
 	local slowest = spec("neoplane/terms_end_starting", append_line("ran", "slowest"))
@@ -526,7 +526,7 @@ T["a host without namespaces runs directly unless several workers are requested"
 	includes(output, "Unset NEOPLANE_TEST_WORKERS")
 	assert(vim.uv.fs_stat(root .. "/first") == nil)
 
-	for workers, notices in pairs({ [""] = 0, [one_worker] = 1 }) do
+	for workers, notices in pairs({ [""] = 1, [one_worker] = 1 }) do
 		code, output = run(workers, specs, env)
 		assert(code == 0, output)
 		assert.same("ran", read("first"))
@@ -560,7 +560,11 @@ local function cold_case(name, case)
 		if workers == one_worker and not supported then
 			MiniTest.skip("contained workers are not supported on this host")
 		end
-		case(workers, { spec("first", 'vim.fn.writefile({ "ran" }, "first")'), spec("second", "") })
+		local specs = { spec("first", 'vim.fn.writefile({ "ran" }, "first")') }
+		if workers == one_worker then
+			table.insert(specs, spec("second", ""))
+		end
+		case(workers, specs)
 	end
 end
 
@@ -569,6 +573,7 @@ cold_case("a cold run clones once and a warm run reuses the clone", function(wor
 	for _ = 1, 2 do
 		local code, output = run(workers, specs)
 		assert(code == 0, output)
+		includes(output, workers == one_worker and "2 spec files passed, 0 failed" or "Total number of cases:")
 	end
 	assert.same("clone", read("clones"))
 	assert.same({ root .. "/.tests/mini.test" }, staged_clones())
@@ -608,13 +613,17 @@ end
 contained_case("overlapping cold runs never use a partial clone", function()
 	shim_clone('while [ ! -f go ]; do sleep 0.01; done; [ "$NEOPLANE_TEST_WORKERS" ] || sleep 0.3')
 	local specs = { spec("first", ""), spec("second", "") }
-	local direct_run, pooled_run = start("", specs), start(one_worker, specs)
+	local direct_run, pooled_run = start("", { specs[1] }), start(one_worker, specs)
 	wait_for("clones", #"clone\nclone\n")
 	assert(vim.uv.fs_stat(root .. "/.tests/mini.test") == nil)
 	write("go", "")
-	for _, process in ipairs({ direct_run, pooled_run }) do
-		local code, output = finish(process)
+	for _, run in ipairs({
+		{ direct_run, "Total number of cases:" },
+		{ pooled_run, "2 spec files passed, 0 failed" },
+	}) do
+		local code, output = finish(run[1])
 		assert(code == 0, output)
+		includes(output, run[2])
 	end
 	assert.same({ root .. "/.tests/mini.test" }, staged_clones())
 end)
