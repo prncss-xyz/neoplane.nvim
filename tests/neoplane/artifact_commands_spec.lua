@@ -21,7 +21,7 @@ T["expands variants in string and function templates"] = function()
 		local source = vim.fs.joinpath(artifacts, "sample", "scope", "feature", "task.md")
 		vim.fn.mkdir(cwd, "p")
 		vim.fn.mkdir(vim.fs.dirname(source), "p")
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
@@ -68,7 +68,7 @@ T["expands variants in string and function templates"] = function()
 		assert(callback_vars.message == "feat(scope): feature")
 		assert(callback_vars.cwd == fork)
 		local walkthrough = vim.fs.joinpath(vim.fs.dirname(source), "walkthrough.md")
-		vim.fn.writefile({ "walkthrough" }, walkthrough)
+		vim.fn.writefile({ "---", "approved: true", "---", "walkthrough" }, walkthrough)
 		local merge = commands.for_file({
 			cwd = cwd,
 			file = walkthrough,
@@ -90,11 +90,11 @@ T["expands variants in string and function templates"] = function()
 		end, definitions)
 		local calls = 0
 		package.loaded["neoplane.config"].steps = {
-			{ name = "callback", fork = "fork", source = "task.md", on_success = function(vars)
+			{ name = "callback", fork = "fork", on_success = function(vars)
 				calls = calls + 1
 				assert(vars.source == '"' .. source .. '"')
 			end },
-			{ name = "noop", source = "task.md" },
+			{ name = "noop" },
 		}
 		vim.api.nvim_buf_set_name(0, source)
 		local ensured, linked = {}, {}
@@ -126,7 +126,7 @@ T["expands variants in string and function templates"] = function()
 	}, child.lua_get("result"))
 end
 
-T["running a step records its name, variant and time in the source frontmatter"] = function()
+T["an unsourced step records its name, variant and time in the source frontmatter"] = function()
 	child.lua([[
 		local date = os.date
 		local times = { "2026-01-01T00:00:01Z", "2026-01-01T00:00:02Z", "2026-01-01T00:00:03Z", "2026-01-01T00:00:04Z" }
@@ -155,8 +155,8 @@ T["running a step records its name, variant and time in the source frontmatter"]
 				file = source,
 				executables = false,
 				steps = {
-					{ name = "plain", source = "task.md" },
-					{ name = "pick", source = "task.md", variants = { "a", "b" } },
+					{ name = "plain" },
+					{ name = "pick", variants = { "a", "b" } },
 				},
 			})
 			commands.run(definitions[index])
@@ -207,10 +207,9 @@ T["task commands appear in the menu without recording frontmatter"] = function()
 		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
 		vim.api.nvim_buf_set_name(0, source)
 		vim.ui.select = function(items, _, callback)
-			assert(#items == 2)
+			assert(#items == 1)
 			local command = vim.iter(items):find(function(item) return vim.startswith(item.name, "command:") end)
 			assert(command and command.step_label == nil)
-			assert(vim.iter(items):any(function(item) return item.step_label == "plan" end))
 			callback(command)
 		end
 		vim.cmd.lcd(cwd)
@@ -276,7 +275,7 @@ T["steps opt into forking and task fork false uses the default checkout"] = func
 		local source = vim.fs.joinpath(artifacts, "sample", "scope", "feature", "task.md")
 		vim.fn.mkdir(cwd, "p")
 		vim.fn.mkdir(vim.fs.dirname(source), "p")
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
@@ -292,12 +291,14 @@ T["steps opt into forking and task fork false uses the default checkout"] = func
 		local function definitions()
 			return commands.for_file({ cwd = cwd, file = source, steps = steps })
 		end
-		for _, item in ipairs(definitions()) do
+		local forked = definitions()
+		assert(#forked == 2)
+		for _, item in ipairs(forked) do
 			assert(item.cwd == vim.fs.joinpath(projects, "sample", branch), item.cwd)
 			assert(item.artifact_dir == vim.fs.dirname(source))
 			assert(item.refusal == nil)
 		end
-		vim.fn.writefile({ "---", "fork: false", "---", "task" }, source)
+		vim.fn.writefile({ "---", "fork: false", "approved: true", "---", "task" }, source)
 		local items = definitions()
 		assert(#items == 3)
 		for _, item in ipairs(items) do
@@ -311,16 +312,6 @@ T["steps opt into forking and task fork false uses the default checkout"] = func
 		package.loaded["neoplane.terms"] = { start = function() error("Refused steps must not start") end }
 		commands.run(items[3])
 		assert(notified[1] == items[3].refusal and notified[2] == vim.log.levels.ERROR)
-		vim.fn.writefile({ "---", "fork: maybe", "---", "task" }, source)
-		assert(not pcall(definitions))
-		vim.fn.writefile({ "task" }, source)
-		for _, invalid in ipairs({
-			{ name = "fork", source = "task.md", fork = "yes", command = "echo" },
-			{ name = "boolean", source = "task.md", fork = true, command = "echo" },
-			{ name = "false", source = "task.md", fork = false, command = "echo" },
-		}) do
-			assert(not pcall(commands.for_file, { cwd = cwd, file = source, steps = { invalid } }))
-		end
 	]])
 end
 
@@ -337,7 +328,7 @@ T["required steps refuse the default branch when the task does not fork, includi
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main", "master" },
-			steps = { { name = "merge", source = "task.md", fork = "required", command = { tag = "agent", prompt = "merge" } } },
+			steps = { { name = "merge", fork = "required", command = { tag = "agent", prompt = "merge" } } },
 		}
 		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
 		local commands = require("neoplane.terms.artifacts.commands")
@@ -416,7 +407,7 @@ T["steps prepare their checkout before starting, including resumes and default b
 			end
 			local lines = case.task_fork == false and { "---", "fork: false", "step: do", "---" } or { "---", "step: do", "---" }
 			vim.fn.writefile(lines, file)
-			config.steps = { { name = "do", source = "task.md", fork = case.fork, command = { tag = "agent", prompt = "do" } } }
+			config.steps = { { name = "do", fork = case.fork, command = { tag = "agent", prompt = "do" } } }
 			for _, resume in ipairs({ false, true }) do
 				project_ready, checkout_ready, ensured, started = nil, nil, nil, nil
 				vim.api.nvim_buf_set_name(0, file)
@@ -460,7 +451,7 @@ T["project-level tasks hide steps that fork"] = function()
 		local source = vim.fs.joinpath(artifacts, "sample", "task.md")
 		vim.fn.mkdir(cwd, "p")
 		vim.fn.mkdir(vim.fs.dirname(source), "p")
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
@@ -529,7 +520,7 @@ T["source arrays prefer the last existing file and target arrays block on any fi
 		vim.fn.mkdir(folder, "p")
 		local task = vim.fs.joinpath(folder, "task.md")
 		local plan = vim.fs.joinpath(folder, "plan.md")
-		vim.fn.writefile({ "task" }, task)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, task)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = artifacts },
 			default_branches = { "main" },
@@ -555,15 +546,15 @@ T["source arrays prefer the last existing file and target arrays block on any fi
 			assert(items[1].cwd == vim.fs.joinpath(root, "projects", "sample", branch))
 		end
 		check(task, task)
-		vim.fn.writefile({ "plan" }, plan)
-		check(task, plan)
+		vim.fn.writefile({ "---", "approved: true", "---", "plan" }, plan)
+		assert(#definitions(task) == 0)
 		check(plan, plan)
 		local paths = require("neoplane.terms.artifacts.paths")
 		assert(#paths.branches(paths.source(plan)) == 1)
 		for _, target in ipairs(step.target) do
 			local path = vim.fs.joinpath(folder, target)
 			vim.fn.writefile({ "done" }, path)
-			assert(#definitions(task) == 0)
+			assert(#definitions(plan) == 0)
 			package.loaded["neoplane.config"].steps = {
 				vim.tbl_extend("force", step, { command = { tag = "agent", prompt = "implement" } }),
 			}
@@ -639,9 +630,9 @@ T["steps match only the configured task statuses"] = function()
 		local task = vim.fs.joinpath(folder, "task.md")
 		local plan = vim.fs.joinpath(folder, "plan.md")
 		local flat = vim.fs.joinpath(folder, "other.task.md")
-		vim.fn.writefile({ "task" }, task)
-		vim.fn.writefile({ "plan" }, plan)
-		vim.fn.writefile({ "flat" }, flat)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, task)
+		vim.fn.writefile({ "---", "approved: true", "---", "plan" }, plan)
+		vim.fn.writefile({ "---", "approved: true", "---", "flat" }, flat)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
@@ -658,9 +649,8 @@ T["steps match only the configured task statuses"] = function()
 		local function count(file)
 			return #commands.for_file({ cwd = cwd, file = file, steps = { step } })
 		end
-		assert(count(task) == 0)
+		assert(count(plan) == 0)
 		statuses[task] = "inbox"
-		assert(count(task) == 0)
 		assert(count(plan) == 0)
 		statuses[task] = "ready"
 		assert(count(plan) == 1)
@@ -681,7 +671,7 @@ T["steps match only the configured task statuses"] = function()
 		statuses[flat] = "inbox"
 		assert(#commands.for_file({ cwd = cwd, file = flat, steps = { flat_step } }) == 0)
 		statuses[flat] = "ready"
-		assert(#commands.for_file({ cwd = cwd, file = flat, steps = { flat_step } }) == 1)
+		assert(#commands.for_file({ cwd = cwd, file = flat, steps = { flat_step } }) == 0)
 		local ok = pcall(commands.for_file, {
 			cwd = cwd,
 			file = task,
@@ -701,8 +691,8 @@ T["required fork steps are offered only when the task worktree exists"] = functi
 		vim.fn.mkdir(cwd, "p")
 		vim.fn.mkdir(folder, "p")
 		local cancellation = vim.fs.joinpath(folder, "cancellation.md")
-		vim.fn.writefile({ "task" }, vim.fs.joinpath(folder, "task.md"))
-		vim.fn.writefile({ "cancelled" }, cancellation)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, vim.fs.joinpath(folder, "task.md"))
+		vim.fn.writefile({ "---", "approved: true", "---", "cancelled" }, cancellation)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
@@ -752,7 +742,7 @@ T["steps are offered for an artifact project without a checkout"] = function()
 		local source = vim.fs.joinpath(artifacts, "fresh", "misc", "feature", "task.md")
 		vim.fn.mkdir(other, "p")
 		vim.fn.mkdir(vim.fs.dirname(source), "p")
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
@@ -1122,8 +1112,8 @@ T["worktree steps are hidden while the task is in the merge queue"] = function()
 		local flat = vim.fs.joinpath(folder, "flat.task.md")
 		vim.fn.mkdir(cwd, "p")
 		vim.fn.mkdir(folder, "p")
-		vim.fn.writefile({ "task" }, source)
-		vim.fn.writefile({ "flat" }, flat)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "flat" }, flat)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
@@ -1146,12 +1136,12 @@ T["worktree steps are hidden while the task is in the merge queue"] = function()
 		assert(vim.deep_equal(offered(), { "diff", "rebase", "note", "plain" }), vim.inspect(offered()))
 		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "mergeable.txt"))
 		assert(vim.deep_equal(offered(), { "note", "plain" }), vim.inspect(offered()))
-		assert(vim.deep_equal(offered(flat), { "note", "plain" }), vim.inspect(offered(flat)))
+		assert(#offered(flat) == 0, vim.inspect(offered(flat)))
 		assert(not commands.is_enabled({ cwd = cwd, file = source, step = steps[1] }))
 		assert(commands.is_enabled({ cwd = cwd, file = source, step = steps[3] }))
-		vim.fn.writefile({ "---", "fork: false", "---", "task" }, source)
+		vim.fn.writefile({ "---", "fork: false", "approved: true", "---", "task" }, source)
 		assert(vim.deep_equal(offered(), { "note", "plain" }), vim.inspect(offered()))
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		vim.fn.writefile({ "abc" }, vim.fs.joinpath(folder, "merged.txt"))
 		assert(vim.deep_equal(offered(), { "diff", "rebase", "note", "plain" }), vim.inspect(offered()))
 	]])
@@ -1172,8 +1162,8 @@ T["a presence-based step refused while queued fires once the task leaves the que
 			default_branches = { "main" },
 			tasks = {},
 			steps = {
-				{ name = "review", fork = "fork", source = "task.md", target = "review.md", auto = { "go.txt" }, command = { cmd = "review" } },
-				{ name = "note", source = "task.md", target = "note.md", auto = { "go.txt" }, command = { cmd = "note" } },
+				{ name = "review", fork = "fork", target = "review.md", auto = { "go.txt" }, command = { cmd = "review" } },
+				{ name = "note", target = "note.md", auto = { "go.txt" }, command = { cmd = "note" } },
 			},
 		}
 		local started = {}
@@ -1225,7 +1215,7 @@ T["a step that fired before the task was queued does not fire again when it leav
 			default_branches = { "main" },
 			tasks = {},
 			steps = {
-				{ name = "review", fork = "fork", source = "task.md", target = "review.md", auto = { "go.txt" }, command = { cmd = "review" } },
+				{ name = "review", fork = "fork", target = "review.md", auto = { "go.txt" }, command = { cmd = "review" } },
 			},
 		}
 		local started, hidden = {}, nil
@@ -1274,7 +1264,7 @@ T["source_branch resolves to the first default branch with a local ref"] = funct
 		local cwd = vim.fs.joinpath(projects, "sample", "master")
 		local source = vim.fs.joinpath(artifacts, "sample", "scope", "feature", "task.md")
 		vim.fn.mkdir(vim.fs.dirname(source), "p")
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		local output = vim.fn.system({ "git", "init", "-b", "master", cwd })
 		assert(vim.v.shell_error == 0, output)
 		output = vim.fn.system({ "git", "-C", cwd, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial" })
@@ -1302,7 +1292,7 @@ T["a repository directly under projects offers no writable step"] = function()
 		local source = vim.fs.joinpath(artifacts, "sample", "scope", "feature", "task.md")
 		vim.fn.mkdir(vim.fs.joinpath(repo, ".git"), "p")
 		vim.fn.mkdir(vim.fs.dirname(source), "p")
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
@@ -1385,7 +1375,7 @@ T["a plain step in a repository directly under projects runs at its root without
 		local definitions = commands.for_file({
 			cwd = repo,
 			file = source,
-			steps = { { name = "plain", source = "task.md", command = { cmd = "echo {cwd}" } } },
+			steps = { { name = "plain", command = { cmd = "echo {cwd}" } } },
 		})
 		assert(#definitions == 1)
 		built_cwd = definitions[1].cwd
@@ -1408,7 +1398,7 @@ T["default and nil branches skip the related checkout lookup for steps and task 
 		local source = vim.fs.joinpath(folder, "task.md")
 		vim.fn.mkdir(main, "p")
 		vim.fn.mkdir(folder, "p")
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },

@@ -13,4 +13,10 @@ function M.all()
 	return result
 end
 
+function M.is_lifecycle(step)
+	return not vim.iter(require("neoplane.config").task_commands or {}):find(function(command)
+		return command.name == step.name
+	end)
+end
+
 return M

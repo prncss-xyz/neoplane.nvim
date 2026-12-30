@@ -42,12 +42,13 @@ local function encode(value)
 end
 
 local function frontmatter_lines(lines)
-	if lines[1] ~= "---" then
+	if lines[1] ~= "---" and lines[1] ~= "---\r" then
 		return nil
 	end
 
 	for index = 2, #lines do
-		if lines[index] == "---" or lines[index] == "..." then
+		local line = lines[index]:gsub("\r$", "")
+		if line == "---" or line == "..." then
 			return {
 				last_line = index,
 				text = table.concat(vim.list_slice(lines, 2, index - 1), "\n"),
@@ -62,7 +63,7 @@ local function frontmatter(bufnr)
 	return frontmatter_lines(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
 end
 
-local function write_lines(lines, value)
+function M.write_lines(lines, value)
 	assert(type(value) == "table", "Markdown frontmatter must be a YAML mapping")
 	local current = frontmatter_lines(lines)
 	if vim.tbl_isempty(value) then
@@ -79,6 +80,11 @@ local function write_lines(lines, value)
 	local replacement = { "---" }
 	vim.list_extend(replacement, vim.split(encode(value), "\n", { plain = true, trimempty = true }))
 	table.insert(replacement, "---")
+	if lines[1] == "---\r" then
+		replacement = vim.tbl_map(function(line)
+			return line .. "\r"
+		end, replacement)
+	end
 	if current then
 		vim.list_extend(replacement, vim.list_slice(lines, current.last_line + 1))
 	else
@@ -97,22 +103,26 @@ function M.read(bufnr)
 	return decode(result.text) or {}
 end
 
-function M.read_file(path)
-	local result = frontmatter_lines(vim.fn.readfile(path))
+function M.read_lines(lines)
+	local result = frontmatter_lines(lines)
 	if not result then
 		return {}
 	end
 	return decode(result.text) or {}
 end
 
+function M.read_file(path)
+	return M.read_lines(vim.fn.readfile(path))
+end
+
 function M.write(bufnr, value)
 	bufnr = bufnr or 0
 	local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, write_lines(lines, value))
+	vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, M.write_lines(lines, value))
 end
 
 function M.write_file(path, value, lines)
-	vim.fn.writefile(write_lines(lines or vim.fn.readfile(path), value), path)
+	vim.fn.writefile(M.write_lines(lines or vim.fn.readfile(path), value), path)
 end
 
 return M

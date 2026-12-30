@@ -172,14 +172,17 @@ T["a step without a fork reads the branch of a rebasing default checkout on succ
 		}
 		local commands = require("neoplane.terms.artifacts.commands")
 		local branch
+		local file = source("stores/feature/task.md")
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, file)
 		local definitions = commands.for_file({
 			cwd = repo,
-			file = source("stores/feature/task.md"),
+			file = file,
 			steps = { { name = "info", source = "task.md", on_success = function(vars)
 				branch = paths.current_branch(vars.cwd)
 			end } },
 			executables = false,
 		})
+		assert(#definitions == 1, vim.inspect(definitions))
 		commands.run(definitions[1])
 		assert(branch == "main")
 	]])
@@ -190,6 +193,7 @@ T["projects root has no project artifacts or available steps"] = function()
 		vim.fn.mkdir(projects, "p")
 		vim.fn.system({ "git", "init", "-b", "main", projects })
 		local file = source("stores/feature/task.md")
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, file)
 		assert(paths.project(projects) == nil)
 		assert(paths.project(projects .. "/utils-mono/main") == "utils-mono")
 		assert(paths.direct_project(projects) == nil)
@@ -316,10 +320,10 @@ T["commit messages of todo tasks use the type stored in their task file"] = func
 end
 
 for name, case in pairs({
-	["malformed elsewhere"] = { { "---", "title: a: b", "type: fix", "---", "task" }, "fix(stores): broken" },
-	["unterminated"] = { { "---", "type: fix", "task" }, "feat(stores): broken" },
+	["malformed elsewhere"] = { { "---", "approved: true", "title: a: b", "type: fix", "---", "task" }, "fix(stores): broken" },
+	["unterminated"] = { { "---", "approved: true", "type: fix", "task" }, "feat(stores): broken" },
 }) do
-	T["a todo task with " .. name .. " frontmatter lists its steps and has a commit message"] = function()
+	T["a todo task with " .. name .. " frontmatter has a commit message but no sourced step"] = function()
 		child.lua(
 			[[
 				local lines, expected = ...
@@ -329,7 +333,7 @@ for name, case in pairs({
 				local steps = { { name = "read", source = "task.md", command = "cat {source}" } }
 				local commands = require("neoplane.terms.artifacts.commands")
 				local cwd = projects .. "/utils-mono/main"
-				assert(#commands.for_file({ cwd = cwd, file = task, steps = steps, executables = false }) == 1)
+				assert(#commands.for_file({ cwd = cwd, file = task, steps = steps, executables = false }) == 0)
 			]],
 			case
 		)

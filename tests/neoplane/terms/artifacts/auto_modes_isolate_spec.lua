@@ -58,7 +58,7 @@ T["presence deferral survives a switch to off without replaying a fired trigger"
 		add("alpha/a/task.md", "alpha/b/task.md")
 		write("alpha/b/task.md", { "---", "isolate: true", "---" })
 		refresh()
-		config.steps[1].auto = {}
+		config.steps[1].auto = { "task.md" }
 		auto.start()
 		auto.check(tasks.get())
 		expect_running("alpha/a/task.md")
@@ -109,7 +109,7 @@ each("isolate reserves while a launch is delayed", { "lifecycle", "presence" }, 
 			resume = function() continue(item) end
 		end)
 		if kind == "presence" then
-			config.steps[1].auto = {}
+			config.steps[1].auto = { "task.md" }
 			auto.start()
 		end
 		select_mode("isolate")
@@ -133,7 +133,7 @@ T["isolation reads the selected task file, not its owner or source artifact"] = 
 		add("alpha/one/parent/task.md", "alpha/one/parent/child/task.md")
 		write("alpha/one/parent/task.md", { "---", "isolate: true", "---" })
 		write("alpha/one/parent/child/task.md", { "---", "isolate: false", "---" })
-		write("alpha/one/parent/child/input.md", { "---", "isolate: true", "---" })
+		write("alpha/one/parent/child/input.md", { "---", "isolate: true", "approved: true", "---" })
 		config.steps[1].source = "input.md"
 		refresh()
 		select_mode("max")

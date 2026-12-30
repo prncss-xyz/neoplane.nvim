@@ -1,11 +1,18 @@
 local discovery = require("neoplane.helpers.discovery")
+local lifecycle_source = require("neoplane.terms.artifacts.lifecycle_source")
+local step_config = require("neoplane.terms.artifacts.steps")
 local M = {}
 
 local started = false
 local startup_check
 local startup_checked = false
----A completed presence trigger is true; a partial one records its last dispatched variant index.
----@type table<string, true|integer>
+local latest_presence_check
+---@class neoplane.PresenceBatch
+---@field variants table<integer, true|table> dispatch claims retained through handoff, or consumed variants without a claim
+---@field observed_ready_as_follower? boolean survives refusal of the last pending variant
+
+---Exempt triggers keep their dispatch progress and ready follower observations.
+---@type table<string, true|integer|neoplane.PresenceBatch>
 local fired = {}
 
 ---Task files auto mode no longer selects in this session.
@@ -34,6 +41,7 @@ local stalled_term = "keep"
 ---@field started? boolean whether a term other than the preparing one was created
 ---@field held? boolean whether it keeps its task active for a while without ever having run a terminal
 ---@field failed? boolean
+---@field unavailable? boolean a selected lifecycle step became unavailable before handoff
 ---@field presence? boolean whether this is a presence trigger
 ---@field starting? boolean whether its definitions are still being launched
 
@@ -60,6 +68,13 @@ local function release_isolation(launch)
 	if isolation == launch then
 		isolation = nil
 		reconsider(nil, true)
+	end
+end
+
+---An immediate refusal without a pending or started term does not need a fresh index before trying another task.
+local function release_unstarted_isolation(launch)
+	if isolation == launch and not launch.started and next(launches[launch]) == nil then
+		isolation = nil
 	end
 end
 
@@ -143,7 +158,7 @@ end
 
 local function auto_steps()
 	local result = {}
-	for _, step in ipairs(require("neoplane.terms.artifacts.steps").all()) do
+	for _, step in ipairs(step_config.all()) do
 		if step.auto ~= nil and not unconditional(step) then
 			table.insert(result, step)
 		end
@@ -151,7 +166,7 @@ local function auto_steps()
 	return result
 end
 
-local function ready_source(step, task)
+local function presence_source(step, task)
 	for _, name in ipairs(step.auto) do
 		if not task.present[name] then
 			return nil
@@ -161,6 +176,10 @@ local function ready_source(step, task)
 		if task.present[name] then
 			return nil
 		end
+	end
+	if step.source ~= nil and step_config.is_lifecycle(step) then
+		local selection = lifecycle_source.resolve(step, task.path)
+		return selection and selection.path, selection
 	end
 	local sources = list(step.source)
 	if #sources == 0 then
@@ -191,8 +210,11 @@ local function reconcile_fired(tasks, steps)
 		if check_presence(task) then
 			for _, step in ipairs(steps) do
 				local key = presence_key(task, step)
-				if fired[key] and ready_source(step, task) then
-					retained[key] = fired[key]
+				if fired[key] then
+					local source, selection = presence_source(step, task)
+					if source and not (selection and selection.markdown) then
+						retained[key] = fired[key]
+					end
 				end
 			end
 		end
@@ -231,8 +253,8 @@ local function writable(step)
 	return step.fork == "fork" or step.fork == "required"
 end
 
----@return "handled"|"unavailable"|"deferred"|"retry_links", integer? undispatched_variant
-local function trigger(step, task, source, launch, lookup, first_variant, dispatch)
+---@return "handled"|"skipped"|"unavailable"|"refused"|"deferred"|"retry_links", integer? undispatched_variant, string? warning
+local function trigger(step, task, source, selection, lookup, first_variant, dispatched_variants, dispatch)
 	local paths = require("neoplane.terms.artifacts.paths")
 	local async = discovery.is_async()
 	local function link_revision()
@@ -242,6 +264,9 @@ local function trigger(step, task, source, launch, lookup, first_variant, dispat
 		local checkouts = lookup.checkouts(source, revision)
 		local branch = async and #checkouts == 1 and lookup.current_branch(checkouts[1]) or nil
 		return checkouts, branch
+	end
+	local function source_refused()
+		return selection and discovery.on_main(lifecycle_source.check, selection, owns_lock) ~= nil
 	end
 	local revision = link_revision()
 	local checkouts, branch = checkout_context(revision)
@@ -266,18 +291,16 @@ local function trigger(step, task, source, launch, lookup, first_variant, dispat
 		return "deferred"
 	end
 	if #checkouts ~= 1 then
-		discovery.on_main(
-			vim.notify,
-			string.format(
-				"Auto step %s skipped for %s: expected one checkout, found %d%s",
-				step.name,
-				task.cwd,
-				#checkouts,
-				#checkouts > 0 and " (" .. table.concat(checkouts, ", ") .. ")" or ""
-			),
-			vim.log.levels.WARN
+		if source_refused() then
+			return "refused"
+		end
+		return "skipped", nil, string.format(
+			"Auto step %s skipped for %s: expected one checkout, found %d%s",
+			step.name,
+			task.cwd,
+			#checkouts,
+			#checkouts > 0 and " (" .. table.concat(checkouts, ", ") .. ")" or ""
 		)
-		return "handled"
 	end
 	local cwd = checkouts[1]
 	local commands = require("neoplane.terms.artifacts.commands")
@@ -289,6 +312,9 @@ local function trigger(step, task, source, launch, lookup, first_variant, dispat
 		steps = { step },
 		executables = false,
 		first_variant = first_variant,
+		dispatched_variants = dispatched_variants,
+		presence = true,
+		selection = selection,
 		current_branch = async and function()
 			return branch
 		end or lookup.current_branch,
@@ -312,17 +338,14 @@ local function trigger(step, task, source, launch, lookup, first_variant, dispat
 		error(definitions, 0)
 	end
 	if #definitions == 0 then
-		return "unavailable"
+		return source_refused() and "refused" or "unavailable"
 	end
-	for offset, definition in ipairs(definitions) do
-		local variant = first_variant + offset - 1
+	for _, definition in ipairs(definitions) do
+		local variant = definition.presence_variant
 		definition.confirm = false
 		definition.hidden = true
 		definition.auto_step = true
-		if launch then
-			definition.auto_launch = launch
-			launch.terminal = commands.has_terminal(definition)
-		end
+		definition.presence_lock = selection and owns_lock or nil
 		local outcome
 		for _ = 1, 2 do
 			link_outcome = revalidate_checkouts()
@@ -336,13 +359,13 @@ local function trigger(step, task, source, launch, lookup, first_variant, dispat
 					return "deferred"
 				end
 			end
-			outcome = discovery.on_main(dispatch, commands.run, definition, variant, marker_revision, revision)
+			outcome = discovery.on_main(dispatch, commands, definition, variant, marker_revision, revision)
 			if outcome ~= "recheck" then
 				break
 			end
 		end
 		if outcome ~= "dispatched" then
-			return "deferred"
+			return outcome == "refused" and "refused" or "deferred"
 		end
 	end
 	return "handled"
@@ -394,58 +417,76 @@ local function check(tasks)
 	if fresh_barrier or exiting() then
 		return
 	end
+	local pass = {}
+	latest_presence_check = pass
+	local function current()
+		return latest_presence_check == pass
+	end
 	local steps = auto_steps()
 	local async = discovery.is_async()
-	if async then
-		reconcile_fired(tasks, steps)
-	end
+	reconcile_fired(tasks, steps)
 	local merge_queue = require("neoplane.terms.artifacts.merge_queue")
 	local leading = #steps > 0 and acquire()
 	local limit = positive_integer_option("max_parallel_auto_steps", 4)
 	local active = require("neoplane.terms.artifacts.active")
+	local function deferred(task)
+		return fresh_barrier
+			or not eligible(task)
+			or isolation
+			or (mode == "isolate" and (active.any_busy() or merge_queue.is_waiting_for_lock()))
+	end
 	local ordered = vim.list_slice(tasks)
 	local precedes = require("neoplane.terms.artifacts.tasks").precedes
 	table.sort(ordered, function(left, right)
 		return precedes(left.parts, right.parts)
 	end)
 	local next_fired = {}
+	local attempted = {}
 	local lookup
 	for _, task in ipairs(ordered) do
 		if check_presence(task) then
 			for _, step in ipairs(steps) do
-				local source = ready_source(step, task)
+				local source, selection = presence_source(step, task)
 				local key = presence_key(task, step)
-				if
-					source
-					and (
-						fresh_barrier
-						or not eligible(task)
-						or isolation
-						or (mode == "isolate" and (active.any_busy() or merge_queue.is_waiting_for_lock()))
-					)
-				then
-					next_fired[key] = fired[key]
-				elseif source and fired[key] ~= true and writable(step) and merge_queue.blocks_writable(task.project) then
-					next_fired[key] = fired[key]
+				local tracked = not (selection and selection.markdown)
+				if not tracked and discovery.on_main(lifecycle_source.check, selection) then
+					source = nil
+				end
+				if not current() then
+					return
+				end
+				local entry = tracked and fired[key] or nil
+				local batch = type(entry) == "table" and entry or nil
+				local variants = batch and batch.variants
+				local variant_count = #(step.variants or { false })
+				local first_variant = type(entry) == "number" and entry + 1 or 1
+				while variants and variants[first_variant] do
+					first_variant = first_variant + 1
+				end
+				local partial = type(entry) == "number" or (variants and next(variants) ~= nil)
+				local completed = entry == true
+					or (batch and (first_variant > variant_count or (not partial and batch.observed_ready_as_follower)))
+				if source and deferred(task) then
+					next_fired[key] = entry
+				elseif source and not completed and writable(step) and merge_queue.blocks_writable(task.project) then
+					next_fired[key] = entry
 				elseif source then
-					local progress = fired[key]
-					local partial = type(progress) == "number"
-					if not leading or progress == true then
-						next_fired[key] = progress or true
-					elseif partial or active.auto_step_count() < limit then
-						local launch
-						if mode == "isolate" then
-							launch = {
-								path = task.path,
-								project = task.project,
-								step = step.name,
-								presence = true,
-								starting = true,
-							}
-							isolation = launch
-							launches[launch] = {}
+					if not leading or completed then
+						if not leading and batch and partial then
+							batch.observed_ready_as_follower = true
 						end
-						local function dispatch(run, definition, index, marker_revision, link_revision)
+						next_fired[key] = (not batch or partial) and entry or (tracked and true or nil)
+					elseif partial or active.auto_step_count() < limit then
+						batch = selection and tracked and (batch or { variants = {} }) or nil
+						variants = batch and batch.variants
+						if batch then
+							fired[key] = batch
+						end
+						local launch
+						local function dispatch(commands, definition, index, marker_revision, link_revision)
+							if not current() or (not launch and deferred(task)) then
+								return "deferred"
+							end
 							if
 								async
 								and (
@@ -462,19 +503,56 @@ local function check(tasks)
 							if marker_revision and marker_revision ~= merge_queue.marker_revision() then
 								return "recheck"
 							end
-							-- A callback may publish a new snapshot before this reader resumes.
-							if async or partial then
+							-- Publish pending variants before a callback can start a new check.
+							if variants and variants[index] then
+								return "dispatched"
+							end
+							local reserve = mode == "isolate" and not launch
+							if reserve then
+								launch = {
+									path = task.path,
+									project = task.project,
+									step = step.name,
+									presence = true,
+									starting = true,
+								}
+								isolation = launch
+								launches[launch] = {}
+							end
+							if launch then
+								definition.auto_launch = launch
+								launch.terminal = commands.has_terminal(definition)
+							end
+							local claim = variants and {} or nil
+							local refused
+							if selection then
+								definition.on_source_refused = function()
+									refused, attempted[key] = true, true
+									if variants and variants[index] == claim then
+										variants[index] = nil
+									end
+								end
+							end
+							if variants then
+								variants[index] = claim
+							elseif tracked then
 								fired[key] = index
 							end
-							run(definition)
+							if commands.run(definition) == false or refused then
+								if reserve then
+									release_unstarted_isolation(launch)
+								end
+								return "refused"
+							end
 							return "dispatched"
 						end
 						lookup = lookup or checkout_lookup(async)
-						local first_variant = partial and progress + 1 or 1
-						local ok, result, retried_variant
-						while true do
+						local ok, result, retried_variant, warning
+						while current() do
 							local undispatched_variant
-							ok, result, undispatched_variant = pcall(trigger, step, task, source, launch, lookup, first_variant, dispatch)
+							ok, result, undispatched_variant, warning = pcall(
+								trigger, step, task, source, selection, lookup, first_variant, variants, dispatch
+							)
 							if not ok or result ~= "retry_links" then
 								break
 							end
@@ -486,6 +564,9 @@ local function check(tasks)
 							retried_variant = undispatched_variant
 							first_variant = undispatched_variant
 						end
+						if result == "refused" then
+							attempted[key] = true
+						end
 						if not ok or result ~= "unavailable" then
 							-- Templates and dispatch can change checkout state for later triggers.
 							lookup = nil
@@ -494,29 +575,50 @@ local function check(tasks)
 							launch.starting = false
 							settle(launch)
 						end
+						if not current() then
+							return
+						end
 						if not ok then
 							discovery.on_main(
 								vim.notify,
 								string.format("Auto step %s failed for %s: %s", step.name, task.cwd, result),
 								vim.log.levels.ERROR
 							)
+						elseif warning then
+							discovery.on_main(vim.notify, warning, vim.log.levels.WARN)
 						end
-						if ok and result == "deferred" then
-							next_fired[key] = fired[key]
-						else
-							next_fired[key] = true
+						if not current() then
+							return
+						end
+						if batch then
+							-- Non-source failures and ordinary skips still consume the ready trigger.
+							if not ok or result == "unavailable" or result == "skipped" then
+								for index = 1, variant_count do
+									variants[index] = variants[index] or true
+								end
+							end
+							next_fired[key] = batch
+						elseif tracked then
+							if ok and result == "deferred" then
+								next_fired[key] = fired[key]
+							else
+								next_fired[key] = true
+							end
 						end
 					end
 				end
 			end
 		end
 	end
+	if not current() then
+		return
+	end
 	fired = next_fired
 	if fresh_barrier then
 		return
 	end
 	process_merges(tasks)
-	discovery.on_main(advance)
+	discovery.on_main(advance, attempted, current)
 end
 
 ---Check a supplied task snapshot now, independently of the startup scan.
@@ -584,7 +686,7 @@ function M.start()
 		return
 	end
 	started = true
-	for _, step in ipairs(require("neoplane.terms.artifacts.steps").all()) do
+	for _, step in ipairs(step_config.all()) do
 		if step.auto ~= nil and unconditional(step) then
 			vim.notify(
 				string.format("Step %s has an empty auto and no source; it will not auto-trigger", step.name),
@@ -595,15 +697,6 @@ function M.start()
 	watch()
 	require("neoplane.terms.artifacts.active").subscribe_auto_steps(vim.schedule_wrap(M.wake))
 	require("neoplane.terms.artifacts.tasks").start()
-end
-
-local function auto_file(task, step)
-	for _, name in ipairs(list(step.source)) do
-		if task.present[name] then
-			return vim.fs.joinpath(task.cwd, task.flat and task.branch .. "." .. name or name)
-		end
-	end
-	return task.path
 end
 
 local function default_checkout(task)
@@ -625,8 +718,7 @@ local function paused(task)
 		or (blocking ~= nil and task.logical_status == blocking.status)
 end
 
-local function step_selector()
-	local paths = require("neoplane.terms.artifacts.paths")
+local function step_selector(attempted)
 	local commands = require("neoplane.terms.artifacts.commands")
 	local lookup = checkout_lookup()
 	local queued_projects = {}
@@ -638,38 +730,45 @@ local function step_selector()
 	end
 	local validated = false
 	local function auto_step(task)
-		if dismissed[task.path] or paused(task) or settled(task) then
+		if task.flat or dismissed[task.path] or paused(task) or settled(task) then
 			return nil
 		end
 		if not validated then
-			require("neoplane.terms.artifacts.steps").all()
+			step_config.all()
 			validated = true
 		end
 		local cwd = default_checkout(task)
-		return vim.iter(require("neoplane.config").steps or {}):find(function(step)
-			return commands.is_enabled({
-				cwd = cwd,
-				file = auto_file(task, step),
-				step = step,
-				variant = (step.variants or {})[1],
-				current_branch = lookup.current_branch,
-				checkouts = lookup.checkouts,
-				blocks_writable = blocks_writable,
-			})
-		end)
+		for _, step in ipairs(require("neoplane.config").steps or {}) do
+			if not (attempted and attempted[presence_key(task, step)]) then
+				local selection = step.source ~= nil and lifecycle_source.select(step, task.path) or nil
+				local file = selection and selection.path or step.source == nil and task.path
+				if file and commands.is_enabled({
+					cwd = cwd,
+					file = file,
+					step = step,
+					variant = (step.variants or {})[1],
+					selection = selection,
+					current_branch = lookup.current_branch,
+					checkouts = lookup.checkouts,
+					blocks_writable = blocks_writable,
+				}) then
+					return { step = step, file = file, selection = selection }
+				end
+			end
+		end
 	end
 	return { select = auto_step, resolve = lookup.checkouts }
 end
 
 ---@param accepts? fun(task: table): boolean leaves a task out before its step is looked up, which reads Git
-local function select_upcoming(accepts)
-	local selector = step_selector()
+local function select_upcoming(accepts, attempted)
+	local selector = step_selector(attempted)
 	local selected = {}
 	local agent = require("neoplane.agent_selection").default()
 	return vim.tbl_map(
 		function(task)
-			local step = assert(selected[task])
-			local file = auto_file(task, step)
+			local entry = selected[task]
+			local step, file = entry.step, entry.file
 			local checkouts = selector.resolve(file)
 			local variants = step.variants or {}
 			return {
@@ -677,6 +776,7 @@ local function select_upcoming(accepts)
 				step = step,
 				variant = vim.tbl_contains(variants, agent) and agent or variants[1],
 				file = file,
+				selection = entry.selection,
 				checkouts = checkouts,
 				cwd = #checkouts <= 1 and (checkouts[1] or default_checkout(task)) or nil,
 			}
@@ -696,22 +796,38 @@ function M.upcoming()
 end
 
 local function run(item, launch)
-	assert(
-		item.cwd,
-		"Expected at most one checkout for " .. item.file .. ", found " .. table.concat(item.checkouts, ", ")
-	)
+	local commands = require("neoplane.terms.artifacts.commands")
+	local reason = item.selection and lifecycle_source.check(item.selection)
+	if reason then
+		return commands.refuse({ name = item.step.name, auto_launch = launch }, reason)
+	end
+	if not item.cwd then
+		local ambiguity = "Expected at most one checkout for " .. item.file .. ", found " .. table.concat(item.checkouts, ", ")
+		if item.selection then
+			return commands.refuse({ name = item.step.name, auto_launch = launch }, ambiguity)
+		end
+		error(ambiguity)
+	end
 	local step = vim.deepcopy(item.step)
 	step.variants = item.variant and { item.variant } or nil
-	local commands = require("neoplane.terms.artifacts.commands")
-	local definitions = commands.for_file({ cwd = item.cwd, file = item.file, steps = { step }, executables = false })
-	assert(#definitions == 1, "Expected one definition for " .. step.name .. " on " .. item.file)
+	local definitions = commands.for_file({
+		cwd = item.cwd,
+		file = item.file,
+		steps = { step },
+		selection = item.selection,
+		executables = false,
+	})
 	local definition = definitions[1]
+	if not definition then
+		local reason = item.selection and lifecycle_source.check(item.selection)
+		return commands.refuse({ name = step.name, auto_launch = launch }, reason or "the step is no longer available")
+	end
 	if launch then
 		definition.hidden = true
 		definition.auto_launch = launch
 		launch.terminal = commands.has_terminal(definition)
 	end
-	commands.run(definition)
+	return commands.run(definition)
 end
 
 ---@param item? { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string } an entry of `M.upcoming()`
@@ -720,8 +836,9 @@ local function run_once(item)
 		vim.notify("No auto task")
 		return
 	end
-	run(item)
-	return item.task
+	if run(item) ~= false then
+		return item.task
+	end
 end
 
 ---Run the first upcoming auto step once, in any mode and whatever is active. Its terminal counts as a manual one.
@@ -776,7 +893,7 @@ local function tier(task, occupancy)
 	return not occupancy.projects[task.project] and 1 or not occupancy.scopes[scope] and 2 or 3
 end
 
-local function next_item(limit)
+local function next_item(limit, attempted)
 	local active = require("neoplane.terms.artifacts.active")
 	local function available(task)
 		for launch in pairs(launches) do
@@ -787,7 +904,7 @@ local function next_item(limit)
 		return eligible(task) and not active.is_busy(task.path)
 	end
 	if mode == "isolate" then
-		return select_upcoming(available)[1]
+		return select_upcoming(available, attempted)[1]
 	end
 	local occupancy = active.occupancy()
 	local function rank(task)
@@ -798,7 +915,7 @@ local function next_item(limit)
 	for _, item in
 		ipairs(select_upcoming(function(task)
 			return available(task) and rank(task) <= last_rank
-		end))
+		end, attempted))
 	do
 		if best == nil or rank(item.task) < rank(best.task) then
 			best = item
@@ -836,10 +953,10 @@ settle = function(launch, report)
 		launches[launch] = nil
 		return
 	end
-	if launch.terminal and not launch.started and not launch.failed and not launch.cancelled then
+	if launch.terminal and not launch.started and not launch.failed and not launch.cancelled and not launch.unavailable then
 		fail(launch, "no terminal started", report)
 	end
-	if launch.started or launch.failed or launch.cancelled then
+	if launch.started or launch.failed or launch.cancelled or launch.unavailable then
 		release(launch, report)
 	elseif not launch.held then
 		launch.held = true
@@ -854,19 +971,28 @@ end
 ---Run the step of `item`, whose task is active from now on: by the launch until a term of it starts a job, then by
 ---that term.
 local function start(item)
-	local launch = { path = item.task.path, project = item.task.project, step = item.step.name }
+	local launch = { path = item.task.path, project = item.task.project, step = item.step.name, starting = true }
+	-- Reserving and releasing a known ambiguous source would wake another scheduling pass without changing its eligibility.
+	local can_prepare = item.cwd ~= nil or not item.selection
 	launches[launch] = {}
-	if mode == "isolate" then
+	if mode == "isolate" and can_prepare then
 		isolation = launch
 	end
 	local ok, err = pcall(function()
-		require("neoplane.terms.artifacts.active").add(launch.path, launch.project, launch)
+		if can_prepare then
+			require("neoplane.terms.artifacts.active").add(launch.path, launch.project, launch)
+		end
 		run(item, launch)
 	end)
 	if not ok then
 		fail(launch, tostring(err))
 	end
+	launch.starting = false
+	if launch.unavailable then
+		release_unstarted_isolation(launch)
+	end
 	settle(launch)
+	return launch.unavailable
 end
 
 ---End the terms auto mode started for tasks waiting for a human or another task.
@@ -881,8 +1007,13 @@ local function retire_paused()
 	end
 end
 
-advance = function()
-	if refreshing > 0 or exiting() or require("neoplane.terms.artifacts.merge_queue").is_waiting_for_lock() then
+advance = function(attempted, current)
+	if
+		(current and not current())
+		or refreshing > 0
+		or exiting()
+		or require("neoplane.terms.artifacts.merge_queue").is_waiting_for_lock()
+	then
 		return
 	end
 	local active = require("neoplane.terms.artifacts.active")
@@ -902,12 +1033,22 @@ advance = function()
 	end
 	local limit = mode ~= "isolate" and positive_integer_option("max_parallel_flows") or 0
 	local launched = false
+	attempted = attempted or {}
 	while not fresh_barrier and (admitted_tiers[mode] or mode == "isolate") do
-		local ok, result = pcall(function()
-			local item = next_item(limit)
-			if item and not fresh_barrier then
-				start(item)
-				return item
+		local ok, result, refused = pcall(function()
+			local item = next_item(limit, attempted)
+			if
+				item
+				and (not current or current())
+				and not fresh_barrier
+				and not isolation
+				and (mode ~= "isolate" or not active.any_busy())
+			then
+				local unavailable = start(item)
+				if item.selection or unavailable then
+					attempted[presence_key(item.task, item.step)] = true
+				end
+				return item, unavailable
 			end
 		end)
 		if not ok then
@@ -916,8 +1057,8 @@ advance = function()
 		if result == nil then
 			break
 		end
-		launched = true
-		if mode == "isolate" then
+		launched = launched or not refused
+		if mode == "isolate" and not refused then
 			break
 		end
 	end

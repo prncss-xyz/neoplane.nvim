@@ -370,7 +370,7 @@ each(
 		if kind == "manual" or kind == "confirmed" then
 			start_manually("alpha/one/a/task.md")
 		elseif kind == "presence" then
-			config.steps[1].auto = {}
+			config.steps[1].auto = { "task.md" }
 			auto.check(tasks.get())
 		else
 			select_mode("scope")
@@ -640,5 +640,30 @@ each(
 		)
 	end
 )
+
+T["an automatic terminal launch consumes its approved source for both automatic and manual starts"] = function()
+	child.lua([[
+		local path = "alpha/one/a/task.md"
+		local source = vim.fs.joinpath(artifacts, path)
+		config.steps[1].source = "task.md"
+		add(path)
+		select_mode("max")
+		expect_running()
+		write(path, { "---", "approved: true", "---" })
+		refresh()
+		expect_running(path)
+		local marker = require("neoplane.yaml").read_file(source)
+		assert(marker.approved == true and marker.step == "plan" and marker.time)
+		answer(path, 0)
+		expect_running()
+		expect_launched(path)
+		assert(#auto.upcoming() == 0)
+		assert(#commands.for_file({ cwd = checkout("alpha"), file = source, steps = config.steps }) == 0)
+		write(path, { "---", "approved: true", "---" })
+		refresh()
+		expect_running(path)
+		expect_launched(path, path)
+	]])
+end
 
 return T

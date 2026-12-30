@@ -356,12 +356,13 @@ local function reserve_launch(definition, requested_instance, controllable)
 	return item
 end
 
-function M.fork(definition, controllable)
+function M.fork(definition, controllable, release_preparation)
 	definition = vim.tbl_extend("keep", { key = definition.name, display_name = definition.name }, definition)
 	if find_preparing(definition) then
 		return
 	end
 	local launch = reserve_launch(definition, nil, controllable)
+	launch.release_preparation = release_preparation
 	start_guard.wrap(launch, function()
 		local show = controllable and not definition.hidden
 		if show and not definition.workflow then
@@ -386,6 +387,10 @@ function M.finish_fork(item, failure, cancellation)
 	end
 	item.finished = true
 	item.cancelled = cancellation ~= nil or nil
+	if item.release_preparation then
+		item.release_preparation()
+		item.release_preparation = nil
+	end
 	local preview = item.preview
 	item.preview = nil
 	local ok, err = true, nil

@@ -81,20 +81,20 @@ T["max fills the cap with idle projects, then idle scopes, then any task"] = fun
 		config.max_parallel_flows = 6
 		config.steps[1].target = nil
 		add(
-			"alpha/f.task.md", "alpha/misc/e/task.md", "alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/two/c/task.md",
+			"alpha/misc/a/task.md", "alpha/misc/e/task.md", "alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/two/c/task.md",
 			"beta/one/d/task.md", "beta/one/g/task.md"
 		)
 		start_manually("alpha/one/a/task.md")
 		select_mode("max")
 		expect_running(
-			"alpha/one/a/task.md", "beta/one/d/task.md", "alpha/f.task.md", "alpha/two/c/task.md", "alpha/misc/e/task.md",
+			"alpha/one/a/task.md", "beta/one/d/task.md", "alpha/misc/a/task.md", "alpha/two/c/task.md", "alpha/misc/e/task.md",
 			"alpha/one/b/task.md"
 		)
-		expect_launched("beta/one/d/task.md", "alpha/f.task.md", "alpha/two/c/task.md", "alpha/misc/e/task.md", "alpha/one/b/task.md")
+		expect_launched("beta/one/d/task.md", "alpha/misc/a/task.md", "alpha/two/c/task.md", "alpha/misc/e/task.md", "alpha/one/b/task.md")
 		set_status("alpha/two/c/task.md", "done")
 		answer("alpha/two/c/task.md", 0)
 		expect_running(
-			"alpha/one/a/task.md", "beta/one/d/task.md", "alpha/f.task.md", "alpha/misc/e/task.md", "alpha/one/b/task.md",
+			"alpha/one/a/task.md", "beta/one/d/task.md", "alpha/misc/a/task.md", "alpha/misc/e/task.md", "alpha/one/b/task.md",
 			"beta/one/g/task.md"
 		)
 	]])

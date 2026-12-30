@@ -17,7 +17,7 @@ local T = MiniTest.new_set({
 				vim.fn.mkdir(vim.fs.joinpath(projects, "sample", "main"), "p")
 				vim.fn.mkdir(folder, "p")
 				function write(name)
-					vim.fn.writefile({ name }, vim.fs.joinpath(folder, name))
+					vim.fn.writefile(name == "task.md" and { "---", "approved: true", "---" } or { name }, vim.fs.joinpath(folder, name))
 				end
 				function task()
 					local present = {}
@@ -30,7 +30,7 @@ local T = MiniTest.new_set({
 					local cwd = vim.fs.joinpath(artifacts, "sample", name)
 					vim.fn.mkdir(cwd, "p")
 					local path = vim.fs.joinpath(cwd, "task.md")
-					vim.fn.writefile({ "task" }, path)
+					vim.fn.writefile({ "---", "approved: true", "---" }, path)
 					return { project = "sample", cwd = cwd, path = path, parts = { "sample", name }, present = { ["task.md"] = true }, flat = false }
 				end
 				notifications = {}
@@ -70,7 +70,7 @@ local T = MiniTest.new_set({
 					tasks = { blocking = { status = "blocked", unblock = { "done" } } },
 					task_commands = { { name = "merge", source = "implementation.md", target = "merge.txt", auto = { "small-change.txt" }, command = { confirm = true, cmd = "merge" } } },
 					steps = {
-						{ name = "always", source = "task.md", auto = {}, target = "done.txt", command = { cmd = "always" } },
+						{ name = "always", auto = { "task.md" }, target = "done.txt", command = { cmd = "always" } },
 						{ name = "manual", source = "implementation.md", command = { cmd = "manual" } },
 					},
 				}
@@ -167,6 +167,9 @@ T["only the lock holder fires, and a stale lock is taken over without refiring"]
 	child.lua([[
 		vim.fn.mkdir(vim.fs.dirname(lock), "p")
 		vim.fn.writefile({ tostring(vim.uv.os_getppid()) }, lock)
+		local config = package.loaded["neoplane.config"]
+		table.insert(config.steps, { name = "read", source = "input.txt", auto = {}, command = "read" })
+		write("input.txt")
 		local auto = require("neoplane.terms.artifacts.auto")
 		auto.check({ task() })
 		assert(#started == 0, vim.inspect(started))
@@ -266,6 +269,7 @@ T["auto mode picks the variant named after the default agent, else the first"] =
 			require("neoplane.agent_selection").select()
 		end
 		for _, case in ipairs({ { agent = "second", variant = "second" }, { agent = "other", variant = "first" } }) do
+			write("task.md")
 			choose(case.agent)
 			assert(auto.upcoming()[1].variant == case.variant, case.agent)
 			auto.trigger_next()
@@ -384,8 +388,8 @@ end
 T["the initial presence check reads the merge queue only for ready writable steps"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
-		config.steps = {
+		config.steps = {}
+		config.task_commands = {
 			{ name = "write", fork = "fork", source = "task.md", auto = { "go.txt" }, command = { cmd = "write" } },
 			{ name = "read", source = "task.md", auto = {}, command = { cmd = "read" } },
 		}
@@ -408,8 +412,8 @@ for _, guard in ipairs({ "auto lock", "merge queue" }) do
 		child.lua([[
 			local guard = ...
 			local config = package.loaded["neoplane.config"]
-			config.task_commands = {}
-			config.steps = {
+			config.steps = {}
+			config.task_commands = {
 				{ name = "read", fork = guard == "merge queue" and "fork" or nil, source = "task.md", auto = {}, command = { cmd = "read" } },
 			}
 			local main = vim.fs.joinpath(projects, "sample", "main")
@@ -487,8 +491,8 @@ for _, when in ipairs({ "definition build", "first dispatch" }) do
 			local when = ...
 			local marker = vim.fs.joinpath(make_task("queued").cwd, "mergeable.txt")
 			local config = package.loaded["neoplane.config"]
-			config.task_commands = {}
-			config.steps = {{
+			config.steps = {}
+			config.task_commands = {{
 				name = "write", fork = "fork", source = "task.md", auto = {}, variants = { "first", "second" },
 				command = function(vars)
 					if when == "definition build" and vars.variant == "second" then
@@ -521,8 +525,8 @@ end
 T["startup rechecks a merge marker published after the worker scan but before dispatch"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
-		config.steps = {{ name = "write", fork = "fork", source = "task.md", auto = {}, command = "write" }}
+		config.steps = {}
+		config.task_commands = {{ name = "write", fork = "fork", source = "task.md", auto = {}, command = "write" }}
 		local queued = make_task("scope/queued")
 		local paths = require("neoplane.terms.artifacts.paths")
 		local worktree = paths.checkout(queued.project, paths.source(queued.path).branch)
@@ -574,8 +578,8 @@ end
 T["a superseded not-ready startup snapshot still rearms a presence trigger"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
-		config.steps = {{ name = "read", source = "task.md", target = "done.txt", auto = {}, command = "read" }}
+		config.steps = {}
+		config.task_commands = {{ name = "read", source = "task.md", target = "done.txt", auto = {}, command = "read" }}
 		local commands = require("neoplane.terms.artifacts.commands")
 		local run = commands.run
 		local wait_for_advance = watch_startup_advance()
@@ -596,13 +600,58 @@ T["a superseded not-ready startup snapshot still rearms a presence trigger"] = f
 	]])
 end
 
+for _, pass in ipairs({ "startup", "ordinary" }) do
+	T[pass .. " presence cannot dispatch or overwrite tracking after a newer check during Markdown approval"] = function()
+		child.lua([[
+		local pass = ...
+		local config = package.loaded["neoplane.config"]
+		config.steps = {{ name = "read", source = { "input.txt", "later.md" }, auto = {}, command = "read" }}
+		config.task_commands = {}
+		local auto = require("neoplane.terms.artifacts.auto")
+		write("input.txt")
+		auto.check({ task() })
+		assert(#started == 1, vim.inspect(started))
+		local other = make_task("scope/other")
+		vim.fn.writefile({ "other input" }, vim.fs.joinpath(other.cwd, "input.txt"))
+		vim.fn.writefile({ "---", "approved: true", "---" }, vim.fs.joinpath(folder, "later.md"))
+		-- Isolate the two checks under test from slot-release subscriptions.
+		require("neoplane.terms.artifacts.active").subscribe_auto_steps = function() end
+		local yaml = require("neoplane.yaml")
+		local read_lines = yaml.read_lines
+		local parsed
+		yaml.read_lines = function(lines)
+			yaml.read_lines = read_lines
+			local checked = false
+			vim.schedule(function()
+				auto.check({ other })
+				checked = true
+			end)
+			assert(vim.wait(3000, function() return checked end))
+			parsed = true
+			return read_lines(lines)
+		end
+		if pass == "startup" then
+			start_indexed_tasks({ task() })
+			wait_for_startup("reentrant approval", function() return parsed end)
+		else
+			auto.check({ task() })
+			assert(parsed)
+		end
+		local stale_dispatches = #started - 2
+		auto.check({ other })
+		assert(stale_dispatches == 0 and #started == 2 and last_definition.step_source == vim.fs.joinpath(other.cwd, "input.txt"),
+			vim.inspect({ stale_dispatches = stale_dispatches, started = started }))
+	]], { pass })
+	end
+end
+
 T["a new startup snapshot continues pending variants without replaying a dispatched variant"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
+		config.steps = {}
 		config.max_parallel_auto_steps = 1
 		local built = {}
-		config.steps = {{
+		config.task_commands = {{
 			name = "read", source = "task.md", auto = {}, variants = { "first", "second" },
 			command = function(vars)
 				table.insert(built, vars.variant)
@@ -650,9 +699,9 @@ for _, branch in ipairs({ "present", "unused", "missing" }) do
 			fake_git.default_branch_ref = require("neoplane.git").default_branch_ref
 			package.loaded["neoplane.git"] = fake_git
 			config.default_branches = { "main", "stable" }
-			config.task_commands = {}
+			config.steps = {}
 			local applied = false
-			config.steps = {{
+			config.task_commands = {{
 				name = "read", source = "task.md", auto = {},
 				command = function(vars)
 					assert(not require("neoplane.helpers.discovery").is_async() and not vim.in_fast_event())
@@ -707,7 +756,7 @@ for _, later in ipairs({ "expansion", "on_success", "read in template", "read in
 			local read_in_template = vim.startswith(later, "read in template") or later == "manual"
 			local expands = later == "expansion" or later == "read in template" or later == "manual"
 			local config = package.loaded["neoplane.config"]
-			config.task_commands = {}
+			config.steps = {}
 			local branch, used, finished = "before-template"
 			local reads = {}
 			require("neoplane.git").default_branch_ref = function(cwd)
@@ -715,7 +764,7 @@ for _, later in ipairs({ "expansion", "on_success", "read in template", "read in
 				table.insert(reads, { branch, require("neoplane.helpers.discovery").is_async() })
 				return branch
 			end
-			config.steps = {{
+			config.task_commands = {{
 				name = "read", source = "task.md", auto = {},
 				command = function(vars)
 					branch = "after-template"
@@ -751,9 +800,9 @@ end
 T["a local link written by a pending callback rebuilds only undispatched startup variants"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
+		config.steps = {}
 		local built = {}
-		config.steps = {{
+		config.task_commands = {{
 			name = "write", fork = "fork", source = "task.md", auto = {}, variants = { "first", "second" },
 			command = function(vars)
 				table.insert(built, vars.variant)
@@ -811,7 +860,7 @@ for _, case in ipairs({
 		child.lua([[
 			local scenario, modifier = ...
 			local config = package.loaded["neoplane.config"]
-			config.task_commands = {}
+			config.steps = {}
 			local paths = require("neoplane.terms.artifacts.paths")
 			local item = task()
 			local function git(checkout, ...)
@@ -857,7 +906,7 @@ for _, case in ipairs({
 				return realpath(path, done)
 			end
 			local built, dispatched = {}, {}
-			config.steps = {{
+			config.task_commands = {{
 				name = "read", source = "task.md", auto = {}, variants = { "first", "second" },
 				command = function(vars)
 					table.insert(built, vars.variant)
@@ -889,11 +938,11 @@ end
 T["startup starts a forked terminal and writes its link without resolving a worktree identity"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
+		config.steps = {}
 		config.commands = {}
 		config.middlewares = {}
 		config.on_status = function() end
-		config.steps = {{ name = "write", fork = "fork", source = "task.md", auto = {}, command = "echo write" }}
+		config.task_commands = {{ name = "write", fork = "fork", source = "task.md", auto = {}, command = "echo write" }}
 		local item = task()
 		local paths = require("neoplane.terms.artifacts.paths")
 		local checkout = paths.checkout(item.project, branch)
@@ -939,7 +988,7 @@ end
 T["startup revalidates only changed checkout links and does not rebuild for unrelated writes"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
+		config.steps = {}
 		local built = 0
 		local item, unrelated = task(), make_task("scope/unrelated")
 		local main = vim.fs.joinpath(projects, "sample", "main")
@@ -952,7 +1001,7 @@ T["startup revalidates only changed checkout links and does not rebuild for unre
 		git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
 		git("worktree", "add", "-b", "other", other)
 		local paths = require("neoplane.terms.artifacts.paths")
-		config.steps = {{ name = "read", source = "task.md", auto = {}, command = function()
+		config.task_commands = {{ name = "read", source = "task.md", auto = {}, command = function()
 			built = built + 1
 			local output = vim.fn.system({ "git", "-C", other, "symbolic-ref", "HEAD", "refs/heads/switched" })
 			assert(vim.v.shell_error == 0, output)
@@ -984,7 +1033,7 @@ for _, related in ipairs({ true, false }) do
 		child.lua([[
 			local related = ...
 			local config = package.loaded["neoplane.config"]
-			config.task_commands = {}
+			config.steps = {}
 			local item = task()
 			local linked = related and item or make_task("scope/unrelated")
 			local main = vim.fs.joinpath(projects, "sample", "main")
@@ -993,7 +1042,7 @@ for _, related in ipairs({ true, false }) do
 			vim.fn.system({ "git", "init", "-b", "other", other })
 			local paths = require("neoplane.terms.artifacts.paths")
 			local built = 0
-			config.steps = {{ name = "read", source = "task.md", auto = {}, command = function()
+			config.task_commands = {{ name = "read", source = "task.md", auto = {}, command = function()
 				built = built + 1
 				if built == 1 then
 					paths.link(other, linked.cwd, linked.path)
@@ -1018,7 +1067,7 @@ end
 T["startup bounds checkout rebuilds and leaves pending variants for a later check"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
+		config.steps = {}
 		local item, unrelated = task(), make_task("scope/unrelated")
 		local main = vim.fs.joinpath(projects, "sample", "main")
 		local feature = vim.fs.joinpath(projects, "sample", branch)
@@ -1028,7 +1077,7 @@ T["startup bounds checkout rebuilds and leaves pending variants for a later chec
 		vim.fn.system({ "git", "init", "-b", "other", other })
 		local paths = require("neoplane.terms.artifacts.paths")
 		local built, dispatched = {}, {}
-		config.steps = {{ name = "read", source = "task.md", auto = {}, variants = { "first", "second" }, command = function(vars)
+		config.task_commands = {{ name = "read", source = "task.md", auto = {}, variants = { "first", "second" }, command = function(vars)
 			table.insert(built, vars.variant)
 			if #built == 3 then paths.link(other, item.cwd, item.path) end
 			return "read " .. vars.variant .. " {branch}"
@@ -1051,7 +1100,7 @@ end
 T["explicit presence checks dispatch already built variants without replaying their templates"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
+		config.steps = {}
 		local item = task()
 		local main = vim.fs.joinpath(projects, "sample", "main")
 		local other = vim.fs.joinpath(projects, "sample", "other")
@@ -1059,7 +1108,7 @@ T["explicit presence checks dispatch already built variants without replaying th
 		vim.fn.system({ "git", "init", "-b", "other", other })
 		local paths = require("neoplane.terms.artifacts.paths")
 		local built, dispatched = {}, {}
-		config.steps = {{ name = "read", source = "task.md", auto = {}, variants = { "first", "second" }, command = function(vars)
+		config.task_commands = {{ name = "read", source = "task.md", auto = {}, variants = { "first", "second" }, command = function(vars)
 			table.insert(built, vars.variant)
 			return "read " .. vars.variant .. " {branch}"
 		end }}
@@ -1076,7 +1125,7 @@ end
 T["a deferred writable template cannot leave stale checkout links for a read-only trigger"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
+		config.steps = {}
 		local first, second = make_task("scope/first"), make_task("scope/second")
 		local marker = vim.fs.joinpath(make_task("scope/queued").cwd, "mergeable.txt")
 		local function ready(item, trigger)
@@ -1090,7 +1139,7 @@ T["a deferred writable template cannot leave stale checkout links for a read-onl
 		vim.fn.system({ "git", "init", "-b", "main", main })
 		vim.fn.system({ "git", "init", "-b", "other", other })
 		local paths = require("neoplane.terms.artifacts.paths")
-		config.steps = {
+		config.task_commands = {
 			{ name = "write", fork = "fork", source = "task.md", auto = { "write.txt" }, command = function()
 				paths.link(other, second.cwd, second.path)
 				vim.fn.writefile({ "hash" }, marker)
@@ -1156,8 +1205,8 @@ end
 T["presence checks share checkout reads until a command is dispatched"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
-		config.steps = {
+		config.steps = {}
+		config.task_commands = {
 			{ name = "read", source = "task.md", auto = {}, status = "ready", command = { cmd = "read" } },
 		}
 		config.tasks.status = { { name = "ready" } }
@@ -1194,8 +1243,8 @@ end
 T["a still-ready fired writable trigger does not rescan the merge queue"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
-		config.steps = {{ name = "write", fork = "fork", source = "task.md", target = "done.txt", auto = {}, command = "write" }}
+		config.steps = {}
+		config.task_commands = {{ name = "write", fork = "fork", source = "task.md", target = "done.txt", auto = {}, command = "write" }}
 		local auto = require("neoplane.terms.artifacts.auto")
 		auto.check({ task() })
 		assert(#started == 1, vim.inspect({ started, notifications }))
@@ -1220,8 +1269,8 @@ end
 T["presence checks see checkout links written by a preceding command"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
-		config.task_commands = {}
-		config.steps = {
+		config.steps = {}
+		config.task_commands = {
 			{ name = "read", source = "task.md", auto = {}, command = { cmd = "read {branch}" } },
 		}
 		local first, second = make_task("scope/first"), make_task("scope/second")
@@ -1246,7 +1295,7 @@ T["queued merges block writable auto steps across the project until cleared"] = 
 	child.lua([[
 		local auto = require("neoplane.terms.artifacts.auto")
 		package.loaded["neoplane.config"].steps = {
-			{ name = "write", fork = "fork", source = "task.md", auto = {}, command = { cmd = "write" } },
+			{ name = "write", fork = "fork", auto = { "task.md" }, command = { cmd = "write" } },
 		}
 		local queued = make_task("other")
 		queued.flat = true
@@ -1266,7 +1315,7 @@ T["caps concurrent auto steps and launches the deferred one once a terminal ends
 		local active = require("neoplane.terms.artifacts.active")
 		package.loaded["neoplane.config"].max_parallel_auto_steps = 1
 		package.loaded["neoplane.config"].steps = {
-			{ name = "plan", source = "task.md", auto = {}, command = { cmd = "plan" } },
+			{ name = "plan", auto = { "task.md" }, command = { cmd = "plan" } },
 		}
 		local first, second = make_task("a-first"), make_task("b-second")
 		local list = { second, first }
@@ -1298,7 +1347,7 @@ T["defaults to four concurrent auto steps"] = function()
 		local auto = require("neoplane.terms.artifacts.auto")
 		package.loaded["neoplane.config"].max_parallel_auto_steps = nil
 		package.loaded["neoplane.config"].steps = {
-			{ name = "plan", source = "task.md", auto = {}, command = { cmd = "plan" } },
+			{ name = "plan", auto = { "task.md" }, command = { cmd = "plan" } },
 		}
 		local list = {}
 		for index = 1, 5 do
@@ -1313,7 +1362,7 @@ T["a synchronously prepared start launches once through the real subscription"] 
 	child.lua([[
 		local auto = require("neoplane.terms.artifacts.auto")
 		package.loaded["neoplane.config"].steps = {
-			{ name = "plan", source = "task.md", auto = {}, command = { cmd = "plan" } },
+			{ name = "plan", auto = { "task.md" }, command = { cmd = "plan" } },
 		}
 		local list = { make_task("only") }
 		local tasks = package.loaded["neoplane.terms.artifacts.tasks"]

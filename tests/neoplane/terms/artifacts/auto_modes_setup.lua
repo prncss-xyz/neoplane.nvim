@@ -40,7 +40,6 @@ local T = MiniTest.new_set({
 					steps = {
 						{
 							name = "plan",
-							source = "task.md",
 							target = "plan.md",
 							command = { cmd = "read -r code; exit $code # {source}", exit_policy = "close" },
 							on_success = function(vars) table.insert(succeeded, vars.name) end,
@@ -66,7 +65,7 @@ local T = MiniTest.new_set({
 				function write(path, lines)
 					local file = vim.fs.joinpath(artifacts, path)
 					vim.fn.mkdir(vim.fs.dirname(file), "p")
-					vim.fn.writefile(lines or {}, file)
+					vim.fn.writefile(lines or (vim.endswith(file, "/plan.md") and { "---", "approved: true", "---" } or {}), file)
 				end
 				function delete(path)
 					assert(vim.fn.delete(vim.fs.joinpath(artifacts, path)) == 0)

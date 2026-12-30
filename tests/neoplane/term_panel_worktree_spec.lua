@@ -208,7 +208,7 @@ T["a forked step shows git status as soon as its worktree is ready"] = function(
 		local source = vim.fs.joinpath(root, "artifacts", "sample", "scope", "feature", "task.md")
 		vim.fn.mkdir(main, "p")
 		vim.fn.mkdir(vim.fs.dirname(source), "p")
-		vim.fn.writefile({ "task" }, source)
+		vim.fn.writefile({ "---", "approved: true", "---", "task" }, source)
 		local commands = require("neoplane.terms.artifacts.commands")
 		local definitions = commands.for_file({
 			cwd = main, file = source, executables = false,

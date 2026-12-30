@@ -2,7 +2,10 @@ local discovery = require("neoplane.helpers.discovery")
 local config = require("neoplane.config")
 local dirs = config.dirs
 local paths = require("neoplane.terms.artifacts.paths")
+local lifecycle_source = require("neoplane.terms.artifacts.lifecycle_source")
+local steps = require("neoplane.terms.artifacts.steps")
 local start_guard = require("neoplane.terms.start_guard")
+local text_lock = require("neoplane.helpers.text_lock")
 
 local M = {}
 
@@ -235,9 +238,8 @@ local function definition(step, source, cwd, variant)
 	local task = build_step(step, source, target, cwd, name, variant)
 	task.name = name
 	task.step_source = source
-	local config = require("neoplane.config")
-	require("neoplane.terms.artifacts.steps").all()
-	if not vim.iter(config.task_commands or {}):find(function(command) return command.name == step.name end) then
+	steps.all()
+	if steps.is_lifecycle(step) then
 		task.step_label = variant and step.name .. ":" .. variant or step.name
 	end
 	return task
@@ -322,34 +324,32 @@ local function context(opts)
 	local cwd = opts.cwd or vim.fn.getcwd()
 	local relative = vim.fs.relpath(dirs.projects, vim.fs.abspath(cwd))
 	local project = relative and paths.project(cwd) or nil
-	local source = vim.fs.abspath(opts.file)
+	local source = vim.fs.normalize(vim.fs.abspath(opts.file))
 	local artifact_dir = project and vim.fs.joinpath(dirs.artifacts, project) or nil
-	if artifact_dir == nil or vim.fs.relpath(artifact_dir, source) == nil or not discovery.readable(source) then
+	if artifact_dir == nil or vim.fs.relpath(artifact_dir, source) == nil or artifact_dir == source then
 		return nil
 	end
 	local branch = current_branch(cwd)
 	return {
 		cwd = cwd,
 		source = source,
+		readable = discovery.readable(source),
 		checkout_branch = branch,
 		related = not paths.is_default(branch) and vim.tbl_contains(checkouts(source), cwd),
 		blocks_writable = opts.blocks_writable or require("neoplane.terms.artifacts.merge_queue").blocks_writable,
 	}
 end
 
-local function available_step(configured_step, ctx, ignore_targets)
-	validate_step(configured_step)
-	local source = ctx.source
-	local sources = type(configured_step.source) == "table" and configured_step.source or { configured_step.source }
-	local matches = configured_step.source == nil
+local function exempt_source(step, source)
+	local sources = type(step.source) == "table" and step.source or { step.source }
+	local matches = step.source == nil
 	for _, name in ipairs(sources) do
-		matches = matches or step_matches_source({ source = name, target = configured_step.target }, source)
+		matches = matches or step_matches_source({ source = name, target = step.target }, source)
 	end
 	if not matches then
 		return nil
 	end
-	local step = vim.deepcopy(configured_step)
-	local selected_source = configured_step.source == nil and source or nil
+	local selected_source = step.source == nil and source or nil
 	for _, name in ipairs(sources) do
 		local candidate = vim.fs.joinpath(vim.fs.dirname(source), name)
 		if step_matches_source({ source = name, target = step.target }, source) then
@@ -360,20 +360,44 @@ local function available_step(configured_step, ctx, ignore_targets)
 			selected_source = candidate
 		end
 	end
+	return selected_source
+end
+
+local function available_step(configured_step, ctx, selected, resume)
+	validate_step(configured_step)
+	local step = vim.deepcopy(configured_step)
+	local source, task, selection
+	if resume or not steps.is_lifecycle(step) then
+		source = ctx.readable and exempt_source(step, ctx.source)
+	else
+		task = selected and selected.task or paths.task_file(paths.source(ctx.source))
+		if not lifecycle_source.directory_task(task) then
+			return nil
+		end
+		if step.source == nil then
+			source = ctx.readable and ctx.source
+		else
+			selection = selected or lifecycle_source.select(step, task)
+			if not selection or selection.path ~= ctx.source or (selected and lifecycle_source.check(selection)) then
+				return nil
+			end
+			source, step.source = selection.path, vim.fs.basename(selection.path)
+		end
+	end
 	local targets = type(step.target) == "table" and step.target or { step.target }
 	local blocked = false
-	if not ignore_targets then
+	if not resume then
 		for _, name in ipairs(targets) do
-			blocked = blocked or discovery.readable(vim.fs.joinpath(vim.fs.dirname(source), name))
+			blocked = blocked or discovery.readable(vim.fs.joinpath(vim.fs.dirname(ctx.source), name))
 		end
 	end
 	step.target = targets[1]
-	if selected_source and not blocked and is_available(step, selected_source, ctx.checkout_branch, ctx.related, ctx.blocks_writable) then
-		return step, selected_source
+	if source and not blocked and is_available(step, source, ctx.checkout_branch, ctx.related, ctx.blocks_writable) then
+		return step, source, task, selection
 	end
 end
 
----Build definitions for a file. For a single presence step, `first_variant` skips variants already dispatched.
+---Build definitions for a file. Presence callers can skip a dispatched prefix and individually tracked variants.
 function M.for_file(opts)
 	local definitions = {}
 	local ctx = context(opts)
@@ -381,17 +405,35 @@ function M.for_file(opts)
 		return definitions
 	end
 	for _, configured_step in ipairs(opts.steps or {}) do
-		local step, selected_source = available_step(configured_step, ctx)
+		local step, source, task, selection = available_step(configured_step, ctx, opts.selection)
 		if step then
 			for index, variant in ipairs(step.variants or { false }) do
-				if index >= (opts.first_variant or 1) then
-					table.insert(definitions, definition(step, selected_source, ctx.cwd, variant or nil))
+				if index >= (opts.first_variant or 1) and not (opts.dispatched_variants and opts.dispatched_variants[index]) then
+					local item
+					if selection then
+						local ok, built = pcall(definition, step, source, ctx.cwd, variant or nil)
+						if lifecycle_source.check(selection) then
+							break
+						end
+						if not ok then
+							error(built, 0)
+						end
+						item = built
+					else
+						item = definition(step, source, ctx.cwd, variant or nil)
+					end
+					item.lifecycle_task, item.source_selection = task, selection
+					item.presence_variant = opts.presence and index or nil
+					table.insert(definitions, item)
+					if opts.presence and selection and selection.markdown then
+						break
+					end
 				end
 			end
 		end
 	end
 
-	if opts.executables == false then
+	if opts.executables == false or not ctx.readable then
 		return definitions
 	end
 	add_task_executables(
@@ -415,11 +457,11 @@ end
 ---Whether `step` with `variant` would be offered for `opts.file` from `opts.cwd`, without building it.
 ---`opts.current_branch` and `opts.checkouts` replace `paths.current_branch` and `paths.checkouts`, so a caller
 ---checking many steps can share cached Git lookups. `opts.blocks_writable` can share merge queue checks.
----@param opts { cwd?: string, file: string, step: table, variant?: string, current_branch?: fun(checkout: string): string?, checkouts?: fun(path: string): string[], blocks_writable?: fun(project: string): boolean }
+---@param opts { cwd?: string, file: string, step: table, variant?: string, selection?: neoplane.LifecycleSource, current_branch?: fun(checkout: string): string?, checkouts?: fun(path: string): string[], blocks_writable?: fun(project: string): boolean }
 ---@return boolean
 function M.is_enabled(opts)
 	local ctx = context(opts)
-	return ctx ~= nil and available_step(opts.step, ctx) ~= nil and has_variant(opts.step, opts.variant)
+	return ctx ~= nil and available_step(opts.step, ctx, opts.selection) ~= nil and has_variant(opts.step, opts.variant)
 end
 
 local function link(definition)
@@ -451,12 +493,73 @@ function M.has_terminal(definition)
 	return definition.tag == "agent" or definition.workflow ~= nil or definition.cmd ~= nil
 end
 
-local function run_ready(definition, forking, confirmed, on_handoff)
+function M.refuse(definition, reason, forking)
+	if forking and forking.finished then
+		return false
+	end
+	local launch = definition.auto_launch
+	if definition.on_source_refused then
+		definition.on_source_refused()
+	end
+	if launch then
+		launch.unavailable = true
+	end
+	if forking then
+		require("neoplane.terms").finish_fork(forking, nil, {})
+	end
+	if not launch and not definition.auto_step then
+		vim.notify("Cannot run " .. definition.name .. ": " .. reason, vim.log.levels.WARN)
+	end
+	return false
+end
+
+local function source_refusal(definition, claim)
+	if definition.source_selection then
+		return lifecycle_source.check(definition.source_selection, definition.presence_lock, claim)
+	end
+	if definition.lifecycle_task and not lifecycle_source.directory_task(definition.lifecycle_task) then
+		return "new lifecycle runs require a directory task"
+	end
+end
+
+local function run_ready(definition, forking, confirmed, preparation, on_handoff)
+	local function cancelled()
+		return forking and forking.finished
+	end
 	if definition.refusal then
 		return vim.notify(definition.refusal, vim.log.levels.ERROR)
 	end
-	if definition.step_label and definition.step_source and vim.endswith(definition.step_source, ".md") then
-		record_step(definition.step_source, definition.step_label)
+	if cancelled() then
+		return
+	end
+	if preparation then
+		local selection = definition.source_selection
+		local reason, committed = lifecycle_source.record(
+			selection, preparation.claim, definition.step_label, definition.presence_lock, cancelled
+		)
+		if reason then
+			return M.refuse(definition, reason, forking)
+		end
+		if cancelled() then
+			return
+		end
+		lifecycle_source.refresh(selection, cancelled)
+		if cancelled() then
+			return
+		end
+		reason = lifecycle_source.check_recorded(selection, preparation.claim, definition.presence_lock, committed)
+		if reason then
+			return M.refuse(definition, reason, forking)
+		end
+		preparation.release()
+	else
+		local reason = source_refusal(definition)
+		if reason then
+			return M.refuse(definition, reason, forking)
+		end
+		if definition.step_label and definition.step_source and vim.endswith(definition.step_source, ".md") then
+			record_step(definition.step_source, definition.step_label)
+		end
 	end
 	if on_handoff then
 		on_handoff()
@@ -465,23 +568,24 @@ local function run_ready(definition, forking, confirmed, on_handoff)
 		if definition.tag == nil and definition.on_success == nil then
 			return
 		end
-		return require("neoplane.git").ensure_worktree(
-			definition.cwd,
-			start_guard.wrap(forking, function(ok)
-				if not ok then
-					return start_guard.fail(forking, "no worktree at " .. definition.cwd)
-				end
-				link(definition)
-				if definition.tag == "open" then
-					local path = require("neoplane.helpers.project_file").get_project_file(definition.cwd)
-						or vim.fs.joinpath(definition.cwd, "README.md")
-					require("neoplane.helpers.file_windows").show(path)
-				else
-					definition.on_success()
-				end
-				require("neoplane.terms").finish_fork(forking)
-			end)
-		)
+		local function execute(ok)
+			if not ok then
+				return start_guard.fail(forking, "no worktree at " .. definition.cwd)
+			end
+			link(definition)
+			if definition.tag == "open" then
+				local path = require("neoplane.helpers.project_file").get_project_file(definition.cwd)
+					or vim.fs.joinpath(definition.cwd, "README.md")
+				require("neoplane.helpers.file_windows").show(path)
+			else
+				definition.on_success()
+			end
+			require("neoplane.terms").finish_fork(forking)
+		end
+		if definition.source_selection and forking and forking.definition_ready then
+			return execute(true)
+		end
+		return require("neoplane.git").ensure_worktree(definition.cwd, start_guard.wrap(forking, execute))
 	end
 	definition.key = definition.name
 	definition.display_name = definition.name
@@ -491,13 +595,57 @@ local function run_ready(definition, forking, confirmed, on_handoff)
 end
 
 local function run(definition, terminal, confirmed)
+	if definition.source_selection and text_lock.is_locked() then
+		if definition.auto_launch or definition.auto_step then
+			text_lock.schedule(require("neoplane.terms.artifacts.auto").wake)
+			return M.refuse(definition, "waiting for text lock")
+		end
+		return text_lock.schedule(function()
+			run(definition, terminal, confirmed)
+		end)
+	end
+	local reason = source_refusal(definition)
+	if reason then
+		return M.refuse(definition, reason)
+	end
+	local preparation
+	local selection = definition.source_selection
+	if selection and selection.markdown and not definition.refusal then
+		local claim, release = lifecycle_source.reserve(selection)
+		if not claim then
+			return M.refuse(definition, "the source already has a pending run")
+		end
+		preparation = { claim = claim, release = release }
+	end
 	if definition.refusal or not definition.checkout_project
 		or not terminal and definition.tag == nil and definition.on_success == nil
 	then
-		return run_ready(definition, nil, confirmed)
+		if not preparation then
+			return run_ready(definition, nil, confirmed)
+		end
+		local ok, result = pcall(run_ready, definition, nil, confirmed, preparation)
+		preparation.release()
+		if not ok then
+			error(result, 0)
+		end
+		return result
 	end
-	local forking = require("neoplane.terms").fork(definition, terminal)
-	if not forking then
+	local terms = require("neoplane.terms")
+	local preparing = selection and vim.tbl_extend("force", definition, { hidden = true }) or definition
+	local ok, forking = pcall(terms.fork, preparing, terminal, preparation and preparation.release)
+	if not ok or not forking or forking.finished then
+		if preparation then
+			preparation.release()
+		end
+		if not ok then
+			error(forking, 0)
+		end
+		if forking then
+			return
+		end
+		if selection then
+			return M.refuse(definition, "a matching run is already preparing")
+		end
 		return
 	end
 	local checking = true
@@ -508,32 +656,53 @@ local function run(definition, terminal, confirmed)
 		checking = false
 		definition.on_failure(code, reason)
 	end or nil
+	local function refuse_stale_source()
+		local stale = source_refusal(definition, preparation and preparation.claim)
+		if stale then
+			M.refuse(definition, stale, forking)
+			return true
+		end
+		return forking.finished
+	end
 	local function fail_checkout(reason)
+		if refuse_stale_source() then
+			return
+		end
 		start_guard.fail(forking, reason)
 		if on_failure then
 			on_failure(nil, reason)
 		end
 	end
+	local finish_preparation = start_guard.wrap(forking, function(ok)
+		if not ok then
+			return fail_checkout("no worktree at " .. definition.cwd)
+		end
+		terms.set_fork_cwd(forking, definition.cwd)
+		forking.definition_ready = true
+		run_ready(definition, forking, confirmed, preparation, function()
+			checking = false
+		end)
+	end, on_failure)
 	local prepare_worktree = start_guard.wrap(forking, function(checkout)
 		if not checkout then
 			return fail_checkout("no checkout of " .. definition.checkout_project)
+		end
+		if selection and refuse_stale_source() then
+			return
 		end
 		definition.cwd = definition.checkout_branch
 				and paths.checkout(definition.checkout_project, definition.checkout_branch)
 			or checkout
 		require("neoplane.git").ensure_worktree(
 			definition.cwd,
-			start_guard.wrap(forking, function(ok)
-				if ok then
-					require("neoplane.terms").set_fork_cwd(forking, definition.cwd)
-					forking.definition_ready = true
-					run_ready(definition, forking, confirmed, function()
-						checking = false
+			function(ok)
+				if selection then
+					return text_lock.run(function()
+						finish_preparation(ok)
 					end)
-				else
-					fail_checkout("no worktree at " .. definition.cwd)
 				end
-			end, on_failure)
+				return finish_preparation(ok)
+			end
 		)
 	end, on_failure)
 	start_guard.wrap(forking, function()
@@ -546,6 +715,13 @@ end
 function M.run(definition)
 	local terminal = M.has_terminal(definition)
 	if terminal and definition.confirm == true and not definition.auto_launch and not definition.refusal then
+		if definition.source_selection and text_lock.is_locked() then
+			return text_lock.schedule(function() M.run(definition) end)
+		end
+		local reason = source_refusal(definition)
+		if reason then
+			return M.refuse(definition, reason)
+		end
 		return require("neoplane.helpers.confirm")("Run " .. definition.name .. "?", function(confirmed)
 			if confirmed then
 				run(definition, terminal, confirmed)
@@ -569,7 +745,9 @@ end
 function M.select_for_current_file()
 	local file = vim.api.nvim_buf_get_name(0)
 	local cwd = current_cwd(file)
-	local definitions = M.for_file({ cwd = cwd, file = file, steps = require("neoplane.terms.artifacts.steps").all() })
+	local definitions = vim.tbl_filter(function(item)
+		return not source_refusal(item)
+	end, M.for_file({ cwd = cwd, file = file, steps = steps.all() }))
 	if vim.fn.filereadable(file) == 1 and vim.fn.executable(file) == 1 then
 		table.insert(definitions, { name = "exec", cmd = { vim.fs.abspath(file) }, cwd = cwd })
 	end
@@ -618,7 +796,7 @@ function M.resume_current_file()
 	end
 	local ctx = context({ cwd = current_cwd(file), file = file })
 	local step = step_for_file(configured, file)
-	local available = ctx and step and has_variant(step, variant) and available_step(step, ctx, true)
+	local available = ctx and step and has_variant(step, variant) and available_step(step, ctx, nil, true)
 	if not available then
 		return vim.notify("Step " .. label .. " is not available for " .. file, vim.log.levels.ERROR)
 	end
