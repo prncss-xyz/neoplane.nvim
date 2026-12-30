@@ -99,6 +99,10 @@ local T = MiniTest.new_set({
 						publish()
 					end
 				end
+				function wait_for_startup(phase, predicate)
+					-- Full startup can run several Git and YAML subprocesses before advancing.
+					assert(vim.wait(15000, predicate), "Timed out waiting for startup " .. phase .. ": " .. vim.inspect(notifications))
+				end
 				function watch_startup_advance()
 					local set_discounted = active.set_discounted
 					local advanced = false
@@ -107,7 +111,7 @@ local T = MiniTest.new_set({
 						return set_discounted(...)
 					end
 					return function()
-						assert(vim.wait(3000, function() return advanced end), vim.inspect(notifications))
+						wait_for_startup("advance", function() return advanced end)
 					end
 				end
 			]])
@@ -394,7 +398,7 @@ T["the initial presence check reads the merge queue only for ready writable step
 			return blocks_writable(project)
 		end
 		start_indexed_tasks(indexed)
-		assert(vim.wait(3000, function() return #started == #indexed end), vim.inspect(notifications))
+		wait_for_startup("to dispatch all indexed steps", function() return #started == #indexed end)
 		assert(checks == 0, "unexpected project merge scans: " .. checks)
 	]])
 end

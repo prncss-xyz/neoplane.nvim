@@ -1,5 +1,16 @@
 local child = MiniTest.new_child_neovim()
 
+-- Mode changes may not take effect until the child returns to its input loop after the RPC.
+local function wait_for_mode(expected, phase)
+	local mode
+	local reached = vim.wait(5000, function()
+		mode = child.api.nvim_get_mode().mode
+		return mode == expected
+	end, 10)
+	local context = phase and (" (" .. phase .. ")") or ""
+	assert(reached, ("Timed out waiting for mode %q%s; last mode: %q"):format(expected, context, mode))
+end
+
 local T = MiniTest.new_set({
 	hooks = {
 		pre_case = function()
@@ -16,12 +27,18 @@ local T = MiniTest.new_set({
 				})
 				Terminal = require("neoplane.terms.terminal")
 				Term = require("neoplane.terms.create_term")
-				launch_cat = "touch " .. root .. ".launched; exec cat"
+				launch_marker = root .. ".launched"
+				launch_cat = "touch " .. vim.fn.shellescape(launch_marker) .. "; exec cat"
 				function wait_until_launched()
-					while not vim.uv.fs_stat(root .. ".launched") do vim.uv.sleep(5) end
+					while not vim.uv.fs_stat(launch_marker) do vim.uv.sleep(5) end
 				end
 				function wait_for(predicate)
 					assert(vim.wait(5000, predicate, 10), "Timed out")
+				end
+				-- Let the shell enter its own session before a test tears down the PTY.
+				function wait_for_cat_launch()
+					assert(vim.wait(5000, function() return vim.uv.fs_stat(launch_marker) ~= nil end, 10), "Timed out waiting for cat to launch")
+					assert(vim.fn.delete(launch_marker) == 0)
 				end
 				function floats()
 					return vim.tbl_filter(function(win)
@@ -58,7 +75,7 @@ local T = MiniTest.new_set({
 			]])
 		end,
 		post_case = function()
-			child.lua([[vim.fn.delete(root, "rf") vim.fn.delete(root .. ".launched")]])
+			child.lua([[vim.fn.delete(root, "rf") vim.fn.delete(launch_marker)]])
 		end,
 		post_once = child.stop,
 	},
@@ -104,7 +121,7 @@ for _, action in ipairs({ "close", "exit" }) do
 			bufnr = terminal.bufnr
 			vim.cmd.startinsert()
 		]])
-		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "i" end)]])
+		wait_for_mode("i")
 		if action == "close" then
 			child.lua([[terminal:close()]])
 		else
@@ -295,7 +312,7 @@ for _, case in ipairs(layouts) do
 			vim.cmd.wincmd("p")
 			vim.cmd.startinsert()
 		]]):format(case.layout, case.side))
-		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "i" end)]])
+		wait_for_mode("i")
 		child.lua([[
 			terminal:close()
 			result = { window = terminal.window, visible = visible() }
@@ -540,7 +557,12 @@ for name, action in pairs({
 			vim.bo.filetype = "man"
 		end
 	]],
-	["another terminal"] = [[function replace() vim.cmd.terminal("cat") end]],
+	["another terminal"] = [[
+		function replace()
+			vim.cmd.terminal(launch_cat)
+			wait_for_cat_launch()
+		end
+	]],
 	["a file while another window displays the terminal"] = [[
 		vim.api.nvim_create_autocmd("BufReadPost", {
 			command = "setlocal nonumber signcolumn=number winhighlight=Normal:Pmenu",
@@ -959,8 +981,9 @@ T["opens a split on each configured side sized from config"] = function()
 				},
 			})
 			local editing = vim.api.nvim_get_current_win()
-			local terminal = Terminal.new({ cmd = "cat" })
+			local terminal = Terminal.new({ cmd = launch_cat })
 			terminal:open()
+			wait_for_cat_launch()
 			local window = terminal.window
 			local config = vim.api.nvim_win_get_config(window)
 			local host_row, host_col = unpack(vim.api.nvim_win_get_position(window))
@@ -1209,11 +1232,11 @@ T["put with insert on a focused term enters terminal mode"] = function()
 		term = Term:new({ cmd = "cat" }, function() end)
 		term:focus()
 	]])
-	child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "t" end)]])
+	wait_for_mode("t", "after focusing the terminal")
 	child.lua([[vim.cmd.stopinsert()]])
-	child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "nt" end)]])
+	wait_for_mode("nt")
 	child.lua([[term:put("hello", true)]])
-	child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "t" end)]])
+	wait_for_mode("t", "after putting text with insert")
 end
 
 for _, shown in ipairs({ false, true }) do
@@ -1257,7 +1280,7 @@ for _, from in ipairs({ "float", "split" }) do
 			term = Term:new({ cmd = "cat" }, function() end)
 			term:focus()
 		]]):format(from))
-		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "t" end)]])
+		wait_for_mode("t", "before toggling the focused host")
 		child.lua([[require("neoplane").toggle_layout()]])
 		child.lua([[
 			vim.wait(50)
@@ -1286,13 +1309,13 @@ for _, from in ipairs({ "float", "split" }) do
 			end)
 			term:focus()
 		]]):format(from))
-		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "t" end)]])
+		wait_for_mode("t", "Terminal mode before leaving the host")
 		child.lua([[
 			vim.cmd.stopinsert()
 			vim.cmd("noautocmd wincmd p")
 			editing = vim.api.nvim_get_current_win()
 		]])
-		child.lua([[wait_for(function() return vim.api.nvim_get_mode().mode == "n" end)]])
+		wait_for_mode("n", "Normal mode in the editing window before toggling the host")
 		child.lua([[
 			focus_events = 0
 			require("neoplane").toggle_layout()
@@ -1677,9 +1700,9 @@ T["a buffer deleted by an autocmd while its job starts"]["fails that start only"
 				vim.bo[terminal.bufnr].modified = false
 			end
 			calls = {}
-			vim.fn.delete(root .. ".launched")
+			vim.fn.delete(launch_marker)
 			terminal.cmd = order == "wait, delete" and "exit " .. code
-				or "trap 'exit " .. code .. "' HUP; touch " .. root .. ".launched; while :; do sleep 0.02; done"
+				or "trap 'exit " .. code .. "' HUP; touch " .. vim.fn.shellescape(launch_marker) .. "; while :; do sleep 0.02; done"
 
 			local jobstart = vim.fn.jobstart
 			local exit_status, bufnr

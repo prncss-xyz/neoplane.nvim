@@ -3,6 +3,21 @@ local M = {}
 local worker_timeout_ms = 10 * 60 * 1000
 local probe_timeout_ms = 10 * 1000
 
+-- Specs taking at least 10 s, slowest first. Measured on WSL2 at post-split commit 440d780 with
+-- a warm mini.test clone and `./scripts/test <spec>` once per file, run serially.
+local slow_specs = {
+	"tests/neoplane/terms_end_starting_spec.lua", -- 56.390 s
+	"tests/neoplane/terms/artifacts/auto_modes_dismissal_spec.lua", -- 27.498 s
+	"tests/neoplane/terms/artifacts/rebase_workflow_spec.lua", -- 25.072 s
+	"tests/neoplane/terminal_spec.lua", -- 22.719 s
+	"tests/neoplane/terms_end_outcome_spec.lua", -- 22.029 s
+	"tests/neoplane/create_term_spec.lua", -- 20.437 s
+	"tests/neoplane/terms_end_detach_spec.lua", -- 19.720 s
+	"tests/neoplane/terms/artifacts/auto_modes_lifecycle_spec.lua", -- 11.965 s
+	"tests/runner/contained_spec.lua", -- 11.562 s
+	"tests/neoplane/panel_windows_spec.lua", -- 10.224 s
+}
+
 --- Runs the worker as a child of `sh`, which stays the first process in the PID namespace. With `exec`, Neovim would take
 --- that place, where Linux drops fatal signals it sends itself and orphans it does not know stay unreaped. `sh` also
 --- turns death by signal `n` into exit code `128 + n`, which `describe_failure` decodes.
@@ -154,8 +169,18 @@ function M.run(root, specs)
 		io.stdout:flush()
 	end
 
+	local priority = {}
+	for rank, spec in ipairs(slow_specs) do
+		priority[spec] = rank
+	end
 	local ordered = vim.list_slice(specs)
-	table.sort(ordered)
+	table.sort(ordered, function(a, b)
+		local first, second = priority[a] or math.huge, priority[b] or math.huge
+		if first == second then
+			return a < b
+		end
+		return first < second
+	end)
 	local jobs = {}
 	for index, spec in ipairs(ordered) do
 		jobs[index] = job(index, spec)

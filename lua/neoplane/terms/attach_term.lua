@@ -39,6 +39,7 @@ function M.attach_term(term, send, screen_manifest, osc, detect_urls)
 
 	local handle = nil
 	local url_handle = nil
+	local url_replay_pending = false
 	local url_first_line = nil
 	local url_last_line = nil
 	local sent_urls = detect_urls and {} or nil
@@ -92,15 +93,20 @@ function M.attach_term(term, send, screen_manifest, osc, detect_urls)
 		end
 	end
 
-	local function schedule_url_scan(bufnr, first_line, last_line, new_last_line)
+	local function schedule_url_scan(bufnr, first_line, last_line, new_last_line, replay)
 		url_first_line = math.min(url_first_line or first_line, first_line)
 		url_last_line = math.max(new_last_line, (url_last_line or last_line) + new_last_line - last_line)
 		if url_handle then
-			return
+			if not url_replay_pending then
+				return
+			end
+			-- Keep the replay range, but start the full interval at the first live write.
+			vim.fn.timer_stop(url_handle)
 		end
+		url_replay_pending = replay == true
 		url_handle = vim.fn.timer_start(url_scan_interval_ms, function()
 			local first, last = url_first_line, url_last_line
-			url_handle, url_first_line, url_last_line = nil, nil, nil
+			url_handle, url_first_line, url_last_line, url_replay_pending = nil, nil, nil, false
 			if vim.api.nvim_buf_is_valid(bufnr) then
 				scan_urls(bufnr, first, last)
 			end
@@ -122,7 +128,7 @@ function M.attach_term(term, send, screen_manifest, osc, detect_urls)
 		clear_timer()
 		if url_handle then
 			vim.fn.timer_stop(url_handle)
-			url_handle, url_first_line, url_last_line = nil, nil, nil
+			url_handle, url_first_line, url_last_line, url_replay_pending = nil, nil, nil, false
 		end
 		clear_pending_idle()
 	end
@@ -231,6 +237,11 @@ function M.attach_term(term, send, screen_manifest, osc, detect_urls)
 		on_lines = on_lines,
 	})
 
+	if detect_urls then
+		-- TermOpen can let output reach the buffer before the line watcher is attached.
+		local line_count = vim.api.nvim_buf_line_count(term.bufnr)
+		schedule_url_scan(term.bufnr, 0, line_count, line_count, true)
+	end
 	schedule_status_update(term.bufnr)
 	return function()
 		clear()

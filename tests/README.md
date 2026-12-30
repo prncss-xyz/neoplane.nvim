@@ -31,7 +31,7 @@ NEOPLANE_TEST_WORKERS=1 ./scripts/test
 
 - **Values:** a whole number from `1` to `8`. Anything else stops the run before any spec. Leave the variable unset or empty for a direct run. A single explicit spec always runs directly, and the variable is then ignored.
 - **Selection:** as in a direct run, arguments that do not end in `_spec.lua` are ignored, and the whole suite runs when none are left. A path given twice runs once, but two spellings of the same path, such as `tests/a_spec.lua` and `./tests/a_spec.lua`, run twice. A missing file counts as a failed spec.
-- **Order:** files start in path order, whatever the order of the arguments. The next file starts as soon as a worker ends.
+- **Order:** known slow specs start first, longest first. [The runner's list](runner/contained.lua) records standalone wall times measured on the post-split WSL2 checkout. Other paths start in path order, regardless of argument order; only the exact listed spellings get priority. The next file starts as soon as a worker ends.
 - **Cleanup:** when a worker ends, for whatever reason, Linux kills every process it started, including terminal jobs. This also happens when you interrupt the run with Ctrl-C, `SIGTERM` or `SIGHUP`. It does not happen when the runner itself is killed with `SIGKILL`.
 - **Timeout:** a worker is killed 10 minutes after its own launch. Time spent waiting for a free slot does not count.
 - **Output:** only failures and totals are printed. Each failure shows the spec, what went wrong (failed, killed by a signal, timed out, could not be launched, was interrupted), the worker's output and the log paths. A failure does not stop the other specs. The run exits with status 1 if any spec failed or the run was interrupted.

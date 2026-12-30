@@ -90,6 +90,68 @@ T["attach terminal"]["joins a URL wrapped by terminal width"] = function()
 	}, child.lua_get("result"))
 end
 
+T["attach terminal"]["first live URL write gets a full scan interval after attachment"] = MiniTest.new_set({
+	parametrize = { { false }, { true } },
+})
+
+T["attach terminal"]["first live URL write gets a full scan interval after attachment"]["with or without earlier output"] = function(
+	earlier_output
+)
+	child.lua(
+		[[local earlier_output = ...
+		package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		local now, next_id = 0, 0
+		local timers = {}
+		vim.fn.timer_start = function(delay, callback)
+			next_id = next_id + 1
+			timers[next_id] = { deadline = now + delay, callback = callback }
+			return next_id
+		end
+		vim.fn.timer_stop = function(id) timers[id] = nil end
+		local function advance(time)
+			now = time
+			for id, timer in pairs(timers) do
+				if timer.deadline <= now then
+					timers[id] = nil
+					timer.callback(id)
+				end
+			end
+		end
+
+		local events = {}
+		local bufnr = vim.api.nvim_create_buf(false, true)
+		-- The replay URL is outside the live write's scan range.
+		vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
+			earlier_output and "http://localhost:3000/earlier" or "", "", "", "", "", "", "", "",
+		})
+		require("neoplane.terms.attach_term").attach_term({ bufnr = bufnr }, function(event)
+			table.insert(events, event)
+		end, nil, nil, true)
+
+		advance(240)
+		vim.api.nvim_buf_set_lines(bufnr, 7, 8, false, { "http://localhost:3000/pro" })
+		advance(250)
+		local at_replay_deadline = vim.deepcopy(events)
+		advance(270)
+		vim.api.nvim_buf_set_lines(bufnr, 7, 8, false, { "http://localhost:3000/project" })
+		advance(489)
+		local before_live_deadline = vim.deepcopy(events)
+		advance(490)
+		result = { at_replay_deadline = at_replay_deadline, before_live_deadline = before_live_deadline, at_live_deadline = events }
+	]],
+		{ earlier_output }
+	)
+
+	local expected = { { type = "url", value = "http://localhost:3000/project" } }
+	if earlier_output then
+		table.insert(expected, 1, { type = "url", value = "http://localhost:3000/earlier" })
+	end
+	assert.same(
+		{ at_replay_deadline = {}, before_live_deadline = {}, at_live_deadline = expected },
+		child.lua_get("result")
+	)
+end
+
 T["URL scanning"] = MiniTest.new_set({
 	hooks = {
 		pre_case = function()

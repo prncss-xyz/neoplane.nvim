@@ -275,6 +275,16 @@ T["browse"]["lists the URLs of terminals in every directory and opens the chosen
 				table.insert(opened, url)
 			end,
 		})
+		-- Force the terminal to print its URLs before startup attaches the detector.
+		vim.api.nvim_create_autocmd("TermOpen", {
+			callback = function(event)
+				assert(vim.wait(5000, function()
+					local lines = vim.api.nvim_buf_get_lines(event.buf, 0, -1, false)
+					return vim.tbl_contains(lines, "http://localhost:3000/one-d")
+						or vim.tbl_contains(lines, "http://localhost:3000/two")
+				end, 10), "Timed out waiting for URLs during TermOpen")
+			end,
+		})
 		local terms = require("neoplane.terms")
 		for _, key in ipairs({ "one", "two" }) do
 			local cwd = vim.fs.joinpath(root, key)

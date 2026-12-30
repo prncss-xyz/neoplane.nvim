@@ -436,6 +436,17 @@ contained_case("selected specs start in path order and fill free slots up to the
 	includes(output, limit + 2 .. " spec files passed, 0 failed")
 end, { { 1 }, { 8 } })
 
+contained_case("measured slow specs start first, then unlisted paths in path order", function()
+	local slowest = spec("neoplane/terms_end_starting", append_line("ran", "slowest"))
+	local slower = spec("neoplane/terms/artifacts/auto_modes_dismissal", append_line("ran", "slower"))
+	local first_unlisted = spec("a", append_line("ran", "a"))
+	local last_unlisted = spec("z", append_line("ran", "z"))
+	local code, output = run(one_worker, { last_unlisted, slower, "./" .. slowest, first_unlisted, slowest })
+	assert(code == 0, output)
+	includes(output, "5 spec files passed, 0 failed")
+	assert.same({ "slowest", "slower", "slowest", "a", "z" }, vim.fn.readfile(root .. "/ran"))
+end)
+
 contained_case("arguments select specs", function(arguments, expected, missing)
 	for _, name in ipairs({ "a", "b", "nested/c" }) do
 		spec(name, append_line("ran", name))
