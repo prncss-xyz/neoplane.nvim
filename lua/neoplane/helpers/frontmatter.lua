@@ -2,11 +2,27 @@ local M = {}
 
 local function task_file(path)
 	path = path or vim.api.nvim_buf_get_name(0)
-	if vim.fs.basename(path) ~= "task.md" then
-		vim.notify("This action requires a task.md file", vim.log.levels.ERROR)
+	if path == "" then
+		vim.notify("Buffer has no file", vim.log.levels.ERROR)
 		return nil
 	end
-	return path
+	path = vim.fs.abspath(path)
+	local paths = require("neoplane.terms.artifacts.paths")
+	if paths.is_task_file(path) then
+		return path
+	end
+	local task
+	if vim.fs.relpath(require("neoplane.config").dirs.artifacts, path) then
+		task = vim.fs.joinpath(vim.fs.dirname(path), "task.md")
+		task = vim.fn.filereadable(task) == 1 and task or nil
+	else
+		local checkout = vim.fs.root(path, ".git")
+		task = checkout and paths.checkout_task(checkout)
+	end
+	if task then
+		return task
+	end
+	vim.notify("No task file found for " .. path, vim.log.levels.ERROR)
 end
 
 ---Apply `change` to the frontmatter of the markdown file `path`. A loaded buffer with unsaved changes (or the current buffer when `opts.edit_current`) is edited in place; otherwise the file is written and a loaded buffer reloaded.
