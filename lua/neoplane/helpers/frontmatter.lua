@@ -1,39 +1,12 @@
 local M = {}
 
----The task file a buffer path stands for: the file itself when it is a task file, the `task.md` beside a file in the artifacts directory, or the task associated to the checkout of a file in a repo.
----@param path string
----@return string? task
----@return string? error
-local function find_task(path)
-	if path == "" then
-		return nil, "Buffer has no file"
+local function task_file(path)
+	path = path or vim.api.nvim_buf_get_name(0)
+	if vim.fs.basename(path) ~= "task.md" then
+		vim.notify("This action requires a task.md file", vim.log.levels.ERROR)
+		return nil
 	end
-	path = vim.fs.abspath(path)
-	local paths = require("neoplane.terms.artifacts.paths")
-	if paths.is_task_file(path) then
-		return path
-	end
-	local task
-	if vim.fs.relpath(require("neoplane.config").dirs.artifacts, path) then
-		task = vim.fs.joinpath(vim.fs.dirname(path), "task.md")
-		task = vim.fn.filereadable(task) == 1 and task or nil
-	else
-		local checkout = vim.fs.root(path, ".git")
-		task = checkout and paths.checkout_task(checkout)
-	end
-	if task then
-		return task
-	end
-	return nil, "No task file found for " .. path
-end
-
----@return string? task
-local function current_task()
-	local task, err = find_task(vim.api.nvim_buf_get_name(0))
-	if not task then
-		vim.notify(err, vim.log.levels.ERROR)
-	end
-	return task
+	return path
 end
 
 ---Apply `change` to the frontmatter of the markdown file `path`. A loaded buffer with unsaved changes (or the current buffer when `opts.edit_current`) is edited in place; otherwise the file is written and a loaded buffer reloaded.
@@ -66,7 +39,7 @@ end
 
 ---@param task_path string? Task file to add the dependency to; the task of the current buffer when absent.
 function M.add_dependency(task_path)
-	local source = task_path or current_task()
+	local source = task_file(task_path)
 	if not source then
 		return
 	end
@@ -117,7 +90,7 @@ end
 
 ---@param task_path string? Task file to update; the task of the current buffer when absent.
 function M.update_status(task_path)
-	local task = task_path or current_task()
+	local task = task_file(task_path)
 	if not task then
 		return
 	end
@@ -136,6 +109,21 @@ function M.update_status(task_path)
 			end
 		end, { edit_current = true })
 	end)
+end
+
+function M.toggle_step_approval()
+	local path = vim.api.nvim_buf_get_name(0)
+	if not vim.endswith(path, ".md") then
+		vim.notify("Current buffer is not a Markdown file", vim.log.levels.ERROR)
+		return
+	end
+	if not require("neoplane.terms.artifacts.commands").has_step_source(path) then
+		vim.notify("Current file does not match a configured step source", vim.log.levels.ERROR)
+		return
+	end
+	M.update(path, function(frontmatter)
+		frontmatter.approved = frontmatter.approved ~= true
+	end, { edit_current = true })
 end
 
 return M

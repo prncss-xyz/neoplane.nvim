@@ -491,8 +491,8 @@ The task file of the current buffer is that buffer when it is a task file, else 
 | --- | --- |
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").create_task(true))` | Creates a task after asking for its scope, text and status. In visual mode, the selection is the text. `true` also deletes it from its buffer once the task is created, without filling a register. If the lines it is on have changed by then, or its buffer was closed or is not modifiable, the task is still created, nothing is deleted and a warning is shown. If creation cannot be confirmed, the text stays in place. |
 | `require("neoplane.harness").focus_last_created_artifact()` | Opens the last task whose creation was confirmed in this session. |
-| `require("neoplane.helpers.frontmatter").update_status()` | Selects the status written in the task file of the current buffer. `REMOVE` deletes the field. |
-| `require("neoplane.helpers.frontmatter").add_dependency()` | Selects a task to add to `dependencies` in the task file of the current buffer. |
+| `require("neoplane.helpers.frontmatter").update_status()` | Selects the status written in the current `task.md` buffer. `REMOVE` deletes the field. |
+| `require("neoplane.helpers.frontmatter").add_dependency()` | Selects a task to add to `dependencies` in the current `task.md` buffer. |
 | `require("neoplane.helpers.prompt").create_artifact_file("cancellation.md")` | Asks for a text and saves it under that name in the artifact directory of the current checkout. `cancellation.md` cancels the task when a status lists it in `files`. |
 | `require("neoplane.helpers.prompt").mark_mergeable()` | After confirmation, puts the task of the current checkout in the merge queue at its current commit. While that checkout is in a rebase, it notifies an error and writes nothing. A task already mergeable at that commit is only put back when this Neovim session skipped its merge. |
 | `require("neoplane.prompts").run(require("neoplane.helpers.prompt").block_task(), "Block")` | Selects any task and asks for a block reason, named after its first line. |

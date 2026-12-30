@@ -273,6 +273,18 @@ local function step_matches_source(step, source)
 	return filename == step.source or (step.target == nil and vim.endswith(filename, "." .. step.source))
 end
 
+function M.has_step_source(path)
+	for _, step in ipairs(config.steps or {}) do
+		local sources = type(step.source) == "table" and step.source or { step.source }
+		for _, name in ipairs(sources) do
+			if step_matches_source({ source = name, target = step.target }, path) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function status_matches(step, identity)
 	if step.status == nil then
 		return true

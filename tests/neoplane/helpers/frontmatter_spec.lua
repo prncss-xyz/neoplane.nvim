@@ -13,7 +13,6 @@ local T = MiniTest.new_set({
 					default_branches = { "main" },
 				}
 				frontmatter = require("neoplane.helpers.frontmatter")
-				paths = require("neoplane.terms.artifacts.paths")
 				function write(path, lines)
 					vim.fn.mkdir(vim.fs.dirname(path), "p")
 					vim.fn.writefile(lines, path)
@@ -27,13 +26,6 @@ local T = MiniTest.new_set({
 					callback(vim.tbl_contains(items, "done") and "done" or items[1])
 				end
 				package.loaded["neoplane.terms.artifacts.statuses"] = { names = function() return { "done" } end }
-				function checkout(branch)
-					local path = vim.fs.joinpath(projects, "proj", branch)
-					vim.fn.mkdir(path, "p")
-					vim.fn.system({ "git", "init", "-b", branch, path })
-					assert(vim.v.shell_error == 0)
-					return path
-				end
 				function lines(path)
 					return vim.fn.readfile(path)
 				end
@@ -45,6 +37,44 @@ local T = MiniTest.new_set({
 		post_once = child.stop,
 	},
 })
+
+T["toggle_step_approval edits the current Markdown buffer without prompting"] = MiniTest.new_set({
+	parametrize = { { "", true }, { "approved: true", false }, { "approved: false", true }, { 'approved: "true"', true } },
+}, {
+	test = function(field, expected)
+		child.lua([[
+			local field, expected = ...
+			local dir = vim.fs.joinpath(artifacts, "proj", "misc", "a")
+			local task = write(vim.fs.joinpath(dir, "task.md"), { "task" })
+			local original = { "---", "status: ready", "---", "", "plan" }
+			if field ~= "" then
+				table.insert(original, 3, field)
+			end
+			local source = write(vim.fs.joinpath(dir, "plan.md"), original)
+			vim.cmd.edit(source)
+			require("neoplane.config").steps = { { source = { "task.md", "plan.md" } } }
+			vim.ui.select = function() error("Unexpected prompt") end
+			frontmatter.toggle_step_approval()
+			local data = require("neoplane.yaml").read(0)
+			assert(data.approved == expected and data.status == "ready", vim.inspect(data))
+			assert(vim.deep_equal(lines(source), original))
+			assert(vim.deep_equal(lines(task), { "task" }))
+		]], { field, expected })
+	end,
+})
+
+T["toggle_step_approval refuses files that do not match an explicit step source"] = function()
+	child.lua([[
+		local source = write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "notes.md"), { "notes" })
+		vim.cmd.edit(source)
+		require("neoplane.config").steps = { {}, { source = "plan.md" } }
+		frontmatter.toggle_step_approval()
+		assert(not vim.bo.modified)
+		assert(vim.deep_equal(notifications, {
+			{ "Current file does not match a configured step source", vim.log.levels.ERROR },
+		}))
+	]])
+end
 
 T["update_status updates the current task file"] = function()
 	child.lua([[
@@ -59,37 +89,6 @@ T["update_status updates the current task file"] = function()
 	)
 end
 
-T["update_status resolves task.md beside an artifact"] = function()
-	child.lua([[
-		local dir = vim.fs.joinpath(artifacts, "proj", "misc", "a")
-		task = write(vim.fs.joinpath(dir, "task.md"), { "body" })
-		vim.cmd.edit(write(vim.fs.joinpath(dir, "plan.md"), { "plan" }))
-		frontmatter.update_status()
-		result = { task = lines(task), plan = vim.api.nvim_buf_get_lines(0, 0, -1, false), notifications = notifications }
-	]])
-	MiniTest.expect.equality(
-		child.lua_get("result"),
-		{ task = { "---", "status: done", "---", "", "body" }, plan = { "plan" }, notifications = {} }
-	)
-end
-
-T["update_status resolves the task of a repo branch"] = function()
-	child.lua([[
-		local name = "fix thing"
-		local branch = paths.source(vim.fs.joinpath(artifacts, "proj", "misc", name, "task.md")).branch
-		task = write(vim.fs.joinpath(artifacts, "proj", "misc", name, "task.md"), { "body" })
-		write(vim.fs.joinpath(artifacts, "proj", "misc", "other", "task.md"), { "other" })
-		local file = write(vim.fs.joinpath(checkout(branch), "src.lua"), { "code" })
-		vim.cmd.edit(file)
-		frontmatter.update_status()
-		result = { task = lines(task), notifications = notifications }
-	]])
-	MiniTest.expect.equality(
-		child.lua_get("result"),
-		{ task = { "---", "status: done", "---", "", "body" }, notifications = {} }
-	)
-end
-
 T["update_status ignores loaded buffers whose name merely contains the task path"] = function()
 	child.lua([[
 		local dir = vim.fs.joinpath(artifacts, "proj", "misc", "a")
@@ -97,7 +96,7 @@ T["update_status ignores loaded buffers whose name merely contains the task path
 		vim.cmd.edit(write(vim.fs.joinpath(dir, "task.md.orig"), { "decoy" }))
 		decoy = vim.api.nvim_get_current_buf()
 		vim.cmd.edit(write(vim.fs.joinpath(dir, "plan.md"), { "plan" }))
-		frontmatter.update_status()
+		frontmatter.update_status(task)
 		result = { task = lines(task), decoy = vim.api.nvim_buf_get_lines(decoy, 0, -1, false) }
 	]])
 	MiniTest.expect.equality(
@@ -113,29 +112,10 @@ T["update_status reloads a loaded task buffer that is not current"] = function()
 		vim.cmd.edit(task)
 		task_buffer = vim.api.nvim_get_current_buf()
 		vim.cmd.edit(write(vim.fs.joinpath(dir, "plan.md"), { "plan" }))
-		frontmatter.update_status()
+		frontmatter.update_status(task)
 		result = vim.api.nvim_buf_get_lines(task_buffer, 0, -1, false)
 	]])
 	MiniTest.expect.equality(child.lua_get("result"), { "---", "status: done", "---", "", "body" })
-end
-
-T["update_status resolves the task of a plain checkout and a flat task file"] = function()
-	child.lua([[
-		local name = "fix thing"
-		local branch = paths.source(vim.fs.joinpath(artifacts, "proj", "misc", name, "task.md")).branch
-		task = write(vim.fs.joinpath(artifacts, "proj", "misc", "flat." .. branch .. ".task.md"), { "body" })
-		local plain = vim.fs.joinpath(projects, "proj")
-		vim.fn.mkdir(plain, "p")
-		vim.fn.system({ "git", "init", "-b", branch, plain })
-		vim.fn.system({ "git", "-C", plain, "config", "--local", "--add", "branch." .. branch .. ".neoterm-artifact-source", task })
-		vim.cmd.edit(write(vim.fs.joinpath(plain, "src.lua"), { "code" }))
-		frontmatter.update_status()
-		result = { task = lines(task), notifications = notifications }
-	]])
-	MiniTest.expect.equality(
-		child.lua_get("result"),
-		{ task = { "---", "status: done", "---", "", "body" }, notifications = {} }
-	)
 end
 
 T["update_status updates the given task file, not the current buffer's task"] = function()
@@ -152,38 +132,44 @@ T["update_status updates the given task file, not the current buffer's task"] = 
 	)
 end
 
-T["update_status notifies when no task is found"] = function()
-	child.lua([[
-		vim.cmd.edit(write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "plan.md"), { "plan" }))
-		frontmatter.update_status()
-		artifact_result = notifications
-		notifications = {}
-		vim.cmd.edit(write(vim.fs.joinpath(checkout("main"), "src.lua"), { "code" }))
-		frontmatter.update_status()
-		repo_result = notifications
-		notifications = {}
-		vim.cmd.enew()
-		frontmatter.update_status()
-		unnamed_result = notifications
-	]])
-	MiniTest.expect.equality(child.lua_get("#artifact_result"), 1)
-	MiniTest.expect.equality(child.lua_get("artifact_result[1][2]"), child.lua_get("vim.log.levels.ERROR"))
-	MiniTest.expect.equality(child.lua_get("#repo_result"), 1)
-	MiniTest.expect.equality(child.lua_get("repo_result[1][2]"), child.lua_get("vim.log.levels.ERROR"))
-	MiniTest.expect.equality(child.lua_get("#unnamed_result"), 1)
-end
+T["task helpers refuse other files without prompting"] = MiniTest.new_set({
+	parametrize = { { "update_status" }, { "add_dependency" } },
+}, {
+	test = function(helper)
+		child.lua([[
+			local action = frontmatter[...]
+			local dir = vim.fs.joinpath(artifacts, "proj", "misc", "a")
+			local task = write(vim.fs.joinpath(dir, "task.md"), { "task" })
+			local plan = write(vim.fs.joinpath(dir, "plan.md"), { "plan" })
+			local flat = write(vim.fs.joinpath(dir, "flat.task.md"), { "flat" })
+			vim.ui.select = function() error("Unexpected prompt") end
+			vim.cmd.edit(plan)
+			action()
+			vim.cmd.edit(task)
+			action(flat)
+			assert(#notifications == 2)
+			for _, notification in ipairs(notifications) do
+				assert(notification[2] == vim.log.levels.ERROR)
+			end
+			assert(not vim.bo.modified)
+			assert(vim.deep_equal(lines(task), { "task" }))
+			assert(vim.deep_equal(lines(plan), { "plan" }))
+			assert(vim.deep_equal(lines(flat), { "flat" }))
+		]], { helper })
+	end,
+})
 
-T["add_dependency adds a dependency to the associated task"] = function()
+T["add_dependency adds a dependency to the current task file"] = function()
 	child.lua([[
 		local dir = vim.fs.joinpath(artifacts, "proj", "misc", "a")
 		task = write(vim.fs.joinpath(dir, "task.md"), { "body" })
 		local dependency = write(vim.fs.joinpath(artifacts, "proj", "misc", "b", "task.md"), { "dep" })
-		vim.cmd.edit(write(vim.fs.joinpath(dir, "plan.md"), { "plan" }))
+		vim.cmd.edit(task)
 		package.loaded["neoplane.task_panel"] = {
 			list_tasks = function() return { { parts = { "b" }, path = dependency } } end,
 		}
 		frontmatter.add_dependency()
-		result = lines(task)
+		result = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 	]])
 	MiniTest.expect.equality(child.lua_get("result"), { "---", "dependencies:", "  - proj/misc/b/task.md", "---", "", "body" })
 end
@@ -204,15 +190,6 @@ T["add_dependency adds the dependency to the given task, not the current buffer'
 		given = { "---", "dependencies:", "  - proj/misc/c/task.md", "---", "", "given" },
 		current = { "current" },
 	})
-end
-
-T["add_dependency notifies when no task is found"] = function()
-	child.lua([[
-		vim.cmd.edit(write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "plan.md"), { "plan" }))
-		frontmatter.add_dependency()
-		result = notifications
-	]])
-	MiniTest.expect.equality(child.lua_get("#result"), 1)
 end
 
 return T
