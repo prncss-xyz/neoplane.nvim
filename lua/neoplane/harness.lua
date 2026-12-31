@@ -72,7 +72,10 @@ local function task_directory_exists(artifacts, directory)
 			assert(code == "ENOENT", err)
 			return false
 		end
-		assert(stat.type == "directory", "Task destination component is not a directory visible in the task panel: " .. path)
+		assert(
+			stat.type == "directory",
+			"Task destination component is not a directory visible in the task panel: " .. path
+		)
 	end
 	return true
 end
@@ -200,42 +203,56 @@ function M.create_task(draft, directory, status, finish)
 	local prefix = artifacts:gsub("/+$", "") .. "/"
 	pending_scopes[scope] = true
 	vim.notify("Creating task with " .. name .. "…", vim.log.levels.INFO)
-	vim.async.run(function()
-		local ok, result, err = pcall(run_task_skill, item)
-		pending_scopes[scope] = nil
-		if not ok or not result then
-			local reason = tostring(ok and err or result):gsub("\nstack traceback:.*", "")
-			return complete("Cannot launch " .. name .. " for task creation: " .. reason, false)
-		end
-		local output = vim.trim((result.stdout or "") .. "\n" .. (result.stderr or ""))
-		if result.code ~= 0 or (result.signal or 0) ~= 0 then
-			local cause = (result.signal or 0) ~= 0 and "signal " .. result.signal or "exit " .. result.code
-			local message = name .. " failed (" .. cause .. "). Inspect " .. target .. " for partial results before retrying."
-			return complete(diagnostic(message, output), false)
-		end
-		local checked, after = pcall(task_files, artifacts, target)
-		if not checked then
-			local message = "Cannot confirm task creation; inspect " .. target .. " before retrying: " .. tostring(after)
-			return complete(diagnostic(message, output), false)
-		end
-		local created = {}
-		for path in pairs(after) do
-			if not before[path] then
-				table.insert(created, path:sub(#prefix + 1))
+	vim.async
+		.run(function()
+			local ok, result, err = pcall(run_task_skill, item)
+			pending_scopes[scope] = nil
+			if not ok or not result then
+				local reason = tostring(ok and err or result):gsub("\nstack traceback:.*", "")
+				return complete("Cannot launch " .. name .. " for task creation: " .. reason, false)
 			end
-		end
-		if #created == 0 then
-			return complete(diagnostic("No new task in " .. target .. ". Inspect the destination before retrying.", output), false)
-		end
-		if #created > 1 then
-			table.sort(created)
-			local message = "More than one new task found; inspect before retrying:\n" .. table.concat(created, "\n")
-			return complete(diagnostic(message, output), false)
-		end
-		last_created_artifact = prefix .. created[1]
-		local report = vim.trim(result.stdout or "")
-		complete(diagnostic("Created " .. created[1], report ~= "" and report or result.stderr), true)
-	end):raise_on_error()
+			local output = vim.trim((result.stdout or "") .. "\n" .. (result.stderr or ""))
+			if result.code ~= 0 or (result.signal or 0) ~= 0 then
+				local cause = (result.signal or 0) ~= 0 and "signal " .. result.signal or "exit " .. result.code
+				local message = name
+					.. " failed ("
+					.. cause
+					.. "). Inspect "
+					.. target
+					.. " for partial results before retrying."
+				return complete(diagnostic(message, output), false)
+			end
+			local checked, after = pcall(task_files, artifacts, target)
+			if not checked then
+				local message = "Cannot confirm task creation; inspect "
+					.. target
+					.. " before retrying: "
+					.. tostring(after)
+				return complete(diagnostic(message, output), false)
+			end
+			local created = {}
+			for path in pairs(after) do
+				if not before[path] then
+					table.insert(created, path:sub(#prefix + 1))
+				end
+			end
+			if #created == 0 then
+				return complete(
+					diagnostic("No new task in " .. target .. ". Inspect the destination before retrying.", output),
+					false
+				)
+			end
+			if #created > 1 then
+				table.sort(created)
+				local message = "More than one new task found; inspect before retrying:\n"
+					.. table.concat(created, "\n")
+				return complete(diagnostic(message, output), false)
+			end
+			last_created_artifact = prefix .. created[1]
+			local report = vim.trim(result.stdout or "")
+			complete(diagnostic("Created " .. created[1], report ~= "" and report or result.stderr), true)
+		end)
+		:raise_on_error()
 end
 
 function M.focus_last_created_artifact()

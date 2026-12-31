@@ -512,7 +512,9 @@ function M.evaluate(tasks, processing, still_leading)
 			starting = {}
 			wait_for_lock()
 		end
-		local changed = not vim.deep_equal(held, result.held) or not vim.deep_equal(previous, elsewhere) or #starting > 0
+		local changed = not vim.deep_equal(held, result.held)
+			or not vim.deep_equal(previous, elsewhere)
+			or #starting > 0
 		held = result.held
 		for _, entry in ipairs(starting) do
 			if M.is_queued(entry.path) then

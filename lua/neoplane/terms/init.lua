@@ -257,7 +257,8 @@ end
 
 local function find_preparing(definition, except)
 	for _, item in pairs(instance_owners) do
-		if item ~= except
+		if
+			item ~= except
 			and item.status == "preparing"
 			and item.key == definition.key
 			and item.task_path == definition.task_path
@@ -444,7 +445,8 @@ local function normalize_cmd(cmd)
 	return cmd
 end
 
-local launch_identity = { "task_path", "task_project", "checkout_project", "checkout_branch", "auto_launch", "auto_step" }
+local launch_identity =
+	{ "task_path", "task_project", "checkout_project", "checkout_branch", "auto_launch", "auto_step" }
 
 ---@return string? reason why no term was created: its job, started at once for `prepare`, could not start
 local function create_and_notify(item, cb, launch, preparing, paste, report_failure)
@@ -486,15 +488,20 @@ local function create_and_notify(item, cb, launch, preparing, paste, report_fail
 		end, preview)
 		local previous
 		local ok, err = pcall(handoff, term, function(event, apply_held_kill)
-			announce(launch, function()
-				term:undo_start(previous)
-			end, event, function()
-				if not preview then
-					previous = require("neoplane.terms.host").current()
-					cb(launch)
+			announce(
+				launch,
+				function()
+					term:undo_start(previous)
+				end,
+				event,
+				function()
+					if not preview then
+						previous = require("neoplane.terms.host").current()
+						cb(launch)
+					end
+					apply_held_kill()
 				end
-				apply_held_kill()
-			end)
+			)
 		end)
 		if not ok then
 			if report_failure then
@@ -603,7 +610,11 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 	if find_preparing(item, forking) then
 		return abandon(forking, report_failure, "a matching terminal is already preparing")
 	end
-	if requested_instance and instance_owners[requested_instance] and instance_owners[requested_instance] ~= forking then
+	if
+		requested_instance
+		and instance_owners[requested_instance]
+		and instance_owners[requested_instance] ~= forking
+	then
 		return abandon_taken_instance(forking, report_failure, requested_instance)
 	end
 	local launch = forking or reserve_launch(item, requested_instance, true)
@@ -688,10 +699,13 @@ local function make_item(item, cb, requested_instance, query_on_failure, forking
 			and vim.fs.relpath(config.dirs.projects, item.cwd) ~= nil
 			and require("neoplane.terms.artifacts.paths").project(item.cwd)
 		then
-			return require("neoplane.terms.artifacts.cwd").select_artifacts(item.cwd, guard(function(folder)
-				item.artifact_dir = folder
-				create()
-			end))
+			return require("neoplane.terms.artifacts.cwd").select_artifacts(
+				item.cwd,
+				guard(function(folder)
+					item.artifact_dir = folder
+					create()
+				end)
+			)
 		end
 		create()
 	end)
@@ -793,12 +807,15 @@ local function get_query_commands(query, filter, callback, prefer_direct, forkin
 		if not cwd then
 			return discover()
 		end
-		return require("neoplane.git").ensure_worktree(cwd, guard(function(ok)
-			if not ok then
-				return abandon(forking, on_failure, "no worktree at " .. cwd)
-			end
-			discover()
-		end))
+		return require("neoplane.git").ensure_worktree(
+			cwd,
+			guard(function(ok)
+				if not ok then
+					return abandon(forking, on_failure, "no worktree at " .. cwd)
+				end
+				discover()
+			end)
+		)
 	end
 	return guard(function()
 		if prefer_direct and (query.workflow or forking and forking.definition_ready) then
@@ -808,12 +825,12 @@ local function get_query_commands(query, filter, callback, prefer_direct, forkin
 			local agent = require("neoplane.agent_selection").default()
 			assert(agent, "No agents configured")
 			local item = {
-					agent = agent,
-					key = agent,
-					name = agent,
-					display_name = agent,
-					tag = "agent",
-					cwd = cwd or vim.fn.getcwd(),
+				agent = agent,
+				key = agent,
+				name = agent,
+				display_name = agent,
+				tag = "agent",
+				cwd = cwd or vim.fn.getcwd(),
 			}
 			if filter(item) then
 				return resolved({ [agent] = item })
@@ -825,7 +842,9 @@ end
 
 local function counted_term(query)
 	local instance = history.find(get_filter({ instance_count = query.instance_count }))
-	if instance and (vim.v.count > 0 or instance.status ~= "preparing" or not query.key or query.key == instance.key) then
+	if
+		instance and (vim.v.count > 0 or instance.status ~= "preparing" or not query.key or query.key == instance.key)
+	then
 		return instance
 	end
 end
@@ -855,16 +874,20 @@ local function with_query(query, cb, preparing, paste)
 		return get_query_commands(query, filter, function(commands, on_failure, guard)
 			items = utils.all_of(commands)
 			table.sort(items, lt_item)
-			vim.ui.select(items, {
-				prompt = query.prompt,
-				format_item = format_item(query.cwd == vim.env.HOME),
-			}, guard(function(item)
-				if item then
-					make_item(item, function(instance)
-						cb(instance, true)
-					end, query.instance_count, on_failure, nil, preparing, paste)
-				end
-			end))
+			vim.ui.select(
+				items,
+				{
+					prompt = query.prompt,
+					format_item = format_item(query.cwd == vim.env.HOME),
+				},
+				guard(function(item)
+					if item then
+						make_item(item, function(instance)
+							cb(instance, true)
+						end, query.instance_count, on_failure, nil, preparing, paste)
+					end
+				end)
+			)
 		end)
 	end
 	local item = history.find(filter)
@@ -924,20 +947,24 @@ function M.run_or_raise(raise, query)
 			end
 		end
 		table.sort(choices, lt_item)
-		vim.ui.select(choices, {
-			prompt = "Select Command: ",
-			format_item = local_format_item,
-		}, guard(function(item)
-			if not item then
-				return
-			end
-			if item.term then
-				return item.term:focus()
-			end
-			make_item(item, function(instance)
-				instance.term:focus()
-			end, requested_instance, on_failure)
-		end))
+		vim.ui.select(
+			choices,
+			{
+				prompt = "Select Command: ",
+				format_item = local_format_item,
+			},
+			guard(function(item)
+				if not item then
+					return
+				end
+				if item.term then
+					return item.term:focus()
+				end
+				make_item(item, function(instance)
+					instance.term:focus()
+				end, requested_instance, on_failure)
+			end)
+		)
 	end)
 end
 

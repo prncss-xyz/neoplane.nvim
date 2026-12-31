@@ -42,8 +42,11 @@ T["create_term"]["hands off a delayed launch without changing its visibility, fo
 	parametrize = { { "foreground hidden" }, { "unfocused split" }, { "background" }, { "background shown" } },
 })
 
-T["create_term"]["hands off a delayed launch without changing its visibility, focus or mode"]["with a real job"] = function(layout)
-	child.lua([[
+T["create_term"]["hands off a delayed launch without changing its visibility, focus or mode"]["with a real job"] = function(
+	layout
+)
+	child.lua(
+		[[
 		local layout = ...
 		local config = require("neoplane.config")
 		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
@@ -84,7 +87,9 @@ T["create_term"]["hands off a delayed launch without changing its visibility, fo
 		elseif view then
 			vim.api.nvim_set_current_win(editor)
 		end
-	]], { layout })
+	]],
+		{ layout }
+	)
 	child.type_keys("i")
 	child.lua([[
 		assert(vim.api.nvim_get_mode().mode == "i")
@@ -170,8 +175,11 @@ T["create_term"]["resolves a checkout-dependent command factory before committin
 	parametrize = { { "start" }, { "focus" }, { "prompt" }, { "raise" }, { "run" }, { "put" }, { "put new" } },
 })
 
-T["create_term"]["resolves a checkout-dependent command factory before committing a term"]["through query actions"] = function(action)
-	child.lua([[
+T["create_term"]["resolves a checkout-dependent command factory before committing a term"]["through query actions"] = function(
+	action
+)
+	child.lua(
+		[[
 		local action = ...
 		local config = require("neoplane.config")
 		config.templates, config.middlewares = {}, {}
@@ -215,7 +223,9 @@ T["create_term"]["resolves a checkout-dependent command factory before committin
 		wait_for(function()
 			return vim.tbl_contains(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "factory-selected")
 		end)
-	]], { action })
+	]],
+		{ action }
+	)
 end
 
 T["create_term"]["keeps the typed count and template source through deferred discovery"] = function()
@@ -263,8 +273,11 @@ T["create_term"]["commits a known configured command without evaluating unrelate
 	parametrize = { { "start" }, { "focus" }, { "put new" } },
 })
 
-T["create_term"]["commits a known configured command without evaluating unrelated factories"]["before checkout"] = function(action)
-	child.lua([[
+T["create_term"]["commits a known configured command without evaluating unrelated factories"]["before checkout"] = function(
+	action
+)
+	child.lua(
+		[[
 		local action = ...
 		local config = require("neoplane.config")
 		config.templates, config.middlewares = {}, {}
@@ -296,7 +309,9 @@ T["create_term"]["commits a known configured command without evaluating unrelate
 			return vim.tbl_contains(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "configured-command")
 		end)
 		assert(host.current().bufnr == buffer)
-	]], { action })
+	]],
+		{ action }
+	)
 end
 
 T["create_term"]["reports a command factory error before exposing a term"] = MiniTest.new_set({
@@ -304,7 +319,8 @@ T["create_term"]["reports a command factory error before exposing a term"] = Min
 })
 
 T["create_term"]["reports a command factory error before exposing a term"]["through query actions"] = function(action)
-	child.lua([[
+	child.lua(
+		[[
 		local action = ...
 		local config = require("neoplane.config")
 		config.commands = { chosen = function() error("factory exploded", 0) end }
@@ -349,7 +365,9 @@ T["create_term"]["reports a command factory error before exposing a term"]["thro
 			ok, err = pcall(invoke, query)
 		end
 		assert(not ok and tostring(err):find("factory exploded", 1, true), tostring(err))
-	]], { action })
+	]],
+		{ action }
+	)
 end
 
 T["create_term"]["discards pending sends but delivers the launch-triggering paste without raising a hidden view"] = function()
@@ -383,14 +401,23 @@ end
 
 T["create_term"]["drops a pending continuation and frees the blank term once"] = MiniTest.new_set({
 	parametrize = {
-		{ "kill" }, { "delete" }, { "kill during expansion" }, { "failure" },
-		{ "wipe without events", false }, { "wipe without events", true },
-		{ "unload and reload without events", false }, { "unload and reload without events", true },
+		{ "kill" },
+		{ "delete" },
+		{ "kill during expansion" },
+		{ "failure" },
+		{ "wipe without events", false },
+		{ "wipe without events", true },
+		{ "unload and reload without events", false },
+		{ "unload and reload without events", true },
 	},
 })
 
-T["create_term"]["drops a pending continuation and frees the blank term once"]["without starting a late job"] = function(action, hidden)
-	child.lua([[
+T["create_term"]["drops a pending continuation and frees the blank term once"]["without starting a late job"] = function(
+	action,
+	hidden
+)
+	child.lua(
+		[[
 		local action, hidden = ...
 		local config = require("neoplane.config")
 		config.commands, config.templates, config.middlewares = {}, {}, { "hold" }
@@ -455,7 +482,9 @@ T["create_term"]["drops a pending continuation and frees the blank term once"]["
 		resume("late failure")
 		assert(jobs == 1 and detachments == 1, vim.inspect({ jobs, detachments, failures }))
 		assert(vim.deep_equal(failures, action == "failure" and { "preparation failed" } or {}), vim.inspect(failures))
-	]], { action, hidden })
+	]],
+		{ action, hidden }
+	)
 end
 
 T["create_term"]["uses the typed count of a preparing term instead of a mapping’s command key"] = function()
@@ -489,8 +518,11 @@ T["create_term"]["distinguishes preview cancellation in BufEnter from a failure"
 	parametrize = { { "cancel" }, { "float swap" }, { "split swap" }, { "reported failure" }, { "raised failure" } },
 })
 
-T["create_term"]["distinguishes preview cancellation in BufEnter from a failure"]["for a committed artifact step"] = function(action)
-	child.lua([[
+T["create_term"]["distinguishes preview cancellation in BufEnter from a failure"]["for a committed artifact step"] = function(
+	action
+)
+	child.lua(
+		[[
 		local action = ...
 		local config = require("neoplane.config")
 		config.commands, config.templates, config.middlewares = {}, {}, {}
@@ -529,15 +561,20 @@ T["create_term"]["distinguishes preview cancellation in BufEnter from a failure"
 		end
 		assert(checkout_calls == 0 and detachments == 1 and not host.current())
 		assert(#terms.panel_history.filter(function(item) return item.key == "held" end) == 0)
-	]], { action })
+	]],
+		{ action }
+	)
 end
 
 T["create_term"]["a cancellation on first WinEnter closes only the partial host window"] = MiniTest.new_set({
 	parametrize = { { "split" }, { "float" } },
 })
 
-T["create_term"]["a cancellation on first WinEnter closes only the partial host window"]["during a pending launch"] = function(layout)
-	child.lua([[
+T["create_term"]["a cancellation on first WinEnter closes only the partial host window"]["during a pending launch"] = function(
+	layout
+)
+	child.lua(
+		[[
 		local layout = ...
 		require("neoplane").set_layout(layout)
 		local config = require("neoplane.config")
@@ -558,15 +595,21 @@ T["create_term"]["a cancellation on first WinEnter closes only the partial host 
 		assert(reports == 0 and #terms.panel_history.filter(function() return true end) == 0)
 		assert(vim.deep_equal(vim.api.nvim_list_wins(), windows), vim.inspect(vim.api.nvim_list_wins()))
 		assert(vim.api.nvim_get_current_win() == editor)
-	]], { layout })
+	]],
+		{ layout }
+	)
 end
 
 T["create_term"]["a failure during initial BufWinEnter does not keep a partial host"] = MiniTest.new_set({
 	parametrize = { { "split", false }, { "float", false }, { "split", true }, { "float", true } },
 })
 
-T["create_term"]["a failure during initial BufWinEnter does not keep a partial host"]["unless the autocmd replaced its buffer"] = function(layout, replaces)
-	child.lua([[
+T["create_term"]["a failure during initial BufWinEnter does not keep a partial host"]["unless the autocmd replaced its buffer"] = function(
+	layout,
+	replaces
+)
+	child.lua(
+		[[
 		local layout, replaces = ...
 		require("neoplane").set_layout(layout)
 		local config = require("neoplane.config")
@@ -603,22 +646,35 @@ T["create_term"]["a failure during initial BufWinEnter does not keep a partial h
 		else
 			assert(not vim.api.nvim_win_is_valid(partial) and #vim.api.nvim_list_wins() == 1)
 		end
-	]], { layout, replaces })
+	]],
+		{ layout, replaces }
+	)
 end
 
 T["create_term"]["continues a launch hidden when an autocmd successfully takes away its preview"] = MiniTest.new_set({
 	parametrize = {
-		{ "split", "WinEnter", "close" }, { "float", "WinEnter", "close" },
-		{ "split", "BufWinEnter", "close" }, { "float", "BufWinEnter", "close" },
-		{ "split", "BufWinEnter", "delete" }, { "float", "BufWinEnter", "delete" },
-		{ "split", "WinEnter", "replace" }, { "float", "WinEnter", "replace" },
-		{ "split", "BufEnter", "close" }, { "float", "BufEnter", "close" },
-		{ "split", "BufEnter", "replace" }, { "float", "BufEnter", "replace" },
+		{ "split", "WinEnter", "close" },
+		{ "float", "WinEnter", "close" },
+		{ "split", "BufWinEnter", "close" },
+		{ "float", "BufWinEnter", "close" },
+		{ "split", "BufWinEnter", "delete" },
+		{ "float", "BufWinEnter", "delete" },
+		{ "split", "WinEnter", "replace" },
+		{ "float", "WinEnter", "replace" },
+		{ "split", "BufEnter", "close" },
+		{ "float", "BufEnter", "close" },
+		{ "split", "BufEnter", "replace" },
+		{ "float", "BufEnter", "replace" },
 	},
 })
 
-T["create_term"]["continues a launch hidden when an autocmd successfully takes away its preview"]["with a real job"] = function(layout, event, action)
-	child.lua([[
+T["create_term"]["continues a launch hidden when an autocmd successfully takes away its preview"]["with a real job"] = function(
+	layout,
+	event,
+	action
+)
+	child.lua(
+		[[
 		local layout, event, action = ...
 		require("neoplane").set_layout(layout)
 		local config = require("neoplane.config")
@@ -677,15 +733,21 @@ T["create_term"]["continues a launch hidden when an autocmd successfully takes a
 		wait_for(function()
 			return vim.tbl_contains(vim.api.nvim_buf_get_lines(blank, 0, -1, false), "handoff-kept")
 		end)
-	]], { layout, event, action })
+	]],
+		{ layout, event, action }
+	)
 end
 
 T["create_term"]["a nested focus during first BufWinEnter keeps only its own host"] = MiniTest.new_set({
 	parametrize = { { "split", false }, { "float", false }, { "split", true }, { "float", true } },
 })
 
-T["create_term"]["a nested focus during first BufWinEnter keeps only its own host"]["without closing a replacement"] = function(layout, replaces)
-	child.lua([[
+T["create_term"]["a nested focus during first BufWinEnter keeps only its own host"]["without closing a replacement"] = function(
+	layout,
+	replaces
+)
+	child.lua(
+		[[
 		local layout, replaces = ...
 		require("neoplane").set_layout(layout)
 		local config = require("neoplane.config")
@@ -727,15 +789,28 @@ T["create_term"]["a nested focus during first BufWinEnter keeps only its own hos
 		wait_for(function()
 			return vim.tbl_contains(vim.api.nvim_buf_get_lines(blank, 0, -1, false), "nested-handoff")
 		end)
-	]], { layout, replaces })
+	]],
+		{ layout, replaces }
+	)
 end
 
 T["create_term"]["a failed template provider cannot publish a command from its scheduled callback"] = MiniTest.new_set({
-	parametrize = { { "start", true }, { "prompt", true }, { "put", true }, { "start", false }, { "prompt", false }, { "put", false } },
+	parametrize = {
+		{ "start", true },
+		{ "prompt", true },
+		{ "put", true },
+		{ "start", false },
+		{ "prompt", false },
+		{ "put", false },
+	},
 })
 
-T["create_term"]["a failed template provider cannot publish a command from its scheduled callback"]["after the failure is reported"] = function(action, handled)
-	child.lua([[
+T["create_term"]["a failed template provider cannot publish a command from its scheduled callback"]["after the failure is reported"] = function(
+	action,
+	handled
+)
+	child.lua(
+		[[
 		local action, handled = ...
 		local terms = require("neoplane.terms")
 		local config = require("neoplane.config")
@@ -774,18 +849,28 @@ T["create_term"]["a failed template provider cannot publish a command from its s
 		assert(vim.deep_equal(reports, handled and { "provider failed after scheduling" } or {}), vim.inspect(reports))
 		assert(selected == 0 and not require("neoplane.terms.host").current())
 		assert(#terms.panel_history.filter(function() return true end) == 0)
-	]], { action, handled })
+	]],
+		{ action, handled }
+	)
 end
 
 T["create_term"]["rechecks the checkout before a committed launch starts"] = MiniTest.new_set({
 	parametrize = {
-		{ "picker", "removed" }, { "picker", "ready" }, { "picker", "in flight" }, { "picker", "in flight fails" },
-		{ "artifact", "in flight" }, { "artifact", "in flight fails" },
+		{ "picker", "removed" },
+		{ "picker", "ready" },
+		{ "picker", "in flight" },
+		{ "picker", "in flight fails" },
+		{ "artifact", "in flight" },
+		{ "artifact", "in flight fails" },
 	},
 })
 
-T["create_term"]["rechecks the checkout before a committed launch starts"]["using real Git worktrees"] = function(entry, mode)
-	child.lua([[
+T["create_term"]["rechecks the checkout before a committed launch starts"]["using real Git worktrees"] = function(
+	entry,
+	mode
+)
+	child.lua(
+		[[
 		local entry, mode = ...
 		local inflight = vim.startswith(mode, "in flight")
 		local fails = mode == "in flight fails"
@@ -874,7 +959,9 @@ T["create_term"]["rechecks the checkout before a committed launch starts"]["usin
 			return shown and vim.tbl_contains(vim.api.nvim_buf_get_lines(shown.bufnr, 0, -1, false), target)
 		end)
 		assert(#reports == 0)
-	]], { entry, mode })
+	]],
+		{ entry, mode }
+	)
 end
 
 T["create_term"]["shows processing during ordinary completion without changing outcomes or working callbacks"] = function()
@@ -1781,7 +1868,11 @@ for _, policy in ipairs({ "close", "keep", "keep_on_error", "restart" }) do
 		]=]):format(policy))
 
 		assert.same({
-			new_job = true, new_buffer = true, running = true, failures = {}, events = {},
+			new_job = true,
+			new_buffer = true,
+			running = true,
+			failures = {},
+			events = {},
 			new_exit = { { type = "status", value = "success", ended = true } },
 		}, child.lua_get("result"))
 	end
@@ -1843,10 +1934,13 @@ T["create_term"]["a kill from the final status after a cancelled automatic resta
 		vim.wait(100)
 		result = { failures = failures, statuses = of_types(events, { "status" }) }
 	]])
-	assert.same({ failures = { 7 }, statuses = {
-		{ type = "status", value = "failure", ended = false },
-		{ type = "status", value = "failure", ended = true },
-	} }, child.lua_get("result"))
+	assert.same({
+		failures = { 7 },
+		statuses = {
+			{ type = "status", value = "failure", ended = false },
+			{ type = "status", value = "failure", ended = true },
+		},
+	}, child.lua_get("result"))
 end
 
 for _, case in ipairs({
@@ -2203,7 +2297,10 @@ for _, mode in ipairs({ "direct", "prompt" }) do
 			result = { running = is_running(job), same_job = instance.terminal.job_id == job,
 				same_window = window == vim.api.nvim_get_current_win(), same_buffer = buffer == vim.api.nvim_get_current_buf() }
 		]])
-		assert.same({ running = true, same_job = true, same_window = true, same_buffer = true }, child.lua_get("result"))
+		assert.same(
+			{ running = true, same_job = true, same_window = true, same_buffer = true },
+			child.lua_get("result")
+		)
 	end
 end
 

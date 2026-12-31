@@ -167,8 +167,11 @@ T["redraws task panel processing independently of status"] = MiniTest.new_set({
 	parametrize = { { false }, { true } },
 })
 
-T["redraws task panel processing independently of status"]["while and after a completion callback"] = function(wait_for_status)
-	child.lua([[
+T["redraws task panel processing independently of status"]["while and after a completion callback"] = function(
+	wait_for_status
+)
+	child.lua(
+		[[
 		local wait_for_status = ...
 		add("misc/feat")
 		local dir = worktree("misc/feat")
@@ -200,7 +203,9 @@ T["redraws task panel processing independently of status"]["while and after a co
 		assert(vim.wait(3000, function() return saw_completion ~= nil end) and saw_completion, vim.inspect(lines()))
 		assert(vim.wait(1000, function() return shows("✔ ") end), vim.inspect(lines()))
 		assert(not terms.has_working())
-	]], { wait_for_status })
+	]],
+		{ wait_for_status }
+	)
 end
 
 T["lists the terms of a task worktree or directory under its row, unindented"] = function()

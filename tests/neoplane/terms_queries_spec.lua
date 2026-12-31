@@ -225,7 +225,8 @@ T["browse"] = MiniTest.new_set()
 for _, scenario in ipairs({ "no terminals", "no URLs", "detection disabled" }) do
 	T["browse"]["notifies when there are no URLs: " .. scenario] = function()
 		child.lua("scenario = " .. vim.inspect(scenario))
-		child.lua([[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+		child.lua(
+			[[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
 			package.loaded["neoplane.helpers.ensure_dir"] = { ensure_dir = function() end }
 			local root = vim.fn.tempname()
 			vim.fn.mkdir(root, "p")
@@ -253,8 +254,12 @@ for _, scenario in ipairs({ "no terminals", "no URLs", "detection disabled" }) d
 			terms.browse()
 			result = { notices = notices, selections = selections }
 			vim.fn.delete(root, "rf")
-		]])
-		assert.same({ notices = { { "No terminal URLs found", vim.log.levels.INFO } }, selections = 0 }, child.lua_get("result"))
+		]]
+		)
+		assert.same(
+			{ notices = { { "No terminal URLs found", vim.log.levels.INFO } }, selections = 0 },
+			child.lua_get("result")
+		)
 	end
 end
 

@@ -39,10 +39,16 @@ local T = MiniTest.new_set({
 })
 
 T["toggle_step_approval edits the current Markdown buffer without prompting"] = MiniTest.new_set({
-	parametrize = { { "", true }, { "approved: true", false }, { "approved: false", true }, { 'approved: "true"', true } },
+	parametrize = {
+		{ "", true },
+		{ "approved: true", false },
+		{ "approved: false", true },
+		{ 'approved: "true"', true },
+	},
 }, {
 	test = function(field, expected)
-		child.lua([[
+		child.lua(
+			[[
 			local field, expected = ...
 			local dir = vim.fs.joinpath(artifacts, "proj", "misc", "a")
 			local task = write(vim.fs.joinpath(dir, "task.md"), { "task" })
@@ -59,7 +65,9 @@ T["toggle_step_approval edits the current Markdown buffer without prompting"] = 
 			assert(data.approved == expected and data.status == "ready", vim.inspect(data))
 			assert(vim.deep_equal(lines(source), original))
 			assert(vim.deep_equal(lines(task), { "task" }))
-		]], { field, expected })
+		]],
+			{ field, expected }
+		)
 	end,
 })
 
@@ -166,7 +174,8 @@ T["task helpers refuse standalone former flat artifacts without prompting"] = Mi
 	parametrize = { { "update_status" }, { "add_dependency" } },
 }, {
 	test = function(helper)
-		child.lua([[
+		child.lua(
+			[[
 			local action = frontmatter[...]
 			local plan = write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "old.task.md"), { "plan" })
 			vim.ui.select = function() error("Unexpected prompt") end
@@ -177,7 +186,9 @@ T["task helpers refuse standalone former flat artifacts without prompting"] = Mi
 			}))
 			assert(not vim.bo.modified)
 			assert(vim.deep_equal(lines(plan), { "plan" }))
-		]], { helper })
+		]],
+			{ helper }
+		)
 	end,
 })
 
@@ -193,7 +204,10 @@ T["add_dependency adds a dependency to the current task file"] = function()
 		frontmatter.add_dependency()
 		result = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 	]])
-	MiniTest.expect.equality(child.lua_get("result"), { "---", "dependencies:", "  - proj/misc/b/task.md", "---", "", "body" })
+	MiniTest.expect.equality(
+		child.lua_get("result"),
+		{ "---", "dependencies:", "  - proj/misc/b/task.md", "---", "", "body" }
+	)
 end
 
 T["add_dependency from an artifact updates only the sibling task file"] = function()

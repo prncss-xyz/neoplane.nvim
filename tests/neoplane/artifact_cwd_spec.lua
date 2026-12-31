@@ -321,7 +321,10 @@ T["commit messages of todo tasks use the type stored in their task file"] = func
 end
 
 for name, case in pairs({
-	["malformed elsewhere"] = { { "---", "approved: true", "title: a: b", "type: fix", "---", "task" }, "fix(stores): broken" },
+	["malformed elsewhere"] = {
+		{ "---", "approved: true", "title: a: b", "type: fix", "---", "task" },
+		"fix(stores): broken",
+	},
 	["unterminated"] = { { "---", "approved: true", "type: fix", "task" }, "feat(stores): broken" },
 }) do
 	T["a todo task with " .. name .. " frontmatter has a commit message but no sourced step"] = function()
@@ -838,7 +841,8 @@ T["nested artifacts keep checkout task lookup and cancellation at the owner dire
 	parametrize = { { "branch" }, { "source link" } },
 }, {
 	test = function(mode)
-		child.lua([[
+		child.lua(
+			[[
 			local mode = ...
 			local task = source("stores/fix provider store/task.md")
 			local notes = source("stores/fix provider store/notes/review.plan.md")
@@ -866,7 +870,9 @@ T["nested artifacts keep checkout task lookup and cancellation at the owner dire
 			}), vim.inspect(result))
 			local files = paths.artifact_files(repo)
 			assert(vim.tbl_contains(files, notes) and not vim.tbl_contains(files, child_task), vim.inspect(files))
-		]], { mode })
+		]],
+			{ mode }
+		)
 	end,
 })
 

@@ -325,8 +325,7 @@ local function finish_rebuild(id, next_watchers, next_files, candidates, context
 				candidate.present,
 				context.forked[candidate] == true
 			)
-			candidate.block_reasons =
-				require("neoplane.terms.artifacts.blocks").reasons(candidate.present)
+			candidate.block_reasons = require("neoplane.terms.artifacts.blocks").reasons(candidate.present)
 			candidate.blocked = #candidate.block_reasons > 0
 			candidate.dependency_blocked = false
 			candidate.logical_status = candidate.status

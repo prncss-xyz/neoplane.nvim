@@ -402,7 +402,8 @@ end
 
 for _, change in ipairs({ "source", "mode", "root", "filter", "close", "reopen" }) do
 	T["a check finishing after a change colors only titles still shown: " .. change] = function()
-		child.lua([[local change = ...
+		child.lua(
+			[[local change = ...
 			vim.cmd.cd(repository(projects .. "/sample/main", "main"))
 			save("sample/scope/nested/task.md")
 			save("sample/misc/alpha/task.md", approved)
@@ -459,7 +460,9 @@ for _, change in ipairs({ "source", "mode", "root", "filter", "close", "reopen" 
 				settle()
 				expect({ "alpha", "beta" })
 			end
-		]], { change })
+		]],
+			{ change }
+		)
 	end
 end
 
@@ -531,7 +534,8 @@ end
 
 for _, problem in ipairs({ "malformed", "scalar", "unreadable", "broken read", "inaccessible", "injected" }) do
 	T["a failing check leaves only its task ordinary and is reported once: " .. problem] = function()
-		child.lua([[local problem = ...
+		child.lua(
+			[[local problem = ...
 			vim.cmd.cd(repository(projects .. "/sample/main", "main"))
 			local task = save("sample/misc/alpha/task.md", approved)
 			local plan = save("sample/misc/alpha/plan.md", approved)
@@ -587,13 +591,16 @@ for _, problem in ipairs({ "malformed", "scalar", "unreadable", "broken read", "
 			refresh()
 			expect({ "alpha", "beta" })
 			assert(#notices == 1, vim.inspect(notices))
-		]], { problem })
+		]],
+			{ problem }
+		)
 	end
 end
 
 for _, reversed in ipairs({ false, true }) do
 	T["a step that cannot be checked does not hide an eligible one, in " .. (reversed and "reversed order" or "order")] = function()
-		child.lua([[local reversed = ...
+		child.lua(
+			[[local reversed = ...
 			table.insert(config.steps, 2, { name = "audit", source = "plan.md", command = "true" })
 			if reversed then
 				local steps = {}
@@ -640,13 +647,16 @@ for _, reversed in ipairs({ false, true }) do
 			expect({ "both", "sound" })
 			assert(#notices == 2 and notices[2]:find("sample/misc/sound: sentinel failure", 1, true)
 				and count("sample/misc/") == 1, vim.inspect(notices))
-		]], { reversed })
+		]],
+			{ reversed }
+		)
 	end
 end
 
 for _, problem in ipairs({ "missing", "exiting", "killed" }) do
 	T["a failing YAML command is reported and does not stick: " .. problem] = function()
-		child.lua([[local problem = ...
+		child.lua(
+			[[local problem = ...
 			package.preload.lyaml = function() error("not installed") end
 			package.loaded.lyaml, package.loaded["neoplane.yaml"] = nil, nil
 			vim.cmd.cd(repository(projects .. "/sample/main", "main"))
@@ -671,7 +681,9 @@ for _, problem in ipairs({ "missing", "exiting", "killed" }) do
 			refresh()
 			expect({ "alpha", "beta" })
 			assert(#notices == 1, vim.inspect(notices))
-		]], { problem })
+		]],
+			{ problem }
+		)
 	end
 end
 

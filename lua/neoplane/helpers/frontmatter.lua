@@ -63,7 +63,9 @@ function M.update(path, change, opts)
 			end
 		end
 	end
-	if bufnr and (vim.bo[bufnr].modified or (opts and opts.edit_current and bufnr == vim.api.nvim_get_current_buf())) then
+	if
+		bufnr and (vim.bo[bufnr].modified or (opts and opts.edit_current and bufnr == vim.api.nvim_get_current_buf()))
+	then
 		local frontmatter = yaml.read(bufnr)
 		change(frontmatter)
 		return yaml.write(bufnr, frontmatter)

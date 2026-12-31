@@ -243,8 +243,7 @@ local function create_from_selection(keys, status)
 	return child.lua_get("created"), child.lua_get("vim.api.nvim_buf_get_lines(0, 0, -1, false)")
 end
 
-local blockwise_dollar =
-	{ "<C-v>2j$", "cdefgh\ncdefghijklmnop\ncde", { "ab", "ab", "ab", "keep one", "keep two" } }
+local blockwise_dollar = { "<C-v>2j$", "cdefgh\ncdefghijklmnop\ncde", { "ab", "ab", "ab", "keep one", "keep two" } }
 
 T["creating a task from a blockwise $ selection deletes exactly the captured text"] = function()
 	local created, buffer = create_from_selection(blockwise_dollar[1])
@@ -873,10 +872,7 @@ T["mark_mergeable refuses a task without a worktree"] = function()
 		worktree = root .. "/projects/project/" .. require("neoplane.terms.artifacts.paths").source(task_file).branch
 	]])
 
-	assert.same(
-		{ "No worktree " .. child.lua_get("worktree") },
-		child.lua_get("messages")
-	)
+	assert.same({ "No worktree " .. child.lua_get("worktree") }, child.lua_get("messages"))
 end
 
 T["mark_mergeable writes the checkout head to mergeable.txt once confirmed"] = function()
@@ -1020,7 +1016,8 @@ end
 
 for _, route in ipairs({ "panel row", "current checkout" }) do
 	T["mark_mergeable from the " .. route .. " refuses a running apply rebase"] = function()
-		child.lua([[
+		child.lua(
+			[[
 			local route = ...
 			local root = vim.fn.tempname()
 			require("neoplane.config").dirs = { projects = root .. "/projects", artifacts = root .. "/artifacts" }
@@ -1068,7 +1065,9 @@ for _, route in ipairs({ "panel row", "current checkout" }) do
 			vim.fn.writefile({}, control .. "/finish")
 			local finished = job:wait(5000)
 			assert(finished.code == 0, finished.stderr)
-		]], { route })
+		]],
+			{ route }
+		)
 		assert.same({ errors = 1, asked = 0, written = 0 }, child.lua_get("result"))
 	end
 end
@@ -1113,10 +1112,12 @@ T["mark_mergeable refuses a repository directly under projects"] = function()
 		require("neoplane.helpers.prompt").mark_mergeable()
 	]])
 
-	assert.same(
-		{ { "Project sample is a repository directly under the projects directory; forking needs a branch directory", 4 } },
-		child.lua_get("notified")
-	)
+	assert.same({
+		{
+			"Project sample is a repository directly under the projects directory; forking needs a branch directory",
+			4,
+		},
+	}, child.lua_get("notified"))
 end
 
 local original_lines = { "earlier", "one two", "three four", "five", "later" }

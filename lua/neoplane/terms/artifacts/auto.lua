@@ -267,13 +267,15 @@ local function trigger(step, task, source, selection, lookup, first_variant, dis
 		if source_refused() then
 			return "refused"
 		end
-		return "skipped", nil, string.format(
-			"Auto step %s skipped for %s: expected one checkout, found %d%s",
-			step.name,
-			task.cwd,
-			#checkouts,
-			#checkouts > 0 and " (" .. table.concat(checkouts, ", ") .. ")" or ""
-		)
+		return "skipped",
+			nil,
+			string.format(
+				"Auto step %s skipped for %s: expected one checkout, found %d%s",
+				step.name,
+				task.cwd,
+				#checkouts,
+				#checkouts > 0 and " (" .. table.concat(checkouts, ", ") .. ")" or ""
+			)
 	end
 	local cwd = checkouts[1]
 	local commands = require("neoplane.terms.artifacts.commands")
@@ -470,7 +472,11 @@ local function check(tasks)
 							then
 								return "deferred"
 							end
-							if link_revision and link_revision ~= require("neoplane.terms.artifacts.paths").link_revision(task.project) then
+							if
+								link_revision
+								and link_revision
+									~= require("neoplane.terms.artifacts.paths").link_revision(task.project)
+							then
 								return "recheck"
 							end
 							if marker_revision and marker_revision ~= merge_queue.marker_revision() then
@@ -526,9 +532,8 @@ local function check(tasks)
 						local ok, result, retried_variant, warning
 						while current() do
 							local undispatched_variant
-							ok, result, undispatched_variant, warning = pcall(
-								trigger, step, task, source, selection, lookup, first_variant, variants, dispatch
-							)
+							ok, result, undispatched_variant, warning =
+								pcall(trigger, step, task, source, selection, lookup, first_variant, variants, dispatch)
 							if not ok or result ~= "retry_links" then
 								break
 							end
@@ -712,16 +717,19 @@ local function step_selector(attempted)
 			if not (attempted and attempted[presence_key(task, step)]) then
 				local selection = step.source ~= nil and lifecycle_source.select(step, task.path) or nil
 				local file = selection and selection.path or step.source == nil and task.path
-				if file and commands.is_enabled({
-					cwd = cwd,
-					file = file,
-					step = step,
-					variant = (step.variants or {})[1],
-					selection = selection,
-					current_branch = lookup.current_branch,
-					checkouts = lookup.checkouts,
-					blocks_writable = lookup.blocks_writable,
-				}) then
+				if
+					file
+					and commands.is_enabled({
+						cwd = cwd,
+						file = file,
+						step = step,
+						variant = (step.variants or {})[1],
+						selection = selection,
+						current_branch = lookup.current_branch,
+						checkouts = lookup.checkouts,
+						blocks_writable = lookup.blocks_writable,
+					})
+				then
 					return { step = step, file = file, selection = selection }
 				end
 			end
@@ -772,7 +780,10 @@ local function run(item, launch)
 		return commands.refuse({ name = item.step.name, auto_launch = launch }, reason)
 	end
 	if not item.cwd then
-		local ambiguity = "Expected at most one checkout for " .. item.file .. ", found " .. table.concat(item.checkouts, ", ")
+		local ambiguity = "Expected at most one checkout for "
+			.. item.file
+			.. ", found "
+			.. table.concat(item.checkouts, ", ")
 		if item.selection then
 			return commands.refuse({ name = item.step.name, auto_launch = launch }, ambiguity)
 		end
@@ -923,7 +934,13 @@ settle = function(launch, report)
 		launches[launch] = nil
 		return
 	end
-	if launch.terminal and not launch.started and not launch.failed and not launch.cancelled and not launch.unavailable then
+	if
+		launch.terminal
+		and not launch.started
+		and not launch.failed
+		and not launch.cancelled
+		and not launch.unavailable
+	then
 		fail(launch, "no terminal started", report)
 	end
 	if launch.started or launch.failed or launch.cancelled or launch.unavailable then

@@ -391,7 +391,8 @@ function M.link_values(checkout, branch)
 	end
 	local root = M.project_artifacts(project)
 	local pattern = "\\.neoterm-artifact(s|-source)$"
-	local output, code = discovery.system({ "git", "-C", checkout, "config", "--local", "--null", "--get-regexp", pattern })
+	local output, code =
+		discovery.system({ "git", "-C", checkout, "config", "--local", "--null", "--get-regexp", pattern })
 	if code ~= 0 then
 		return {}, {}
 	end

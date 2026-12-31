@@ -9,7 +9,13 @@ end
 ---@return fun(prompt: string?, callback: fun(contents: string))
 local function input_term(cwd, actions, deferred_submit)
 	return function(prompt, callback)
-		require("neoplane.terms").input({ prompt = prompt or "Task", cwd = cwd, on_submit = callback, actions = actions, deferred_submit = deferred_submit })
+		require("neoplane.terms").input({
+			prompt = prompt or "Task",
+			cwd = cwd,
+			on_submit = callback,
+			actions = actions,
+			deferred_submit = deferred_submit,
+		})
 	end
 end
 
@@ -58,51 +64,58 @@ function M.create_task(remove, directory, project_root, status)
 		local root = project_root or artifact_cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
 
 		local function get_task(target)
-			input(task_title(prompt, target), function(contents, delete_selection, finish)
-				local submitted_target = target
-				if remove and delete_selection == true then
-					delete_selection = require("neoplane.prompts").track_last_selection()
-				end
-				local function create(selected_status)
-					local on_finish = finish
-					if remove and delete_selection then
-						on_finish = function(success)
-							if success then
-								delete_selection()
+			input(
+				task_title(prompt, target),
+				function(contents, delete_selection, finish)
+					local submitted_target = target
+					if remove and delete_selection == true then
+						delete_selection = require("neoplane.prompts").track_last_selection()
+					end
+					local function create(selected_status)
+						local on_finish = finish
+						if remove and delete_selection then
+							on_finish = function(success)
+								if success then
+									delete_selection()
+								end
+								if finish then
+									finish(success)
+								end
 							end
-							if finish then finish(success) end
 						end
+						harness.create_task(contents, submitted_target, selected_status, on_finish)
 					end
-					harness.create_task(contents, submitted_target, selected_status, on_finish)
-				end
-				if status then
-					return create(status)
-				end
-				local frontmatter = require("neoplane.helpers.frontmatter")
-				vim.ui.select(frontmatter.statuses(), { prompt = "Select task status" }, function(selected_status)
-					if selected_status == nil then
-						if finish then
-							notify_not_created()
-							finish(false)
+					if status then
+						return create(status)
+					end
+					local frontmatter = require("neoplane.helpers.frontmatter")
+					vim.ui.select(frontmatter.statuses(), { prompt = "Select task status" }, function(selected_status)
+						if selected_status == nil then
+							if finish then
+								notify_not_created()
+								finish(false)
+							end
+							return
 						end
-						return
-					end
-					create(selected_status)
-				end)
-			end, input_term(task_cwd(target), {
-				["<C-s>"] = function(set_prompt)
-					local paths = require("neoplane.terms.artifacts.paths")
-					local project = assert(paths.artifact_project(target))
-					local project_dir = paths.project_artifacts(project)
-					paths.select_scope(project, function(scope)
-						local relative = assert(vim.fs.relpath(project_dir, target))
-						local parts = vim.split(relative, "/", { plain = true, trimempty = true })
-						parts[1] = scope
-						target = vim.fs.joinpath(project_dir, unpack(parts))
-						set_prompt(task_title(prompt, target))
+						create(selected_status)
 					end)
 				end,
-			}, true), notify_not_created)
+				input_term(task_cwd(target), {
+					["<C-s>"] = function(set_prompt)
+						local paths = require("neoplane.terms.artifacts.paths")
+						local project = assert(paths.artifact_project(target))
+						local project_dir = paths.project_artifacts(project)
+						paths.select_scope(project, function(scope)
+							local relative = assert(vim.fs.relpath(project_dir, target))
+							local parts = vim.split(relative, "/", { plain = true, trimempty = true })
+							parts[1] = scope
+							target = vim.fs.joinpath(project_dir, unpack(parts))
+							set_prompt(task_title(prompt, target))
+						end)
+					end,
+				}, true),
+				notify_not_created
+			)
 		end
 
 		if directory then

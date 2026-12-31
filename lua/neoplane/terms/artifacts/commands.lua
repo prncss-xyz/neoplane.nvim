@@ -410,7 +410,10 @@ function M.for_file(opts)
 		local step, source, task, selection = available_step(configured_step, ctx, opts.selection)
 		if step then
 			for index, variant in ipairs(step.variants or { false }) do
-				if index >= (opts.first_variant or 1) and not (opts.dispatched_variants and opts.dispatched_variants[index]) then
+				if
+					index >= (opts.first_variant or 1)
+					and not (opts.dispatched_variants and opts.dispatched_variants[index])
+				then
 					local item
 					if selection then
 						local ok, built = pcall(definition, step, source, ctx.cwd, variant or nil)
@@ -600,7 +603,11 @@ local function source_refusal(definition, claim)
 	if definition.lifecycle_task and not paths.task_exists(definition.lifecycle_task) then
 		return "new lifecycle runs require a directory task"
 	end
-	if definition.task_path and definition.step_source and paths.task_owner(definition.step_source) ~= definition.task_path then
+	if
+		definition.task_path
+		and definition.step_source
+		and paths.task_owner(definition.step_source) ~= definition.task_path
+	then
 		return "the owning task changed"
 	end
 end
@@ -618,7 +625,11 @@ local function run_ready(definition, forking, confirmed, preparation, on_handoff
 	if preparation then
 		local selection = definition.source_selection
 		local reason, committed = lifecycle_source.record(
-			selection, preparation.claim, definition.step_label, definition.presence_lock, cancelled
+			selection,
+			preparation.claim,
+			definition.step_label,
+			definition.presence_lock,
+			cancelled
 		)
 		if reason then
 			return M.refuse(definition, reason, forking)
@@ -700,7 +711,9 @@ local function run(definition, terminal, confirmed)
 		end
 		preparation = { claim = claim, release = release }
 	end
-	if definition.refusal or not definition.checkout_project
+	if
+		definition.refusal
+		or not definition.checkout_project
 		or not terminal and definition.tag == nil and definition.on_success == nil
 	then
 		if not preparation then
@@ -732,13 +745,15 @@ local function run(definition, terminal, confirmed)
 		return
 	end
 	local checking = true
-	local on_failure = definition.on_failure and function(code, reason)
-		if not checking then
-			error(reason, 0)
-		end
-		checking = false
-		definition.on_failure(code, reason)
-	end or nil
+	local on_failure = definition.on_failure
+			and function(code, reason)
+				if not checking then
+					error(reason, 0)
+				end
+				checking = false
+				definition.on_failure(code, reason)
+			end
+		or nil
 	local function refuse_stale_source()
 		local stale = source_refusal(definition, preparation and preparation.claim)
 		if stale then
@@ -776,17 +791,14 @@ local function run(definition, terminal, confirmed)
 		definition.cwd = definition.checkout_branch
 				and paths.checkout(definition.checkout_project, definition.checkout_branch)
 			or checkout
-		require("neoplane.git").ensure_worktree(
-			definition.cwd,
-			function(ok)
-				if selection then
-					return text_lock.run(function()
-						finish_preparation(ok)
-					end)
-				end
-				return finish_preparation(ok)
+		require("neoplane.git").ensure_worktree(definition.cwd, function(ok)
+			if selection then
+				return text_lock.run(function()
+					finish_preparation(ok)
+				end)
 			end
-		)
+			return finish_preparation(ok)
+		end)
 	end, on_failure)
 	start_guard.wrap(forking, function()
 		if not forking.finished then
@@ -799,7 +811,9 @@ function M.run(definition)
 	local terminal = M.has_terminal(definition)
 	if terminal and definition.confirm == true and not definition.auto_launch and not definition.refusal then
 		if definition.source_selection and text_lock.is_locked() then
-			return text_lock.schedule(function() M.run(definition) end)
+			return text_lock.schedule(function()
+				M.run(definition)
+			end)
 		end
 		local reason = source_refusal(definition)
 		if reason then

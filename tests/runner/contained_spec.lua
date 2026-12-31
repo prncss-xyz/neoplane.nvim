@@ -390,51 +390,55 @@ T["one explicit spec runs directly whatever the number of workers"] = function()
 	assert(vim.uv.fs_stat(root .. "/.tests/runs") == nil)
 end
 
-contained_case("selected specs start in path order and fill free slots up to the limit", function(limit, workers, full_suite)
-	local names = {}
-	for index = 1, limit + 2 do
-		names[index] = string.char(("a"):byte() + index - 1)
-	end
-	local body = append_line("events", "<name> started")
-		.. wait_until('vim.uv.fs_stat("release-<name>")')
-		.. append_line("events", "<name> completed")
-	local specs = vim.iter(names)
-		:rev()
-		:map(function(name)
-			return spec(name, (body:gsub("<name>", name)))
-		end)
-		:totable()
-	local function wait_for_events(count)
-		wait_for("events", count.started * #"a started\n" + count.completed * #"a completed\n")
-	end
+contained_case(
+	"selected specs start in path order and fill free slots up to the limit",
+	function(limit, workers, full_suite)
+		local names = {}
+		for index = 1, limit + 2 do
+			names[index] = string.char(("a"):byte() + index - 1)
+		end
+		local body = append_line("events", "<name> started")
+			.. wait_until('vim.uv.fs_stat("release-<name>")')
+			.. append_line("events", "<name> completed")
+		local specs = vim.iter(names)
+			:rev()
+			:map(function(name)
+				return spec(name, (body:gsub("<name>", name)))
+			end)
+			:totable()
+		local function wait_for_events(count)
+			wait_for("events", count.started * #"a started\n" + count.completed * #"a completed\n")
+		end
 
-	local process = start(workers, full_suite and {} or specs)
-	wait_for_events({ started = limit, completed = 0 })
-	vim.uv.sleep(300)
-	local events = vim.fn.readfile(root .. "/events")
-	table.sort(events)
-	local expected = vim.iter(names)
-		:take(limit)
-		:map(function(name)
-			return name .. " started"
-		end)
-		:totable()
-	assert.same(expected, events)
+		local process = start(workers, full_suite and {} or specs)
+		wait_for_events({ started = limit, completed = 0 })
+		vim.uv.sleep(300)
+		local events = vim.fn.readfile(root .. "/events")
+		table.sort(events)
+		local expected = vim.iter(names)
+			:take(limit)
+			:map(function(name)
+				return name .. " started"
+			end)
+			:totable()
+		assert.same(expected, events)
 
-	for index = limit, limit + 1 do
-		write("release-" .. names[index], "")
-		wait_for_events({ started = index + 1, completed = index - limit + 1 })
-		vim.list_extend(expected, { names[index] .. " completed", names[index + 1] .. " started" })
-	end
-	assert.same(vim.list_slice(expected, limit + 1), vim.list_slice(vim.fn.readfile(root .. "/events"), limit + 1))
+		for index = limit, limit + 1 do
+			write("release-" .. names[index], "")
+			wait_for_events({ started = index + 1, completed = index - limit + 1 })
+			vim.list_extend(expected, { names[index] .. " completed", names[index + 1] .. " started" })
+		end
+		assert.same(vim.list_slice(expected, limit + 1), vim.list_slice(vim.fn.readfile(root .. "/events"), limit + 1))
 
-	for _, name in ipairs(names) do
-		write("release-" .. name, "")
-	end
-	local code, output = finish(process)
-	assert(code == 0, output)
-	includes(output, limit + 2 .. " spec files passed, 0 failed")
-end, { { 1, "1" }, { 8, "8" }, { 4, "", false }, { 4, "", true } })
+		for _, name in ipairs(names) do
+			write("release-" .. name, "")
+		end
+		local code, output = finish(process)
+		assert(code == 0, output)
+		includes(output, limit + 2 .. " spec files passed, 0 failed")
+	end,
+	{ { 1, "1" }, { 8, "8" }, { 4, "", false }, { 4, "", true } }
+)
 
 contained_case("measured slow specs start first, then unlisted paths in path order", function()
 	local slowest = spec("neoplane/terms_end_starting", append_line("ran", "slowest"))

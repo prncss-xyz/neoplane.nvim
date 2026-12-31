@@ -113,7 +113,9 @@ local function approved(selection, claim, guard)
 		local ok, metadata = pcall(require("neoplane.yaml").read_lines, lines)
 		if not ok or type(metadata) ~= "table" then
 			local problem = ok and "it is not a mapping" or vim.trim(tostring(metadata))
-			return nil, "the source has invalid frontmatter", "cannot parse the frontmatter of " .. selection.path .. ": " .. problem
+			return nil,
+				"the source has invalid frontmatter",
+				"cannot parse the frontmatter of " .. selection.path .. ": " .. problem
 		end
 		document = { text = text, bom = bom, lines = lines, metadata = metadata }
 		documents[selection.identity] = document

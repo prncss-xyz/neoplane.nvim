@@ -171,7 +171,9 @@ function M.create(opts, send)
 			set_editing_blocked(true)
 		end
 		text_lock.schedule(function()
-			if ended then return end
+			if ended then
+				return
+			end
 			if not opts.deferred_submit then
 				ended = true
 				teardown()
@@ -185,7 +187,9 @@ function M.create(opts, send)
 				end
 				settled = true
 				text_lock.run(function()
-					if ended then return end
+					if ended then
+						return
+					end
 					if success then
 						ended = true
 						teardown()

@@ -140,7 +140,8 @@ T["clone and project share an overlapping acquisition"] = MiniTest.new_set({
 	parametrize = { { true, true }, { false, true }, { true, false }, { false, false } },
 }, {
 	test = function(clone_first, succeeds)
-		child.lua([=[
+		child.lua(
+			[=[
 			local clone_first, succeeds = ...
 			upstream, holding, answer = succeeds and "main" or nil, "gh repo view", "sample"
 			local shown = {}
@@ -159,7 +160,9 @@ T["clone and project share an overlapping acquisition"] = MiniTest.new_set({
 			assert(#shown == (succeeds and 1 or 0), vim.inspect(shown))
 			assert(count("gh repo clone") == (succeeds and 1 or 0), vim.inspect(calls))
 			assert(#notifications == (succeeds and 0 or 1), vim.inspect(notifications))
-		]=], { clone_first, succeeds })
+		]=],
+			{ clone_first, succeeds }
+		)
 	end,
 })
 
@@ -167,7 +170,8 @@ T["divergent overlapping repositories fail the later request"] = MiniTest.new_se
 	parametrize = { { true }, { false } },
 }, {
 	test = function(clone_first)
-		child.lua([=[
+		child.lua(
+			[=[
 			local clone_first = ...
 			vim.fn.writefile({ "---", "remote: other/sample", "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
 			upstream, holding, answer = "main", "gh repo view", "me/sample"
@@ -187,7 +191,9 @@ T["divergent overlapping repositories fail the later request"] = MiniTest.new_se
 			assert((results.project[1] == nil) == clone_first, vim.inspect(results))
 			assert(#shown == (clone_first and 1 or 0), vim.inspect(shown))
 			assert(count("gh repo clone") == 1, vim.inspect(calls))
-		]=], { clone_first })
+		]=],
+			{ clone_first }
+		)
 	end,
 })
 
@@ -214,12 +220,17 @@ end
 
 T["a worktree joining a clone checks its repository and shares its outcome"] = MiniTest.new_set({
 	parametrize = {
-		{ "gh repo clone", true, true }, { "gh repo clone", true, false }, { "gh repo clone", false, true },
-		{ " push ", true, true }, { " push ", true, false }, { " push ", false, true },
+		{ "gh repo clone", true, true },
+		{ "gh repo clone", true, false },
+		{ "gh repo clone", false, true },
+		{ " push ", true, true },
+		{ " push ", true, false },
+		{ " push ", false, true },
 	},
 }, {
 	test = function(phase, matches, succeeds)
-		child.lua([=[
+		child.lua(
+			[=[
 			local phase, matches, succeeds = ...
 			local remote = matches and "me/sample" or "other/sample"
 			vim.fn.writefile({ "---", "remote: " .. remote, "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
@@ -243,7 +254,9 @@ T["a worktree joining a clone checks its repository and shares its outcome"] = M
 			assert(#shown == (succeeds and 1 or 0), vim.inspect(shown))
 			assert(#notifications == ((not matches or not succeeds) and 1 or 0), vim.inspect(notifications))
 			assert(count("gh repo view") == 1 and count("gh repo clone") == 1, vim.inspect(calls))
-		]=], { phase, matches, succeeds })
+		]=],
+			{ phase, matches, succeeds }
+		)
 	end,
 })
 
@@ -267,7 +280,8 @@ T["concurrent starts all fail with the shared attempt"] = MiniTest.new_set({
 	parametrize = { { "gh repo view" }, { "gh repo clone" }, { " push " } },
 }, {
 	test = function(command)
-		child.lua([=[
+		child.lua(
+			[=[
 			upstream, failing = "", ...
 			start("project", "ensure_project", "sample")
 			start("default", "ensure_worktree", vim.fs.joinpath(projects, "sample", "main"))
@@ -278,7 +292,9 @@ T["concurrent starts all fail with the shared attempt"] = MiniTest.new_set({
 			assert(count("gh repo view") == 1, vim.inspect(calls))
 			assert(#notifications == 1, vim.inspect(notifications))
 			assert(count("worktree add") == 0, vim.inspect(calls))
-		]=], { command })
+		]=],
+			{ command }
+		)
 	end,
 })
 
@@ -430,7 +446,8 @@ end
 
 T["a raising callback leaves no start waiting"] = MiniTest.new_set({ parametrize = { { 1 }, { 2 } } }, {
 	test = function(raising)
-		child.lua([=[
+		child.lua(
+			[=[
 			local raising = ...
 			upstream = "main"
 			local reached = {}
@@ -443,7 +460,9 @@ T["a raising callback leaves no start waiting"] = MiniTest.new_set({ parametrize
 			assert(vim.wait(1000, function() return vim.tbl_count(reached) == 3 end), vim.inspect(reached))
 			assert(vim.v.errmsg:find("raised by a callback", 1, true), vim.v.errmsg)
 			assert(count("gh repo clone") == 1, vim.inspect(calls))
-		]=], { raising })
+		]=],
+			{ raising }
+		)
 	end,
 })
 
@@ -625,7 +644,8 @@ T.remove_clean_worktree["resolves both spellings of an artifact under a symlinke
 	parametrize = { { "configured" }, { "real" } },
 }, {
 	test = function(spelling)
-		child.lua([[
+		child.lua(
+			[[
 			local spelling = ...
 			local holding_artifacts = vim.fn.tempname()
 			git_cli(main, "worktree", "add", "-qb", "holding-artifacts", holding_artifacts)
@@ -641,7 +661,9 @@ T.remove_clean_worktree["resolves both spellings of an artifact under a symlinke
 			remove(spelling == "real" and real_root .. relative or source)
 			await_removal(worktree)
 			assert(vim.fn.filereadable(real_root .. relative) == 1)
-		]], { spelling })
+		]],
+			{ spelling }
+		)
 	end,
 })
 
@@ -664,13 +686,24 @@ end
 
 T.remove_clean_worktree["leaves unverifiable and non-removable checkouts untouched"] = MiniTest.new_set({
 	parametrize = {
-		{ "unstaged" }, { "staged" }, { "hidden untracked" }, { "unique commits" }, { "missing default" },
-		{ "unsaved" }, { "main" }, { "linked default" }, { "locked" }, { "assume unchanged" },
-		{ "skip worktree" }, { "populated submodule" }, { "outside Git" },
+		{ "unstaged" },
+		{ "staged" },
+		{ "hidden untracked" },
+		{ "unique commits" },
+		{ "missing default" },
+		{ "unsaved" },
+		{ "main" },
+		{ "linked default" },
+		{ "locked" },
+		{ "assume unchanged" },
+		{ "skip worktree" },
+		{ "populated submodule" },
+		{ "outside Git" },
 	},
 }, {
 	test = function(reason)
-		child.lua([[
+		child.lua(
+			[[
 			local reason = ...
 			local path = worktree
 			local file = worktree .. "/deep/tracked.txt"
@@ -719,7 +752,9 @@ T.remove_clean_worktree["leaves unverifiable and non-removable checkouts untouch
 			assert_kept(path)
 			assert(vim.fn.getcwd() == cwd and vim.api.nvim_get_current_buf() == bufnr)
 			if reason == "unsaved" then assert(vim.bo[bufnr].modified) end
-		]], { reason })
+		]],
+			{ reason }
+		)
 	end,
 })
 
@@ -727,7 +762,8 @@ T.remove_clean_worktree["keeps an unsaved buffer under a worktree alias, includi
 	parametrize = { { "deep/tracked.txt" }, { "new/directory/draft.txt" } },
 }, {
 	test = function(relative)
-		child.lua([[
+		child.lua(
+			[[
 			local relative = ...
 			local alias = vim.fn.tempname()
 			vim.fn.mkdir(alias, "p")
@@ -745,7 +781,9 @@ T.remove_clean_worktree["keeps an unsaved buffer under a worktree alias, includi
 			assert_kept(worktree)
 			assert(vim.api.nvim_get_current_buf() == buffer and vim.bo[buffer].modified)
 			assert(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)[1] == "keep my changes")
-		]], { relative })
+		]],
+			{ relative }
+		)
 	end,
 })
 
@@ -820,12 +858,18 @@ end
 
 T.remove_clean_worktree["keeps a clean checkout with a pending Git operation"] = MiniTest.new_set({
 	parametrize = {
-		{ "merge" }, { "cherry-pick" }, { "revert" }, { "cherry-pick sequence" }, { "revert sequence" }, { "am" },
+		{ "merge" },
+		{ "cherry-pick" },
+		{ "revert" },
+		{ "cherry-pick sequence" },
+		{ "revert sequence" },
+		{ "am" },
 		{ "bisect" },
 	},
 }, {
 	test = function(operation)
-		child.lua([[
+		child.lua(
+			[[
 			local operation = ...
 			local function stops(code, ...)
 				local result = real_system({ "git", "-C", worktree, "-c", "user.name=test", "-c", "user.email=test@example.test", ... }):wait()
@@ -902,18 +946,26 @@ T.remove_clean_worktree["keeps a clean checkout with a pending Git operation"] =
 				git_cli(worktree, "bisect", "reset")
 				assert(git_cli(worktree, "branch", "--show-current") == "topic")
 			end
-		]], { operation })
+		]],
+			{ operation }
+		)
 	end,
 })
 
-T.remove_clean_worktree["rechecks commits, index flags and linked checkout protections after vacating events"] = MiniTest.new_set({
-	parametrize = {
-		{ "DirChanged", "unique commit" }, { "BufEnter", "unique commit" }, { "DirChanged", "hidden tracked edit" },
-		{ "DirChanged", "lock" }, { "DirChanged", "default branch" },
+T.remove_clean_worktree["rechecks commits, index flags and linked checkout protections after vacating events"] = MiniTest.new_set(
+	{
+		parametrize = {
+			{ "DirChanged", "unique commit" },
+			{ "BufEnter", "unique commit" },
+			{ "DirChanged", "hidden tracked edit" },
+			{ "DirChanged", "lock" },
+			{ "DirChanged", "default branch" },
+		},
 	},
-}, {
-	test = function(event, change)
-		child.lua([[
+	{
+		test = function(event, change)
+			child.lua(
+				[[
 			local event, change = ...
 			if event == "DirChanged" then
 				vim.cmd.cd(vim.fn.fnameescape(worktree))
@@ -947,9 +999,12 @@ T.remove_clean_worktree["rechecks commits, index flags and linked checkout prote
 				assert(git_cli(worktree, "branch", "--show-current") == "main")
 			end
 			assert(vim.uv.fs_stat(worktree) and #successes == 0 and #notifications == 0 and #prompts == 0)
-		]], { event, change })
-	end,
-})
+		]],
+				{ event, change }
+			)
+		end,
+	}
+)
 
 T.remove_clean_worktree["keeps a merge started by DirChanged while vacating"] = function()
 	child.lua([[
@@ -1029,11 +1084,14 @@ T.remove_clean_worktree["keeps a new unsaved buffer created when entering the re
 	]])
 end
 
-T.remove_clean_worktree["keeps a clean worktree buffer reopened when entering the replacement buffer"] = MiniTest.new_set({
-	parametrize = { { "loaded" }, { "aliased" }, { "unloaded" } },
-}, {
-	test = function(kind)
-		child.lua([[
+T.remove_clean_worktree["keeps a clean worktree buffer reopened when entering the replacement buffer"] = MiniTest.new_set(
+	{
+		parametrize = { { "loaded" }, { "aliased" }, { "unloaded" } },
+	},
+	{
+		test = function(kind)
+			child.lua(
+				[[
 			local kind = ...
 			local checkout = worktree
 			if kind == "aliased" then
@@ -1060,15 +1118,19 @@ T.remove_clean_worktree["keeps a clean worktree buffer reopened when entering th
 			assert(vim.api.nvim_buf_is_loaded(reopened) == (kind ~= "unloaded"))
 			assert(git_cli(worktree, "status", "--porcelain") == "")
 			assert(#successes == 0 and #notifications == 0 and #prompts == 0)
-		]], { kind })
-	end,
-})
+		]],
+				{ kind }
+			)
+		end,
+	}
+)
 
 T.remove_clean_worktree["keeps a checkout used as a cwd when entering the replacement buffer"] = MiniTest.new_set({
 	parametrize = { { "cd" }, { "tcd" }, { "lcd" } },
 }, {
 	test = function(scope)
-		child.lua([[
+		child.lua(
+			[[
 			local scope = ...
 			local outside = vim.fn.getcwd()
 			show_unmodifiable_panel()
@@ -1084,7 +1146,9 @@ T.remove_clean_worktree["keeps a checkout used as a cwd when entering the replac
 			local cwd = scope == "cd" and vim.fn.getcwd(-1, -1) or scope == "tcd" and vim.fn.getcwd(-1, 0) or vim.fn.getcwd()
 			assert(cwd == worktree)
 			assert(vim.uv.fs_stat(worktree) and #successes == 0 and #notifications == 0 and #prompts == 0)
-		]], { scope })
+		]],
+			{ scope }
+		)
 	end,
 })
 

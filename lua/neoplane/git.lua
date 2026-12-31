@@ -631,7 +631,9 @@ local function move_out_and_close(worktree_path, contains_path)
 		return false
 	end
 	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-		if (not contains_path or vim.api.nvim_buf_is_valid(bufnr)) and belongs_to(bufnr, worktree_path, contains_path) then
+		if
+			(not contains_path or vim.api.nvim_buf_is_valid(bufnr)) and belongs_to(bufnr, worktree_path, contains_path)
+		then
 			if contains_path then
 				if vim.bo[bufnr].modified then
 					return false
@@ -779,7 +781,9 @@ local function removable_checkout(worktree_path)
 		if index > 1 and fields[1] == "worktree " .. worktree_path then
 			for _, field in ipairs(fields) do
 				local branch = field:match("^branch refs/heads/(.+)$")
-				if vim.startswith(field, "locked") or (branch and vim.tbl_contains(config.default_branches, branch)) then
+				if
+					vim.startswith(field, "locked") or (branch and vim.tbl_contains(config.default_branches, branch))
+				then
 					return false
 				end
 			end
@@ -799,7 +803,14 @@ local function idle_checkout(worktree_path)
 	end
 	git_dir = git_dir:sub(1, -2)
 	-- A cherry-pick or revert sequence can still be pending after one step is committed by hand.
-	for _, marker in ipairs({ "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "sequencer", "rebase-apply" }) do
+	for _, marker in ipairs({
+		"MERGE_HEAD",
+		"CHERRY_PICK_HEAD",
+		"REVERT_HEAD",
+		"BISECT_START",
+		"sequencer",
+		"rebase-apply",
+	}) do
 		local _, _, errname = vim.uv.fs_lstat(vim.fs.joinpath(git_dir, marker))
 		if errname ~= "ENOENT" then
 			return false
@@ -841,7 +852,12 @@ local function eligible_for_removal(worktree_path, contains_path)
 	end
 	local status = removal_output(
 		worktree_path,
-		"-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"
+		"-c",
+		"core.fsmonitor=false",
+		"status",
+		"--porcelain",
+		"--untracked-files=all",
+		"--ignore-submodules=none"
 	)
 	return status == "" and #unsaved_buffers(worktree_path, contains_path) == 0
 end
@@ -890,18 +906,30 @@ function M.remove_clean_worktree(path, on_success)
 	local function contains_path(candidate)
 		return worktree_contains(worktree_path, candidate)
 	end
-	if not eligible_for_removal(worktree_path, contains_path) or not vacate_worktree(worktree_path, nil, contains_path) then
+	if
+		not eligible_for_removal(worktree_path, contains_path) or not vacate_worktree(worktree_path, nil, contains_path)
+	then
 		return
 	end
 	replace_unmodifiable_buffer()
-	if not eligible_for_removal(worktree_path, contains_path) or not checkout_is_vacated(worktree_path, contains_path) then
+	if
+		not eligible_for_removal(worktree_path, contains_path) or not checkout_is_vacated(worktree_path, contains_path)
+	then
 		return
 	end
 	-- Git's final check must also see untracked files even when the user's status configuration hides them.
 	remove_vacated_worktree(worktree_path, on_success, {
-		"git", "-C", worktree_path,
-		"-c", "status.showUntrackedFiles=all", "-c", "core.fsmonitor=false",
-		"worktree", "remove", "--", worktree_path,
+		"git",
+		"-C",
+		worktree_path,
+		"-c",
+		"status.showUntrackedFiles=all",
+		"-c",
+		"core.fsmonitor=false",
+		"worktree",
+		"remove",
+		"--",
+		worktree_path,
 	})
 end
 
@@ -930,7 +958,14 @@ function M.remove_current_worktree(on_success, skip_confirmation)
 			do
 				local default = M.default_branch_ref(worktree_path)
 				if default then
-					local commits = vim.fn.system({ "git", "-C", worktree_path, "rev-list", "--count", "refs/heads/" .. default .. "..HEAD" })
+					local commits = vim.fn.system({
+						"git",
+						"-C",
+						worktree_path,
+						"rev-list",
+						"--count",
+						"refs/heads/" .. default .. "..HEAD",
+					})
 					if vim.v.shell_error == 0 and vim.trim(commits) == "0" then
 						M.remove_worktree(worktree_path, on_success, dirty)
 						return
@@ -1095,7 +1130,8 @@ end
 ---@return string|nil
 function M.default_branch_ref(cwd)
 	for _, branch in ipairs(config.default_branches) do
-		local _, code = discovery.system({ "git", "-C", cwd, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
+		local _, code =
+			discovery.system({ "git", "-C", cwd, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
 		if code == 0 then
 			return branch
 		end

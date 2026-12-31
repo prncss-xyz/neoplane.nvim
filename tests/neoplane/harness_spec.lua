@@ -114,7 +114,10 @@ T["picker offers nothing deeper than a scope"] = function()
 		harness.select_artifact_directory(root .. "/projects", function() end)
 	]])
 	local artifacts = child.lua_get("artifacts")
-	assert.same({ artifacts .. "/orphan/misc", artifacts .. "/other/misc", artifacts .. "/other/scope" }, child.lua_get("offered"))
+	assert.same(
+		{ artifacts .. "/orphan/misc", artifacts .. "/other/misc", artifacts .. "/other/scope" },
+		child.lua_get("offered")
+	)
 end
 
 T["picker offers the scopes of the checkout's task folders first"] = function()
@@ -232,13 +235,20 @@ end
 
 for _, case in ipairs({
 	{ "pi", { "pi", "--print", "--no-session" }, "/skill:create-task-from-input" },
-	{ "claude", { "claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools", "Bash", "--add-dir" },
-		"/create-task-from-input" },
-	{ "codex", { "codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "--add-dir" },
-		"$create-task-from-input" },
+	{
+		"claude",
+		{ "claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools", "Bash", "--add-dir" },
+		"/create-task-from-input",
+	},
+	{
+		"codex",
+		{ "codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "--add-dir" },
+		"$create-task-from-input",
+	},
 }) do
 	T[case[1] .. " invokes the default skill from an existing artifacts-only directory"] = function()
-		child.lua([[
+		child.lua(
+			[[
 			local name, expected, skill = ...
 			capture_process()
 			config.agents = { { name = name } }
@@ -256,7 +266,9 @@ for _, case in ipairs({
 			calls[1].complete({ code = 0, stdout = "Ready to implement" })
 			wait_for(function() return done[1] ~= nil end)
 			assert(done[1] and messages[#messages][1]:find("orphan/scope not created/layout/task.md", 1, true))
-		]], case)
+		]],
+			case
+		)
 	end
 end
 

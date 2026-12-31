@@ -516,9 +516,7 @@ T["start"]["ignores late resumes of a start that raised"] = MiniTest.new_set({
 	parametrize = { { false }, { true } },
 })
 
-T["start"]["ignores late resumes of a start that raised"]["with or without on_failure"] = function(
-	reporting
-)
+T["start"]["ignores late resumes of a start that raised"]["with or without on_failure"] = function(reporting)
 	stub_pending_starts()
 	local result = child.lua(
 		[[

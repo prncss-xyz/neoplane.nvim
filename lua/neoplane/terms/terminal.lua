@@ -269,7 +269,9 @@ function Terminal:open()
 		local previous_window = previous and previous.window
 		local shown
 		local function cleanup()
-			local deleted_view = previous_window and not vim.api.nvim_win_is_valid(previous_window) and not has_buffer(self)
+			local deleted_view = previous_window
+				and not vim.api.nvim_win_is_valid(previous_window)
+				and not has_buffer(self)
 			if shown or deleted_view then
 				attempt(host.restore, previous, self)
 			end

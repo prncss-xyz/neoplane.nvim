@@ -409,7 +409,8 @@ end
 
 for _, guard in ipairs({ "auto lock", "merge queue" }) do
 	T["startup handles editor events during a Git read and rechecks the " .. guard .. " before dispatch"] = function()
-		child.lua([[
+		child.lua(
+			[[
 			local guard = ...
 			local config = package.loaded["neoplane.config"]
 			config.steps = {}
@@ -456,7 +457,9 @@ for _, guard in ipairs({ "auto lock", "merge queue" }) do
 			vim.system = system
 			auto.check(indexed)
 			assert(#started == 1, vim.inspect({ started, notifications }))
-		]], { guard })
+		]],
+			{ guard }
+		)
 	end
 end
 
@@ -487,7 +490,8 @@ end
 
 for _, when in ipairs({ "definition build", "first dispatch" }) do
 	T["startup defers writable variants when a merge marker appears during " .. when] = function()
-		child.lua([[
+		child.lua(
+			[[
 			local when = ...
 			local marker = vim.fs.joinpath(make_task("queued").cwd, "mergeable.txt")
 			local config = package.loaded["neoplane.config"]
@@ -518,7 +522,9 @@ for _, when in ipairs({ "definition build", "first dispatch" }) do
 			when = nil
 			auto.check(indexed)
 			assert(vim.deep_equal(started, { name("write:first"), name("write:second") }), vim.inspect(started))
-		]], { when })
+		]],
+			{ when }
+		)
 	end
 end
 
@@ -628,7 +634,8 @@ end
 
 for _, pass in ipairs({ "startup", "ordinary" }) do
 	T[pass .. " presence cannot dispatch or overwrite tracking after a newer check during Markdown approval"] = function()
-		child.lua([[
+		child.lua(
+			[[
 		local pass = ...
 		local config = package.loaded["neoplane.config"]
 		config.steps = {{ name = "read", source = { "input.txt", "later.md" }, auto = {}, command = "read" }}
@@ -667,7 +674,9 @@ for _, pass in ipairs({ "startup", "ordinary" }) do
 		auto.check({ other })
 		assert(stale_dispatches == 0 and #started == 2 and last_definition.step_source == vim.fs.joinpath(other.cwd, "input.txt"),
 			vim.inspect({ stale_dispatches = stale_dispatches, started = started }))
-	]], { pass })
+	]],
+			{ pass }
+		)
 	end
 end
 
@@ -702,7 +711,8 @@ end
 
 for _, branch in ipairs({ "present", "unused", "missing" }) do
 	T["startup resolves function template source_branch asynchronously: " .. branch] = function()
-		child.lua([[
+		child.lua(
+			[[
 			local branch_case = ...
 			local config = package.loaded["neoplane.config"]
 			local main = vim.fs.joinpath(projects, "sample", "main")
@@ -769,7 +779,9 @@ for _, branch in ipairs({ "present", "unused", "missing" }) do
 				assert(#started == 1 and #notifications == 0, vim.inspect({ started, notifications }))
 				assert(last_definition.cmd == (branch_case == "present" and "read stable" or "unused"), last_definition.cmd)
 			end
-		]], { branch })
+		]],
+			{ branch }
+		)
 	end
 end
 
@@ -777,7 +789,8 @@ for _, later in ipairs({ "expansion", "on_success", "read in template", "read in
 	local test_name = later == "manual" and "explicit checks read source_branch live inside a command function"
 		or "startup scopes the speculative source_branch read to the template: " .. later
 	T[test_name] = function()
-		child.lua([[
+		child.lua(
+			[[
 			local later = ...
 			local read_in_template = vim.startswith(later, "read in template") or later == "manual"
 			local expands = later == "expansion" or later == "read in template" or later == "manual"
@@ -819,7 +832,9 @@ for _, later in ipairs({ "expansion", "on_success", "read in template", "read in
 			local actual = { last_definition.cmd, finished, reads }
 			assert(vim.deep_equal(actual, expected[later]), vim.inspect(actual))
 			assert(not read_in_template or used == (later == "manual" and "after-template" or "before-template"))
-		]], { later })
+		]],
+			{ later }
+		)
 	end
 end
 
@@ -883,7 +898,8 @@ for _, case in ipairs({
 }) do
 	local scenario, modifier = unpack(case)
 	T["startup revalidates a branch switch followed by a link during " .. scenario .. (modifier or "")] = function()
-		child.lua([[
+		child.lua(
+			[[
 			local scenario, modifier = ...
 			local config = package.loaded["neoplane.config"]
 			config.steps = {}
@@ -957,7 +973,9 @@ for _, case in ipairs({
 			}
 			assert(vim.deep_equal({ built, dispatched }, expected[scenario]) and #notifications == 0,
 				vim.inspect({ built, dispatched, notifications }))
-		]], { scenario, modifier })
+		]],
+			{ scenario, modifier }
+		)
 	end
 end
 
@@ -1056,7 +1074,8 @@ end
 
 for _, related in ipairs({ true, false }) do
 	T[related and "startup retries a stale build error without consuming the trigger" or "startup reports a build error after an unrelated link write"] = function()
-		child.lua([[
+		child.lua(
+			[[
 			local related = ...
 			local config = package.loaded["neoplane.config"]
 			config.steps = {}
@@ -1086,7 +1105,9 @@ for _, related in ipairs({ true, false }) do
 				assert(built == 1 and #started == 0 and #notifications == 1, vim.inspect({ built, started, notifications }))
 				assert(notifications[1].message:find("checkout build error", 1, true), vim.inspect(notifications))
 			end
-		]], { related })
+		]],
+			{ related }
+		)
 	end
 end
 

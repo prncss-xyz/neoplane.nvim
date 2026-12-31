@@ -55,11 +55,15 @@ function M.add_commands(commands, module_names, opts, callback, forking, on_fail
 			local generator = require("neoplane.templates." .. module_name)
 			assert(type(generator) == "function", "Template provider must be a function")
 			local called = false
-			local done = require("neoplane.terms.start_guard").wrap(forking, protect(function(definitions)
-				assert(not called, "Template generator completed twice")
-				called = true
-				complete(definitions)
-			end), on_failure)
+			local done = require("neoplane.terms.start_guard").wrap(
+				forking,
+				protect(function(definitions)
+					assert(not called, "Template generator completed twice")
+					called = true
+					complete(definitions)
+				end),
+				on_failure
+			)
 			local definitions = generator(opts, done)
 			if definitions ~= nil then
 				done(definitions)

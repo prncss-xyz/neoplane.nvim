@@ -393,7 +393,13 @@ end
 
 function M.restore(previous, failed)
 	local shown = M.current()
-	if previous and previous ~= failed and previous.bufnr and vim.api.nvim_buf_is_valid(previous.bufnr) and (not shown or shown == failed) then
+	if
+		previous
+		and previous ~= failed
+		and previous.bufnr
+		and vim.api.nvim_buf_is_valid(previous.bufnr)
+		and (not shown or shown == failed)
+	then
 		M.show(previous)
 	end
 end

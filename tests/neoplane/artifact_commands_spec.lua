@@ -180,12 +180,18 @@ T["an unsourced step records its name, variant and time in the source frontmatte
 	]])
 	MiniTest.expect.equality(child.lua_get("created"), { step = "pick:a", time = "2026-01-01T00:00:01Z" })
 	MiniTest.expect.equality(child.lua_get("created_body"), { "---", "", "body" })
-	MiniTest.expect.equality(child.lua_get("overridden"), { status = "ready", step = "plain", time = "2026-01-01T00:00:02Z" })
+	MiniTest.expect.equality(
+		child.lua_get("overridden"),
+		{ status = "ready", step = "plain", time = "2026-01-01T00:00:02Z" }
+	)
 	MiniTest.expect.equality(child.lua_get("buffer"), child.lua_get("saved"))
 	MiniTest.expect.equality(child.lua_get("modified"), false)
 	local recorded = { status = "ready", step = "pick:b", time = "2026-01-01T00:00:03Z" }
 	MiniTest.expect.equality(child.lua_get("recorded"), recorded)
-	MiniTest.expect.equality(child.lua_get("unsaved_buffer"), { status = "ready", step = "plain", time = "2026-01-01T00:00:04Z" })
+	MiniTest.expect.equality(
+		child.lua_get("unsaved_buffer"),
+		{ status = "ready", step = "plain", time = "2026-01-01T00:00:04Z" }
+	)
 	MiniTest.expect.equality(child.lua_get("unsaved_file"), recorded)
 end
 
@@ -935,8 +941,11 @@ T["manual artifact checkout failure reports once and releases the claim"] = Mini
 	parametrize = { { "project" }, { "worktree" }, { "raised" }, { "handler raises" } },
 })
 
-T["manual artifact checkout failure reports once and releases the claim"]["after delayed preparation"] = function(failure)
-	child.lua([[
+T["manual artifact checkout failure reports once and releases the claim"]["after delayed preparation"] = function(
+	failure
+)
+	child.lua(
+		[[
 		local failure = ...
 		local root = vim.fn.tempname()
 		local projects, artifacts = root .. "/projects", root .. "/artifacts"
@@ -999,15 +1008,20 @@ T["manual artifact checkout failure reports once and releases the claim"]["after
 		end, notices)
 		assert(#diagnostic == (failure == "raised" and 0 or 1), vim.inspect(notices))
 		vim.fn.delete(root, "rf")
-	]], { failure })
+	]],
+		{ failure }
+	)
 end
 
 T["artifact preparation reports a step recording error after checkout"] = MiniTest.new_set({
 	parametrize = { { "handled" }, { "handler raises" }, { "unhandled" } },
 })
 
-T["artifact preparation reports a step recording error after checkout"]["before handing off to a job"] = function(reporting)
-	child.lua([[
+T["artifact preparation reports a step recording error after checkout"]["before handing off to a job"] = function(
+	reporting
+)
+	child.lua(
+		[[
 		local reporting = ...
 		local root = vim.fn.tempname()
 		local projects, artifacts = root .. "/projects", root .. "/artifacts"
@@ -1050,15 +1064,20 @@ T["artifact preparation reports a step recording error after checkout"]["before 
 		end
 		assert(#listed() == 0 and not active.has(task) and detach and not detach.dismissed)
 		vim.fn.delete(root, "rf")
-	]], { reporting })
+	]],
+		{ reporting }
+	)
 end
 
 T["cancelling an artifact launch during step recording wins over a read error"] = MiniTest.new_set({
 	parametrize = { { true }, { false } },
 })
 
-T["cancelling an artifact launch during step recording wins over a read error"]["with a real BufReadPost"] = function(with_handler)
-	child.lua([[
+T["cancelling an artifact launch during step recording wins over a read error"]["with a real BufReadPost"] = function(
+	with_handler
+)
+	child.lua(
+		[[
 		local with_handler = ...
 		local root = vim.fn.tempname()
 		local projects, artifacts = root .. "/projects", root .. "/artifacts"
@@ -1098,7 +1117,9 @@ T["cancelling an artifact launch during step recording wins over a read error"][
 		assert(#detached == 1 and detached[1].cancelled and detached[1].dismissed and not detached[1].failure)
 		assert(ok and #failures == 0, vim.inspect({ err, failures }))
 		vim.fn.delete(root, "rf")
-	]], { with_handler })
+	]],
+		{ with_handler }
+	)
 end
 
 T["worktree steps are hidden while the task is in the merge queue"] = function()
@@ -1344,7 +1365,10 @@ T["resuming a writable step in a repository directly under projects is refused"]
 		vim.notify = function(message) table.insert(notified, message) end
 		require("neoplane.terms.artifacts.commands").resume_current_file()
 	]])
-	assert.same({ "Step implement is not available for " .. child.lua_get("vim.api.nvim_buf_get_name(0)") }, child.lua_get("notified"))
+	assert.same(
+		{ "Step implement is not available for " .. child.lua_get("vim.api.nvim_buf_get_name(0)") },
+		child.lua_get("notified")
+	)
 end
 
 T["a plain step in a repository directly under projects runs at its root without cloning"] = function()

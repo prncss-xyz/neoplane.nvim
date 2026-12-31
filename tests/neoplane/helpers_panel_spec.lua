@@ -95,14 +95,17 @@ T["an immediate selection survives the initial prompt change"] = function()
 	for _, move in ipairs({ { "<C-n>", 2 }, { "<C-p>", 3 } }) do
 		restart_child()
 		setup(nil, nil, true)
-		child.lua([=[
+		child.lua(
+			[=[
 			local key, expected = ...
 			press(key)
 			vim.wait(200, function() return false end)
 			assert(panel.filter_index == expected, panel.filter_index)
 			press("<CR>")
 			assert(accepted == expected, accepted)
-		]=], move)
+		]=],
+			move
+		)
 	end
 end
 

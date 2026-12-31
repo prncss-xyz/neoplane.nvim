@@ -93,10 +93,7 @@ T["sends checkout-root-relative locations to an agent target in a subdirectory o
 		result = send(subdirectory, templates)
 	]])
 
-	assert.same(
-		"@lua/pkg/file.lua |@lua/pkg/file.lua:L2 |@lua/pkg/file.lua:L2C:3 ",
-		child.lua_get("result")
-	)
+	assert.same("@lua/pkg/file.lua |@lua/pkg/file.lua:L2 |@lua/pkg/file.lua:L2C:3 ", child.lua_get("result"))
 end
 
 T["sends checkout-root-relative locations to a terminal in a subdirectory of the same checkout"] = function()
@@ -125,10 +122,7 @@ T["sends checkout-root-relative locations to a terminal in a subdirectory of the
 		end, 10), "Nothing was received")
 	]])
 
-	assert.same(
-		"\27[200~lua/pkg/file.lua|lua/pkg/file.lua:2|lua/pkg/file.lua:2:3\27[201~",
-		child.lua_get("result")
-	)
+	assert.same("\27[200~lua/pkg/file.lua|lua/pkg/file.lua:2|lua/pkg/file.lua:2:3\27[201~", child.lua_get("result"))
 end
 
 T["keeps the source when selecting the target changes the current buffer"] = function()
@@ -144,10 +138,7 @@ T["keeps the source when selecting the target changes the current buffer"] = fun
 		result = received()
 	]])
 
-	assert.same(
-		"@lua/pkg/file.lua |@lua/pkg/file.lua:L2 |@lua/pkg/file.lua:L2C:3 ",
-		child.lua_get("result")
-	)
+	assert.same("@lua/pkg/file.lua |@lua/pkg/file.lua:L2 |@lua/pkg/file.lua:L2C:3 ", child.lua_get("result"))
 end
 
 ---A picker choosing the first target from a window that has no file and no saved context.

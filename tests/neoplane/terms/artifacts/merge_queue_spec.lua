@@ -1144,9 +1144,13 @@ T["queue"]["an apply rebase of the target holds its tasks before Git records reb
 	parametrize = { { "finish", false }, { "interrupt", false }, { "finish", true } },
 })
 
-T["queue"]["an apply rebase of the target holds its tasks before Git records rebase state"]["uses the latest HEAD reflog"] = function(ending, signature)
+T["queue"]["an apply rebase of the target holds its tasks before Git records rebase state"]["uses the latest HEAD reflog"] = function(
+	ending,
+	signature
+)
 	real_git()
-	child.lua([[
+	child.lua(
+		[[
 		local ending, signature = ...
 		local feature = marked("sample", "feature")
 		local main = main_of("sample")
@@ -1186,7 +1190,9 @@ T["queue"]["an apply rebase of the target holds its tasks before Git records reb
 			assert(vim.wait(1000, function() return queue.state(indexed(feature)).state == "skipped" end))
 			assert(#started == 0 and #errors() == 1, vim.inspect({ started, notifications }))
 		end
-	]], { ending, signature })
+	]],
+		{ ending, signature }
+	)
 end
 
 T["queue"]["a running apply rebase of the target holds its tasks until it ends"] = function()

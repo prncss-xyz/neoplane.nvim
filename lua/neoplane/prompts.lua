@@ -61,7 +61,7 @@ local function track_selection()
 		vim.api.nvim_buf_call(bufnr, function()
 			vim.fn.setpos("'[", { 0, row + 1, from[3], from[4] })
 			vim.fn.setpos("']", { 0, range.end_row + 1, to[3], to[4] })
-			normal(mode .. '`[o`]' .. extend .. '"_d')
+			normal(mode .. "`[o`]" .. extend .. '"_d')
 		end)
 		return true
 	end

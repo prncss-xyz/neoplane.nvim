@@ -272,14 +272,21 @@ end
 
 T["a failed preview show releases the launch and restores the previously visible term"] = MiniTest.new_set({
 	parametrize = {
-		{ "later focus", "split", "BufEnter" }, { "later toggle", "split", "BufEnter" },
+		{ "later focus", "split", "BufEnter" },
+		{ "later toggle", "split", "BufEnter" },
 		{ "artifact commitment", "split", "BufEnter" },
-		{ "later focus", "split", "BufLeave" }, { "artifact commitment", "float", "BufLeave" },
+		{ "later focus", "split", "BufLeave" },
+		{ "artifact commitment", "float", "BufLeave" },
 	},
 })
 
-T["a failed preview show releases the launch and restores the previously visible term"]["without running the workflow"] = function(path, layout, event)
-	child.lua([[
+T["a failed preview show releases the launch and restores the previously visible term"]["without running the workflow"] = function(
+	path,
+	layout,
+	event
+)
+	child.lua(
+		[[
 		local path, layout, event = ...
 		local host = require("neoplane.terms.host")
 		require("neoplane").set_layout(layout)
@@ -336,7 +343,9 @@ T["a failed preview show releases the launch and restores the previously visible
 		terms.start({ key = "replacement", instance_count = 3, cwd = root, cmd = "cat", hidden = true })
 		if release then release() end
 		assert(not ran and #calls == 1 and detachments == 1)
-	]], { path, layout, event })
+	]],
+		{ path, layout, event }
+	)
 end
 
 T["rolls back a workflow that fails its create announcement"] = MiniTest.new_set({
@@ -344,7 +353,8 @@ T["rolls back a workflow that fails its create announcement"] = MiniTest.new_set
 })
 
 T["rolls back a workflow that fails its create announcement"]["for an immediate or prepared term"] = function(prepared)
-	child.lua([[
+	child.lua(
+		[[
 		local prepared = ...
 		local active = require("neoplane.terms.artifacts.active")
 		local auto = require("neoplane.terms.artifacts.auto")
@@ -387,15 +397,20 @@ T["rolls back a workflow that fails its create announcement"]["for an immediate 
 		config.middlewares = {}
 		start({ key = "replacement", hidden = true })
 		assert(listed(), "the failed workflow kept its instance count")
-	]], { prepared })
+	]],
+		{ prepared }
+	)
 end
 
 T["leaves an autocmd-installed replacement in its original host window when workflow show fails"] = MiniTest.new_set({
 	parametrize = { { "split" }, { "float" } },
 })
 
-T["leaves an autocmd-installed replacement in its original host window when workflow show fails"]["without reopening the preceding term"] = function(layout)
-	child.lua([[
+T["leaves an autocmd-installed replacement in its original host window when workflow show fails"]["without reopening the preceding term"] = function(
+	layout
+)
+	child.lua(
+		[[
 		require("neoplane").set_layout(...)
 		start({ key = "shown", display_name = "shown" })
 		local window = vim.api.nvim_get_current_win()
@@ -413,7 +428,9 @@ T["leaves an autocmd-installed replacement in its original host window when work
 		assert(#calls == 1 and calls[1]:find("replacement installed", 1, true), vim.inspect(calls))
 		assert(vim.deep_equal(vim.api.nvim_list_wins(), windows))
 		assert(vim.api.nvim_win_get_buf(window) == replacement and not shown())
-	]], { layout })
+	]],
+		{ layout }
+	)
 end
 
 T["rolls back a prepared workflow when applying a held kill raises"] = function()
