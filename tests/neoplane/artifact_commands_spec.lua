@@ -164,7 +164,7 @@ T["an unsourced step records its name, variant and time in the source frontmatte
 		run(2)
 		created = require("neoplane.yaml").read_file(source)
 		created_body = vim.list_slice(vim.fn.readfile(source), 4)
-		vim.fn.writefile({ "---", "status: ready", "step: old", "time: old", "---", "", "body" }, source)
+		vim.fn.writefile({ "---", "status: ready", "step: old", "time: old", "agent: old", "session: old", "---", "", "body" }, source)
 		run(1)
 		overridden = require("neoplane.yaml").read_file(source)
 		vim.cmd.edit(source)
@@ -240,6 +240,7 @@ T["resuming reads the step recorded in the current buffer"] = function()
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main" },
+			agents = { { name = "claude" } },
 			steps = {
 				{ name = "plan", source = "task.md", target = "plan.md", variants = { "a", "b" }, command = { tag = "agent", title = "{name}", prompt = "plan" } },
 				{ name = "shell", source = "task.md", command = "echo" },
@@ -262,7 +263,7 @@ T["resuming reads the step recorded in the current buffer"] = function()
 		resume("shell")
 		resume("plan:b")
 		result = { notified = notified, runs = vim.tbl_map(function(item)
-			return { name = item.name, title = item.title, resume = item.resume, prompt = item.prompt }
+			return { name = item.name, title = item.title, resume = item.resume, prompt = item.prompt or nil }
 		end, runs) }
 	]])
 	local levels = child.lua_get("vim.log.levels")
@@ -270,6 +271,358 @@ T["resuming reads the step recorded in the current buffer"] = function()
 		notified = { levels.WARN, levels.ERROR, levels.ERROR, levels.ERROR, levels.ERROR },
 		runs = { { name = "plan:b:main:feature", title = "plan:b:main:feature", resume = true } },
 	})
+end
+
+local function setup_recorded_runs()
+	child.lua([[
+		local root = vim.fn.tempname()
+		vim.env.XDG_STATE_HOME = vim.fs.joinpath(root, "state")
+		local projects = vim.fs.joinpath(root, "projects")
+		local artifacts = vim.fs.joinpath(root, "artifacts")
+		main = vim.fs.joinpath(projects, "sample", "main")
+		folder = vim.fs.joinpath(artifacts, "sample", "scope", "feature")
+		source = vim.fs.joinpath(folder, "plan.md")
+		vim.fn.mkdir(main, "p")
+		vim.fn.mkdir(folder, "p")
+		vim.fn.writefile({ "task" }, vim.fs.joinpath(folder, "task.md"))
+		config = {
+			dirs = { projects = projects, artifacts = artifacts },
+			default_branches = { "main" },
+			agents = {
+				{ name = "claude", alias = { deep = { model = "opus", account = "work" } } },
+				{ name = "fx", alias = { deep = { model = "other", account = "other" } } },
+			},
+			tasks = {
+				default_status = "ready",
+				forked = "active",
+				status = { { name = "ready" }, { name = "active" }, { name = "done" } },
+				blocking = { status = "ready", unblock = { "done" } },
+			},
+		}
+		package.loaded["neoplane.config"] = config
+		local paths = require("neoplane.terms.artifacts.paths")
+		paths.current_branch = vim.fs.basename
+		branch = paths.source(source).branch
+		worktree = paths.checkout("sample", branch)
+		cwd = main
+		package.loaded["neoplane.terms.artifacts.cwd"] = { context_dir = function() return cwd end }
+		package.loaded["neoplane.git"] = {
+			ensure_project = function(_, callback) callback(main) end,
+			ensure_worktree = function(path, callback)
+				vim.fn.mkdir(path, "p")
+				callback(true)
+			end,
+		}
+		started, notified = {}, {}
+		package.loaded["neoplane.terms"] = {
+			fork = function() return {} end,
+			set_fork_cwd = function() end,
+			finish_fork = function() end,
+			start = function(item) table.insert(started, require("neoplane.middlewares.agents")(item)) end,
+		}
+		vim.notify = function(message) table.insert(notified, message) end
+		function select_agent(name)
+			vim.ui.select = function(_, _, callback) callback(name) end
+			require("neoplane.agent_selection").select()
+		end
+		function launch()
+			local definitions = require("neoplane.terms.artifacts.commands").for_file({
+				cwd = main, file = source, steps = config.steps, executables = false,
+			})
+			assert(#definitions == 1, vim.inspect(definitions))
+			require("neoplane.terms.artifacts.commands").run(definitions[1])
+		end
+		function resume()
+			vim.cmd.edit(vim.fn.fnameescape(source))
+			require("neoplane.terms.artifacts.commands").resume_current_file()
+		end
+	]])
+end
+
+T["a recorded run resumes with what it was launched with"] = MiniTest.new_set({
+	parametrize = { { "gated" }, { "unsourced" } },
+})
+
+T["a recorded run resumes with what it was launched with"]["whatever the default agent and checkout are"] = function(
+	kind
+)
+	setup_recorded_runs()
+	child.lua(
+		[[
+		local kind = ...
+		vim.fn.writefile({ "---", "approved: true", "agent: old", "session: old", "---", "plan" }, source)
+		config.steps = { {
+			name = "implement",
+			source = kind == "gated" and "plan.md" or nil,
+			fork = "fork",
+			command = {
+				tag = "agent",
+				title = "{name} from {branch}",
+				alias = "deep",
+				env = { NOTES = "{step}" },
+				skill = "{step}",
+				prompt = "@{source}",
+			},
+			on_success = function() end,
+		} }
+		select_agent("claude")
+		launch()
+		recorded = require("neoplane.yaml").read_file(source)
+		recorded.time = nil
+		select_agent("fx")
+		cwd = worktree
+		resume()
+		title = "implement:" .. branch .. ":feature from main"
+		assert(#started == 2, vim.inspect(notified))
+		assert(started[1].title == title, started[1].title)
+		resumed = vim.tbl_map(function(item)
+			return { agent = item.agent, title = item.title, account = item.account, env = item.env, cwd = item.cwd }
+		end, started)
+		command = started[2].cmd
+		on_success = started[2].on_success and true or false
+	]],
+		{ kind }
+	)
+	local title = child.lua_get("title")
+	local launched = {
+		agent = "claude",
+		title = title,
+		account = "work",
+		env = { NOTES = "implement" },
+		cwd = child.lua_get("worktree"),
+	}
+	MiniTest.expect.equality(child.lua_get("resumed"), { launched, launched })
+	MiniTest.expect.equality(child.lua_get("command"), { "claude", "--resume", title })
+	MiniTest.expect.equality(child.lua_get("on_success"), false)
+	MiniTest.expect.equality(
+		child.lua_get("recorded"),
+		{ approved = true, step = "implement", agent = "claude", session = title }
+	)
+end
+
+T["an untitled run resumes the last session of its agent even if its step has a title since"] = function()
+	setup_recorded_runs()
+	child.lua([[
+		vim.fn.writefile({ "---", "approved: true", "session: old", "---", "plan" }, source)
+		config.steps = { { name = "implement", source = "plan.md", command = { tag = "agent" } } }
+		launch()
+		recorded = require("neoplane.yaml").read_file(source)
+		recorded.time = nil
+		config.steps[1].command.title = "{name}"
+		resume()
+	]])
+	MiniTest.expect.equality(child.lua_get("recorded"), { approved = true, step = "implement", agent = "claude" })
+	MiniTest.expect.equality(child.lua_get("started[2].cmd"), { "claude", "--continue" })
+end
+
+T["agents that start sessions without a title resume the last session of the checkout"] = MiniTest.new_set({
+	parametrize = {
+		{ "codex", { "codex", "resume", "--last" } },
+		{ "fx", { "fx", "--resume", "last" } },
+	},
+})
+
+T["agents that start sessions without a title resume the last session of the checkout"]["from any record"] = function(
+	agent,
+	command
+)
+	setup_recorded_runs()
+	child.lua(
+		[[
+		config.agents = { { name = ... }, { name = "claude" } }
+		vim.fn.writefile({ "---", "approved: true", "session: old", "---", "plan" }, source)
+		config.steps = { {
+			name = "implement",
+			source = "plan.md",
+			fork = "fork",
+			command = { tag = "agent", title = "{name}", prompt = "@{source}" },
+		} }
+		launch()
+		recorded = require("neoplane.yaml").read_file(source)
+		recorded.time = nil
+		resume()
+		vim.fn.writefile({ "---", "step: implement", "---", "plan" }, source)
+		resume()
+		resumed = vim.tbl_map(function(item) return { cmd = item.cmd, cwd = item.cwd } end, vim.list_slice(started, 2))
+	]],
+		{ agent }
+	)
+	MiniTest.expect.equality(
+		child.lua_get("recorded"),
+		{ approved = true, step = "implement", agent = agent, session = child.lua_get("started[1].title") }
+	)
+	local resumed = { cmd = command, cwd = child.lua_get("worktree") }
+	MiniTest.expect.equality(child.lua_get("resumed"), { resumed, resumed })
+end
+
+T["resuming never starts new work"] = MiniTest.new_set({
+	parametrize = {
+		{ "claude", "alias" },
+		{ "claude", "command" },
+		{ "codex", "alias" },
+		{ "codex", "command" },
+		{ "fx", "alias" },
+		{ "fx", "command" },
+	},
+})
+
+T["resuming never starts new work"]["whatever prompt, skill and title the agent sets"] = function(agent, holder)
+	setup_recorded_runs()
+	child.lua(
+		[[
+		local agent, holder = ...
+		local options = {
+			model = "opus",
+			account = "work",
+			skill = "review",
+			prompt = "start now",
+			title = "agent title",
+		}
+		config.agents = { {
+			name = agent,
+			command = holder == "command" and options or nil,
+			alias = { deep = holder == "alias" and options or {} },
+		} }
+		vim.fn.writefile({ "---", "approved: true", "---", "plan" }, source)
+		config.steps = { {
+			name = "implement",
+			source = "plan.md",
+			command = { tag = "agent", title = "{name}", alias = "deep" },
+		} }
+		launch()
+		resume()
+	]],
+		{ agent, holder }
+	)
+	local commands = {
+		claude = { "claude", "--resume", child.lua_get("started[1].title") },
+		codex = { "codex", "resume", "--last" },
+		fx = { "fx", "--resume", "last" },
+	}
+	MiniTest.expect.equality(child.lua_get("started[2].cmd"), commands[agent])
+	MiniTest.expect.equality(child.lua_get("started[2].account"), "work")
+end
+
+T["resuming ignores the command line of an alias but not its other fields"] = MiniTest.new_set({
+	parametrize = {
+		{ "claude", vim.NIL, { "claude", "--continue" } },
+		{ "codex", "{name}", { "codex", "resume", "--last" } },
+	},
+})
+
+T["resuming ignores the command line of an alias but not its other fields"]["test"] = function(agent, title, command)
+	setup_recorded_runs()
+	child.lua(
+		[[
+		local agent, title = ...
+		config.agents = { { name = agent, alias = { work = { cmd = { agent, "--profile", "x" }, account = "work" } } } }
+		vim.fn.writefile({ "---", "approved: true", "---", "plan" }, source)
+		config.steps = { {
+			name = "implement",
+			source = "plan.md",
+			command = { tag = "agent", title = title ~= vim.NIL and title or nil, alias = "work" },
+		} }
+		launch()
+		resume()
+	]],
+		{ agent, title }
+	)
+	MiniTest.expect.equality(child.lua_get("started[1].cmd"), { agent, "--profile", "x" })
+	MiniTest.expect.equality(child.lua_get("started[2].cmd"), command)
+	MiniTest.expect.equality(child.lua_get("started[2].account"), "work")
+end
+
+T["resuming applies the callbacks of the agent but not the callbacks and confirmation of the step"] = function()
+	setup_recorded_runs()
+	child.lua([[
+		asked, called = 0, {}
+		package.loaded["neoplane.helpers.confirm"] = function(_, callback)
+			asked = asked + 1
+			callback(true)
+		end
+		local function callback(name)
+			return function() table.insert(called, name) end
+		end
+		config.agents = { {
+			name = "claude",
+			command = { on_failure = callback("agent failure") },
+			alias = { deep = { on_success = callback("alias success") } },
+		} }
+		vim.fn.writefile({ "---", "approved: true", "---", "plan" }, source)
+		config.steps = { {
+			name = "implement",
+			source = "plan.md",
+			command = { tag = "agent", alias = "deep", confirm = true },
+			on_success = function() table.insert(called, "step success") end,
+		} }
+		launch()
+		resume()
+		for _, item in ipairs(started) do
+			for _, field in ipairs({ "on_success", "on_failure" }) do
+				if item[field] then item[field]({}) end
+			end
+		end
+	]])
+	MiniTest.expect.equality(child.lua_get("asked"), 1)
+	MiniTest.expect.equality(
+		child.lua_get("called"),
+		{ "step success", "agent failure", "alias success", "agent failure" }
+	)
+end
+
+T["resuming leaves out the alias of a step that names another agent since"] = function()
+	setup_recorded_runs()
+	child.lua([[
+		config.agents = {
+			{ name = "claude", alias = { fast = { account = "claude" } } },
+			{ name = "codex", alias = { fast = { account = "codex" }, only = { account = "codex" } } },
+		}
+		vim.fn.writefile({ "---", "approved: true", "---", "plan" }, source)
+		local command = { tag = "agent", agent = "claude", title = "{name}" }
+		config.steps = { { name = "implement", source = "plan.md", command = command } }
+		launch()
+		command.agent = "codex"
+		for _, alias in ipairs({ "fast", "only" }) do
+			command.alias = alias
+			resume()
+		end
+		title = started[1].title
+		resumed = vim.tbl_map(function(item)
+			return { cmd = item.cmd, account = item.account }
+		end, vim.list_slice(started, 2))
+	]])
+	local resumed = { cmd = { "claude", "--resume", child.lua_get("title") } }
+	MiniTest.expect.equality(child.lua_get("resumed"), { resumed, resumed })
+end
+
+T["a recorded run resumes after it changed the status of its task"] = function()
+	setup_recorded_runs()
+	child.lua([[
+		vim.fn.writefile({ "---", "approved: true", "---", "plan" }, source)
+		config.steps = { {
+			name = "implement",
+			source = "plan.md",
+			fork = "fork",
+			status = "ready",
+			command = { tag = "agent", title = "{name}" },
+		} }
+		local tasks = require("neoplane.terms.artifacts.tasks")
+		local function status()
+			local done = false
+			tasks.refresh(function() done = true end)
+			assert(vim.wait(3000, function() return done end))
+			return tasks.status(vim.fs.joinpath(folder, "task.md"))
+		end
+		assert(status() == "ready")
+		launch()
+		assert(status() == "active")
+		resume()
+	]])
+	MiniTest.expect.equality(child.lua_get("notified"), {})
+	MiniTest.expect.equality(
+		child.lua_get("started[2].cmd"),
+		{ "claude", "--resume", "implement:" .. child.lua_get("branch") .. ":feature" }
+	)
 end
 
 T["steps opt into forking and task fork false uses the default checkout"] = function()
@@ -334,6 +687,7 @@ T["required steps refuse the default branch when the task does not fork, includi
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main", "master" },
+			agents = { { name = "claude" } },
 			steps = { { name = "merge", fork = "required", command = { tag = "agent", prompt = "merge" } } },
 		}
 		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
@@ -381,6 +735,7 @@ T["steps prepare their checkout before starting, including resumes and default b
 		local config = {
 			dirs = { projects = projects, artifacts = artifacts },
 			default_branches = { "main", "master" },
+			agents = { { name = "claude" } },
 		}
 		package.loaded["neoplane.config"] = config
 		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
@@ -530,6 +885,7 @@ T["source arrays prefer the last existing file and target arrays block on any fi
 		package.loaded["neoplane.config"] = {
 			dirs = { projects = vim.fs.joinpath(root, "projects"), artifacts = artifacts },
 			default_branches = { "main" },
+			agents = { { name = "claude" } },
 		}
 		require("neoplane.terms.artifacts.tasks").executables = function() return {} end
 		local commands = require("neoplane.terms.artifacts.commands")
@@ -575,7 +931,7 @@ T["source arrays prefer the last existing file and target arrays block on any fi
 			assert(#runs == 1)
 			assert(runs[1].resume == true)
 			assert(runs[1].artifact_source == plan)
-			assert(runs[1].prompt == nil)
+			assert(not runs[1].prompt)
 			vim.cmd("bwipeout!")
 			vim.fn.delete(path)
 		end

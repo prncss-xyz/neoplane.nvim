@@ -304,9 +304,9 @@ local function has_target(step, source)
 	return false
 end
 
-local function is_available(step, source, checkout_branch, related, blocks_writable)
+local function is_available(step, source, checkout_branch, related, blocks_writable, resume)
 	local identity = paths.source(source)
-	if not status_matches(step, identity) then
+	if not resume and not status_matches(step, identity) then
 		return false
 	end
 	local writable = step.fork == "fork" or step.fork == "required"
@@ -394,7 +394,11 @@ local function available_step(configured_step, ctx, selected, resume)
 	end
 	local blocked = not resume and has_target(step, ctx.source)
 	step.target = type(step.target) == "table" and step.target[1] or step.target
-	if source and not blocked and is_available(step, source, ctx.checkout_branch, ctx.related, ctx.blocks_writable) then
+	if
+		source
+		and not blocked
+		and is_available(step, source, ctx.checkout_branch, ctx.related, ctx.blocks_writable, resume)
+	then
 		return step, source, task, selection
 	end
 end
@@ -557,18 +561,6 @@ local function link(definition)
 	end
 end
 
----Set the `step` frontmatter entry of the markdown file `path` to `label` and its `time` entry to the current UTC
----timestamp. A buffer with unsaved changes is edited in place; otherwise the file is written and a loaded buffer
----reloaded.
----@param path string
----@param label string
-local function record_step(path, label)
-	local time = os.date("!%Y-%m-%dT%H:%M:%SZ")
-	require("neoplane.helpers.frontmatter").update(path, function(frontmatter)
-		frontmatter.step, frontmatter.time = label, time
-	end)
-end
-
 ---Whether running `definition` starts a terminal, rather than opening a file or only calling `on_success`.
 ---@param definition table
 ---@return boolean
@@ -622,15 +614,13 @@ local function run_ready(definition, forking, confirmed, preparation, on_handoff
 	if cancelled() then
 		return
 	end
+	if definition.tag == "agent" then
+		definition.agent = definition.agent or require("neoplane.agent_selection").default()
+	end
 	if preparation then
 		local selection = definition.source_selection
-		local reason, committed = lifecycle_source.record(
-			selection,
-			preparation.claim,
-			definition.step_label,
-			definition.presence_lock,
-			cancelled
-		)
+		local reason, committed =
+			lifecycle_source.record(selection, preparation.claim, definition, definition.presence_lock, cancelled)
 		if reason then
 			return M.refuse(definition, reason, forking)
 		end
@@ -652,7 +642,9 @@ local function run_ready(definition, forking, confirmed, preparation, on_handoff
 			return M.refuse(definition, reason, forking)
 		end
 		if definition.step_label and definition.step_source and vim.endswith(definition.step_source, ".md") then
-			record_step(definition.step_source, definition.step_label)
+			require("neoplane.helpers.frontmatter").update(definition.step_source, function(frontmatter)
+				steps.record(frontmatter, definition)
+			end)
 		end
 	end
 	if on_handoff then
@@ -875,10 +867,14 @@ local function step_for_file(configured, file)
 	end
 end
 
----Resume the agent session of the step recorded in the `step` frontmatter entry of the current buffer.
+---Resume the agent session of the step recorded in the frontmatter of the current buffer (see `steps.record`). A record
+---without an `agent` entry gets the agent and title its step has now. An agent that gives its sessions no
+---title at launch (`untitled_sessions`) resumes the last one of the checkout. A launch field set to `false` is one that the
+---options of the agent and its alias must not fill in.
 function M.resume_current_file()
 	local file = vim.fs.abspath(vim.api.nvim_buf_get_name(0))
-	local label = require("neoplane.yaml").read(0).step
+	local record = require("neoplane.yaml").read(0)
+	local label = record.step
 	if label == nil then
 		return vim.notify("No step recorded in " .. file, vim.log.levels.WARN)
 	end
@@ -902,22 +898,21 @@ function M.resume_current_file()
 	if item.tag ~= "agent" then
 		return vim.notify("Step " .. label .. " is not an agent step", vim.log.levels.ERROR)
 	end
-	M.run({
-		tag = item.tag,
-		title = item.title,
-		agent = item.agent,
-		resume = true,
-		name = item.name,
-		cwd = item.cwd,
-		checkout_project = item.checkout_project,
-		checkout_branch = item.checkout_branch,
-		refusal = item.refusal,
-		artifact_dir = item.artifact_dir,
-		artifact_source = item.artifact_source,
-		task_path = item.task_path,
-		task_project = item.task_project,
-		step_source = item.step_source,
-	})
+	if record.agent ~= nil then
+		assert(type(record.agent) == "string", "Frontmatter agent must be a string")
+		if item.agent ~= nil and item.agent ~= record.agent then
+			item.alias = nil
+		end
+		item.agent, item.title = record.agent, record.session
+	end
+	item.agent = item.agent or require("neoplane.agent_selection").default()
+	if require("neoplane.agents." .. item.agent).untitled_sessions then
+		item.title = false
+	end
+	item.prompt, item.skill = false, false
+	item.confirm, item.step_label, item.on_success = nil, nil, nil
+	item.resume, item.ignore_alias_cmd = true, true
+	M.run(item)
 end
 
 return M

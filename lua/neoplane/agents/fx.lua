@@ -1,6 +1,7 @@
 return {
 	writable_dirs = { "~/.fx" },
 	osc_status = true,
+	untitled_sessions = true,
 	builder = function(opts)
 		local cmd = { "fx" }
 		if opts.resume then
@@ -16,7 +17,7 @@ return {
 			vim.list_extend(cmd, { "--effort", opts.effort })
 		end
 		if opts.prompt then
-			vim.list_extend(cmd, { "ask", opts.prompt })
+			vim.list_extend(cmd, { "--", opts.prompt })
 		end
 		return cmd
 	end,

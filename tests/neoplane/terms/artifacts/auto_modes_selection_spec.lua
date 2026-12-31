@@ -349,6 +349,31 @@ T["presence uses an exact filename in an eligible directory task across overlapp
 	]])
 end
 
+each("a presence step whose agent cannot start is attempted once", { "unknown agent", "no agent" }, function(kind)
+	child.lua(
+		[[
+		init("alpha")
+		local source = "alpha/one/real/spec.md"
+		local unknown = ... == "unknown agent"
+		config.middlewares = { "agents" }
+		config.agents = unknown and { { name = "claude" } } or {}
+		config.steps = { {
+			name = "watch", source = "spec.md", auto = {},
+			command = { tag = "agent", agent = unknown and "cluade" or nil, title = "{step}" },
+		} }
+		write("alpha/one/real/task.md")
+		write(source, { "---", "approved: true", "---" })
+		auto.start()
+		assert(vim.wait(3000, function() return #launched > 0 end))
+		vim.wait(500, function() return #launched > 1 end)
+		expect_launched("alpha/one/real/task.md")
+		local marker = require("neoplane.yaml").read_file(vim.fs.joinpath(artifacts, source))
+		assert(marker.approved == true and marker.step == "watch" and marker.time, vim.inspect(marker))
+	]],
+		{ kind }
+	)
+end)
+
 T["presence refuses a task removed during checkout preparation and releases its slot"] = function()
 	child.lua([[
 		init("alpha")

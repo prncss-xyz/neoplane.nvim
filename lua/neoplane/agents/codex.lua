@@ -14,6 +14,7 @@ return {
 	executable = "codex",
 	writable_dirs = { vim.env.CODEX_HOME or "~/.codex" },
 	osc_status = true,
+	untitled_sessions = true,
 	skill = "$%s",
 	headless = function(opts)
 		local cmd = { "codex", "exec" }

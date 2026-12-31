@@ -12,7 +12,7 @@ Tasks live inside a project's artifact directory. A task file stored directly in
 
 The lifecycle of a task can be understood as build system that creates target artifact files from source artifact files. Code change happens as a side effect of this. The configuration determines rules (steps) for these transformations. Most of the time, it will mean launching a terminal prompted to use a skill on the content of the source artifact, but it can be an arbitrary shell command. Steps can be triggered manually or automatically; a terminal started automatically, from the presence of artifact files or by auto mode, starts hidden. A middleware system can be used to wrap the agent in a sandbox or add credential injection. 
 
-Configure `steps` for the ordered task lifecycle and `task_commands` for additional commands with the same schema. Both appear in the step menu, provide templates and artifact names, and can use step-level `auto` triggers. Running a task command does not update the source's `step` or `time` frontmatter. Names must be unique across both lists.
+Configure `steps` for the ordered task lifecycle and `task_commands` for additional commands with the same schema. Both appear in the step menu, provide templates and artifact names, and can use step-level `auto` triggers. Running a task command does not update the [step record](#step-records) of its source. Names must be unique across both lists.
 
 A task is a directory containing `task.md`. Existing `<name>.task.md` files and their companions remain ordinary artifacts: Neoplane does not move or rewrite them, list them as tasks, or select them for auto mode or merges. An artifact uses its nearest enclosing task for checkout context, resolved status, and task activity. Without one, ordinary checkout defaults apply, status-gated commands are unavailable, and command terms take no task capacity.
 
@@ -22,7 +22,7 @@ A step's `command` table cannot define `on_failure`; validation rejects it befor
 
 ### Auto mode
 
-Auto mode queues unsettled tasks that are neither in review nor blocked and have at least one enabled entry in `steps`, and runs the first enabled entry in configuration order using its variant named after the default agent (see `select_agent` below), or its first variant when none is. It checks availability in the project's default checkout using the same winning source as the buffer menu, or the task file for an unsourced step. Entries in `task_commands` are never selected by auto mode. A step’s `status` requires an exact match with the task’s resolved status; use a list such as `status = { "ready", "active" }` to allow several statuses. An omitted `status` allows any status, and an empty list allows none. This condition also applies to manual commands.
+Auto mode queues unsettled tasks that are neither in review nor blocked and have at least one enabled entry in `steps`, and runs the first enabled entry in configuration order using its variant named after the default agent (see `select_agent` below), or its first variant when none is. It checks availability in the project's default checkout using the same winning source as the buffer menu, or the task file for an unsourced step. Entries in `task_commands` are never selected by auto mode. A step’s `status` requires an exact match with the task’s resolved status; use a list such as `status = { "ready", "active" }` to allow several statuses. An omitted `status` allows any status, and an empty list allows none. This condition also applies to manual commands, but not to resuming a recorded step.
 
 `require("neoplane.terms.artifacts.auto").auto_trigger_next()` selects the auto mode with `vim.ui.select`; cancelling keeps the current one, and `mode()` returns it. Every Neovim session starts with `off`.
 
@@ -95,7 +95,11 @@ Writable steps (`fork = "fork"` or `fork = "required"`) are unavailable while an
 
 ### Step records
 
-Running a step from a markdown source file sets its `step` frontmatter entry to `{step}:{variant}`, or `{step}` for a step without variants, and its `time` entry to the current UTC timestamp (`2026-01-01T00:00:00Z`), replacing any previous values and creating the frontmatter if needed. `resume_current_file` reads that entry from the current buffer and resumes the agent session of the recorded step.
+Running a step from a markdown source file sets its `step` frontmatter entry to `{step}:{variant}`, or `{step}` for a step without variants, and its `time` entry to the current UTC timestamp (`2026-01-01T00:00:00Z`), replacing any previous values and creating the frontmatter if needed. A step that runs an agent also sets `agent` to the name of that agent, even when it is the default one, and `session` to the `title` the step has at launch, if any; an entry the run has no value for is removed.
+
+`resume_current_file` reads these entries from the current buffer and resumes the session of the recorded agent, whatever the default agent, the title of the step or the status of the task are by now. `claude` and `pi` find it by the recorded title. `codex` and `fx` do not get the title when they start, so they resume their last session in the checkout, as `claude` and `pi` do for a run without a title. If several sessions of the agent ran there, that may not be the one of the step. `agy` cannot resume a step.
+
+Other options, such as `env`, `exit_policy` and `alias`, come from the current configuration of the step, except that `alias` is left out when the step names another agent than the recorded one. `prompt`, `skill`, `provider`, `model` and `effort` are not applied on resume, whether they come from the step, its alias or the `command` of the agent. Neither are the `confirm` and `on_success` of the step itself, but callbacks in the alias or the `command` of the agent are. The `cmd` of an alias is ignored, so that it does not start a new session; one in the `command` of the agent still replaces the command line. A record without `agent`, written by an earlier version, is resumed with the agent and title the step has now.
 
 ### Scope of a new task
 
@@ -401,7 +405,7 @@ steps = {
 | `source` | Artifact file the step starts from, or an ordered list of files. For lifecycle steps, only the last existing file is considered; it must pass the source gate. With no `source`, a lifecycle step can be offered on other artifacts of its directory task. Manual task commands match the configured filename, or its `.<source>` suffix if there is no target, without requiring approval. Presence triggers for task commands look only in task directories and match configured source filenames exactly. |
 | `target` | File the step creates, or a list of them. The step is not offered while any of them exists. |
 | `fork` | `"fork"` runs in the worktree of the task, created when needed. `"required"` does too, but is only offered once that worktree exists. The default is the checkout of the default branch, which `fork: false` in the frontmatter of a task also selects for its `"fork"` steps. |
-| `status` | Statuses in which the step is offered, see above. |
+| `status` | Statuses in which the step is offered, see above. Resuming ignores them. |
 | `variants` | Names offered as separate entries, usually agents. |
 | `command` | What to run, see below. Without it, only `on_success` is called. |
 | `auto` | Starts the step by itself when its source is eligible, all the files in this list exist, and none of its targets do. An empty list only needs the source. Tasks with an active block reason are left out. |
@@ -409,7 +413,7 @@ steps = {
 
 `command` is a shell command line, a table with the fields of a [command](#commands), or a function returning either. In a table, `tag` selects special commands, which take no `cmd`:
 
-- `tag = "agent"` runs `agent`, or the default agent, with these optional fields: `prompt`; `skill`, the skill to invoke before the prompt, written in the syntax of the agent; `title`, the name of the session, which resuming a step uses to find it; and `alias`, `provider`, `model` and `effort`.
+- `tag = "agent"` runs `agent`, or the default agent, with these optional fields: `prompt`; `skill`, the skill to invoke before the prompt, written in the syntax of the agent; `title`, the name of the session, which is [recorded](#step-records) and by which `claude` and `pi` find it when the step is resumed; and `alias`, `provider`, `model` and `effort`.
 - `tag = "open"` opens a file of the checkout, the one `get_project_file` returns (see [Files and windows](#files-and-windows)), or else a new `README.md`.
 - `tag = "rebase"` rebases the task worktree onto the local branch named by `onto`. It requires `fork = "required"`. The default agent [resolves conflicts](#conflicts), and the output term stays after the end unless `exit_policy` says otherwise.
 
@@ -458,7 +462,7 @@ Before invoking Git, the function checks eligibility again. It keeps a worktree 
 
 In an artifact file, `require("neoplane.terms.artifacts.commands").select_for_current_file()` opens the step menu. It hides unavailable steps and explains the refusal if the selected source becomes unavailable before launch; it does not redirect the run to another file. From a `task.md`, the menu also offers the executable files beside it, and in any executable file, that file. `require("neoplane.terms.artifacts.auto").trigger_next()` runs the first step auto mode would run, in any mode, and `auto_trigger_next()` selects the mode.
 
-Before handing off a gated Markdown run, Neoplane saves `step` (with the variant if applicable) and `time` together, leaving approval in place. The marker records an attempt, not success: once saved it blocks all new gated runs from that source, across Neovim sessions, even if that attempt fails or approval is toggled. To allow another attempt, remove the `step` key and save the still-approved source. Unsourced steps still record `step` and `time` as before, so their saved markers also block later gated runs from the same artifact. `resume_current_file()` resumes the recorded agent step without applying the new-run gate. Manual starts and auto-mode advancement do not acquire the presence/merge lock; truly simultaneous claims across different sessions on these routes can race.
+Before handing off a gated Markdown run, Neoplane saves the whole [step record](#step-records) at once, leaving approval in place. The marker records an attempt, not success: once saved it blocks all new gated runs from that source, across Neovim sessions, even if that attempt fails or approval is toggled. To allow another attempt, remove the `step` key and save the still-approved source. Unsourced steps are recorded too, so their saved markers also block later gated runs from the same artifact. `resume_current_file()` resumes the recorded agent step without applying the new-run gate. Manual starts and auto-mode advancement do not acquire the presence/merge lock; truly simultaneous claims across different sessions on these routes can race.
 
 ## Tasks
 

@@ -211,7 +211,7 @@ end
 
 ---Persist the claim, independently of refreshing editor buffers. Returns a normal refusal for stale state.
 ---@return string? refusal, string? committed
-function M.record(selection, claim, label, guard, cancelled)
+function M.record(selection, claim, definition, guard, cancelled)
 	local document, reason = approved(selection, claim, guard)
 	if not document then
 		return reason
@@ -219,10 +219,8 @@ function M.record(selection, claim, label, guard, cancelled)
 	if cancelled() then
 		return
 	end
-	local metadata = vim.tbl_extend("force", document.metadata, {
-		step = label,
-		time = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-	})
+	local metadata = vim.tbl_extend("force", {}, document.metadata)
+	require("neoplane.terms.artifacts.steps").record(metadata, definition)
 	local ok, lines = pcall(require("neoplane.yaml").write_lines, document.lines, metadata)
 	if cancelled() then
 		return

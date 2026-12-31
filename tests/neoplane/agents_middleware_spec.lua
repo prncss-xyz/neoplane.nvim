@@ -33,6 +33,45 @@ T["agent command and alias settings resolve with caller overrides"] = function()
 	}, child.lua_get("result"))
 end
 
+T["an alias can replace the command line of a command that resumes"] = function()
+	child.lua([[
+		package.loaded["neoplane.config"] = {
+			agents = { { name = "claude", alias = { work = { cmd = { "claude", "--profile", "x" } } } } },
+		}
+		result = require("neoplane.middlewares.agents")({ tag = "agent", alias = "work", resume = true }).cmd
+	]])
+	assert.same({ "claude", "--profile", "x" }, child.lua_get("result"))
+end
+
+T["fx takes its prompt as the first message of an interactive session"] = function()
+	child.lua([[
+		package.loaded["neoplane.config"] = { agents = { { name = "fx" } } }
+		local middleware = require("neoplane.middlewares.agents")
+		result = {}
+		for _, opts in ipairs({
+			{},
+			{ prompt = "fix it" },
+			{ prompt = "- dash" },
+			{ prompt = "resume" },
+			{ skill = "review", prompt = "now", provider = "p", model = "m", effort = "low" },
+			{ resume = true },
+			{ resume = true, prompt = "go on" },
+		}) do
+			opts.tag = "agent"
+			table.insert(result, middleware(opts).cmd)
+		end
+	]])
+	MiniTest.expect.equality(child.lua_get("result"), {
+		{ "fx" },
+		{ "fx", "--", "fix it" },
+		{ "fx", "--", "- dash" },
+		{ "fx", "--", "resume" },
+		{ "fx", "--provider", "p", "--model", "m", "--effort", "low", "--", "use the skill review now" },
+		{ "fx", "--resume", "last" },
+		{ "fx", "--resume", "last", "--", "go on" },
+	})
+end
+
 T["claude enables OSC status without screen heuristics"] = function()
 	child.lua([[
 		package.loaded["neoplane.config"] = { agents = { { name = "claude" } } }

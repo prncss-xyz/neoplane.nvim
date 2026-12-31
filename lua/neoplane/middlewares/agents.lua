@@ -14,12 +14,13 @@ return function(opts)
 	assert(agent, "Unknown agent: " .. name)
 	local config = require("neoplane.agents." .. name)
 	local alias = opts.alias and assert(agent.alias and agent.alias[opts.alias], "Unknown agent alias: " .. opts.alias)
+	if alias and opts.ignore_alias_cmd then
+		alias = vim.tbl_extend("force", {}, alias)
+		alias.cmd = nil
+	end
 	local resolved = vim.tbl_extend("force", { agent = name }, agent.command or {}, alias or {}, opts)
 	if resolved.resume then
-		assert(
-			resolved.title == nil or type(resolved.title) == "string" and resolved.title ~= "",
-			"Invalid agent title"
-		)
+		assert(not resolved.title or type(resolved.title) == "string" and resolved.title ~= "", "Invalid agent title")
 		resolved.provider = nil
 		resolved.model = nil
 		resolved.effort = nil
