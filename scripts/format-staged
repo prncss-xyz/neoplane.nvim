@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+git diff --cached --raw -z --no-abbrev --no-renames --diff-filter=AMT >"$tmp/staged"
+
+paths=()
+failed=0
+while read -r -d '' _ mode _ blob _ && IFS= read -r -d '' path; do
+	[[ $mode == 100* && $path == *.lua ]] || continue
+	if ! command -v stylua >/dev/null; then
+		echo "Cannot format the staged Lua files: stylua is not installed" >&2
+		exit 1
+	fi
+	file="$tmp/${#paths[@]}"
+	git cat-file blob "$blob" >"$file.staged"
+	if ! stylua --stdin-filepath "./$path" - <"$file.staged" >"$file.formatted"; then
+		echo "stylua could not format the staged contents of $path" >&2
+		failed=1
+	elif ! cmp -s "$file.staged" "$file.formatted"; then
+		formatted_blob="$(git hash-object -w --stdin <"$file.formatted")"
+		printf '%s %s\t%s\0' "$mode" "$formatted_blob" "$path" >>"$tmp/entries"
+		paths+=("$path")
+	fi
+done <"$tmp/staged"
+
+if ((failed)); then
+	exit 1
+elif ((${#paths[@]} == 0)); then
+	exit 0
+fi
+
+stage_formatted_blobs() {
+	git update-index -z --index-info <"$tmp/entries"
+}
+
+if [[ ${GIT_INDEX_FILE-} == */next-index-*.lock ]]; then
+	index_after_path_commit="$(git rev-parse --git-dir)/index.lock"
+	if [[ ! -e $index_after_path_commit ]]; then
+		echo "Cannot format a commit of given paths that uses an alternate GIT_INDEX_FILE" >&2
+		exit 1
+	fi
+	GIT_INDEX_FILE="$index_after_path_commit" stage_formatted_blobs
+fi
+stage_formatted_blobs
+
+for i in "${!paths[@]}"; do
+	path="${paths[i]}"
+	echo "Formatted $path"
+	[[ -f $path && ! -L $path ]] || continue
+	if git merge-file -pq "./$path" "$tmp/$i.staged" "$tmp/$i.formatted" >"$tmp/merged"; then
+		cat "$tmp/merged" >"$path"
+	else
+		echo "Unstaged changes overlap the formatting, so $path is left as it is in the working tree" >&2
+	fi
+done
+
+if ! git rev-parse -q --verify MERGE_HEAD >/dev/null && git diff --cached --quiet; then
+	echo "The staged contents match HEAD after formatting. To amend or to commit nothing on purpose, run the commit again" >&2
+	exit 1
+fi

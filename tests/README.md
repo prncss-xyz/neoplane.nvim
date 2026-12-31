@@ -71,12 +71,22 @@ Their shared setup is in the `*_setup.lua` files beside them, which each spec lo
 
 ## Pre-commit hook
 
-`.githooks/pre-commit` runs the whole suite before each commit. Enable it once per clone:
+`.githooks/pre-commit` formats the staged Lua files, then runs the whole suite before each commit. Enable it once per clone:
 
 ```sh
 ./scripts/setup.sh
 ```
 
 This sets `core.hooksPath` to `.githooks` in the repository's git config, which is shared by all its worktrees. A failing suite aborts the commit.
+
+### Formatting
+
+[`scripts/format-staged`](../scripts/format-staged) needs [`stylua`](https://github.com/JohnnyMorganz/StyLua) on `PATH` when a commit changes Lua files. It formats what each added or changed Lua file has staged, so the commit gets the formatted contents, and applies the same formatting to the working tree. Files without staged changes stay as they are.
+
+- **Unstaged edits** in a staged file are kept and stay out of the commit. When they overlap the formatting, the working tree file is left as it is and a message names it; its unstaged diff then also shows the formatting.
+- **Failures:** when `stylua` is missing or cannot parse a staged file, the commit is aborted before the index or the working tree changes. So is a commit of given paths, such as `git commit a.lua`, that needs formatting and uses an alternate `GIT_INDEX_FILE`. A failing suite does not undo the formatting.
+- **Nothing left to commit:** outside a merge, the commit is also aborted when the staged contents match `HEAD` after formatting. The formatting stays, so an amend or an intentionally empty commit goes through when run again.
+
+### Skipped runs
 
 The hook skips the suite when it already passed for the same working tree contents and the same Neovim and Git versions, in any worktree of the clone. Reviewing, committing and merging unchanged code therefore runs the suite once. Passes are recorded in `neoplane-passed` in the common git directory. Run `./scripts/test` to run the suite regardless.
