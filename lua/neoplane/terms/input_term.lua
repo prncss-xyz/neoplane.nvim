@@ -19,9 +19,10 @@ local hide_key = "q"
 
 ---@param prompt string
 ---@return string
-local function winbar(prompt, processing)
+local function winbar(instance_count, prompt, processing)
 	return string.format(
-		" %s%s  ·  %s submit · %s cancel · %s hide",
+		" %d %s%s  ·  %s submit · %s cancel · %s hide",
+		instance_count,
 		processing and processing_icon or "",
 		(prompt:gsub("%%", "%%%%")),
 		submit_key,
@@ -67,7 +68,6 @@ function M.create(opts, send)
 
 	local view = setmetatable({
 		bufnr = bufnr,
-		winbar = winbar(opts.prompt),
 	}, { __index = host.index({}) })
 
 	function view:is_open()
@@ -89,7 +89,7 @@ function M.create(opts, send)
 	end
 
 	local function update_winbar()
-		view.winbar = winbar(prompt, opts.deferred_submit and submitting)
+		view.winbar = winbar(item.instance_count, prompt, opts.deferred_submit and submitting)
 		if view:is_open() then
 			vim.wo[view.window].winbar = view.winbar
 		end
@@ -126,6 +126,7 @@ function M.create(opts, send)
 			vim.api.nvim_set_current_win(view.window)
 			return
 		end
+		update_winbar()
 		host.show(view)
 		local row, col = clamped_cursor()
 		vim.api.nvim_win_set_cursor(view.window, { row, col })

@@ -88,7 +88,7 @@ T["writes the submitted input term draft to the current artifact directory"] = f
 	]])
 	wait_input()
 	child.lua([[
-		result = { display_name = vim.wo.winbar:match("^ (.-)  ·") }
+		result = { display_name = vim.wo.winbar:match("^ %d+ (.-)  ·") }
 	]])
 	child.type_keys("first", "<CR>", "second", "<C-CR>")
 	eventually([[vim.uv.fs_stat(dir .. "/notes.md") ~= nil]])

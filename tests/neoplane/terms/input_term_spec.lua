@@ -133,6 +133,7 @@ T["opens in the host focused in insert mode with a markdown buffer and a winbar"
 			bufhidden = vim.bo[view.bufnr].bufhidden,
 			float = vim.api.nvim_win_get_config(view.window).relative ~= "",
 			winbar = vim.wo[view.window].winbar,
+			rendered = vim.api.nvim_eval_statusline(vim.wo[view.window].winbar, { winid = view.window, use_winbar = true }).str,
 		}
 	]])
 	assert.same({
@@ -145,7 +146,8 @@ T["opens in the host focused in insert mode with a markdown buffer and a winbar"
 		buftype = "acwrite",
 		bufhidden = "hide",
 		float = true,
-		winbar = " New 100%% task  ·  <C-CR> submit · <C-c> cancel · q hide",
+		winbar = " 2 New 100%% task  ·  <C-CR> submit · <C-c> cancel · q hide",
+		rendered = " 2 New 100% task  ·  <C-CR> submit · <C-c> cancel · q hide",
 	}, child.lua_get("result"))
 end
 
@@ -184,11 +186,11 @@ T["follows the split layout and toggle_layout, keeping its winbar"] = function()
 		local view = host.current()
 		result = {
 			split = vim.api.nvim_win_get_config(view.window).relative == "",
-			split_winbar = vim.wo[view.window].winbar:find("Task", 1, true) ~= nil,
+			split_winbar = vim.wo[view.window].winbar:match("^%s*" .. item.instance_count .. " Task") ~= nil,
 		}
 		require("neoplane").toggle_layout()
 		result.float = vim.api.nvim_win_get_config(view.window).relative ~= ""
-		result.float_winbar = vim.wo[view.window].winbar:find("Task", 1, true) ~= nil
+		result.float_winbar = vim.wo[view.window].winbar:match("^%s*" .. item.instance_count .. " Task") ~= nil
 		result.current = vim.api.nvim_get_current_win() == view.window
 		local window = view.window
 		local real = open_real_term()
@@ -950,10 +952,13 @@ T["deferred submission hides the input and ignores completion after cancellation
 		end
 		assert(row_starts_with("◌ ") and not terms.has_working())
 		item.term:toggle()
-		assert(shown_input() and vim.wo.winbar:find("◌", 1, true))
+		assert(shown_input() and vim.wo.winbar:find(" " .. item.instance_count .. " ◌", 1, true) == 1)
 		terms.restart({ instance_count = item.instance_count })
 		finish(false)
-		assert(shown_input() and not vim.wo.winbar:find("◌", 1, true))
+		assert(shown_input() and vim.wo.winbar:find(" " .. item.instance_count .. " Task", 1, true) == 1)
+		item.term:toggle()
+		item.term:toggle()
+		assert(shown_input() and vim.wo.winbar:find(" " .. item.instance_count .. " Task", 1, true) == 1)
 		assert(row_starts_with("○ "))
 		assert(vim.bo[buf].modifiable and vim.deep_equal(lines(buf), { "draft" }))
 		item.term:focus()
@@ -1033,9 +1038,12 @@ T["two concurrent input terms each submit to their own caller"] = function()
 		local got = {}
 		first = open_input({ prompt = "First", on_submit = function(contents) got.first = contents end })
 		second = open_input({ prompt = "Second", on_submit = function(contents) got.second = contents end })
+		assert(vim.wo.winbar:find(" " .. second.instance_count .. " Second", 1, true) == 1)
 		terms.focus({ instance_count = first.instance_count })
+		assert(vim.wo.winbar:find(" " .. first.instance_count .. " First", 1, true) == 1)
 		vim.api.nvim_buf_set_lines(host.current().bufnr, 0, -1, false, { "one" })
 		terms.focus({ instance_count = second.instance_count })
+		assert(vim.wo.winbar:find(" " .. second.instance_count .. " Second", 1, true) == 1)
 		vim.api.nvim_buf_set_lines(host.current().bufnr, 0, -1, false, { "two" })
 		vim.cmd.write()
 		wait_for(function() return got.second ~= nil end)
@@ -1273,12 +1281,16 @@ end
 
 T["actions update the input prompt"] = function()
 	child.lua([[
-		item = open_input({ actions = { ["<C-s>"] = function(set_prompt) set_prompt("Changed") end } })
+		item = open_input({ actions = { ["<C-s>"] = function(set_prompt) set_prompt("Changed 100%") end } })
 		wait_for(function() return shown_input() end)
 	]])
 	child.type_keys("<C-s>")
-	assert.same("Changed", child.lua_get("item.display_name"))
-	assert.same(true, child.lua_get([[vim.wo.winbar:find("Changed", 1, true) ~= nil]]))
+	assert.same("Changed 100%", child.lua_get("item.display_name"))
+	assert.same(" 2 Changed 100%%  ·  <C-CR> submit · <C-c> cancel · q hide", child.lua_get("vim.wo.winbar"))
+	assert.same(
+		" 2 Changed 100%  ·  <C-CR> submit · <C-c> cancel · q hide",
+		child.lua_get([[vim.api.nvim_eval_statusline(vim.wo.winbar, { winid = 0, use_winbar = true }).str]])
+	)
 end
 
 ---Open an input term without a cwd from the artifact file of `project`, in the window cwd `other`.
