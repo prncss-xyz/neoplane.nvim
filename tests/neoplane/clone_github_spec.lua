@@ -482,11 +482,11 @@ T["ignores a blank or cancelled request"]["for request"] = function(request)
 	)
 end
 
-T["a failed lookup opens nothing and never prompts even with a default checkout"] = MiniTest.new_set({
+T["a missing repository opens nothing, and is only offered without a default checkout"] = MiniTest.new_set({
 	parametrize = { { false }, { true } },
 })
 
-T["a failed lookup opens nothing and never prompts even with a default checkout"]["for checkout presence"] = function(
+T["a missing repository opens nothing, and is only offered without a default checkout"]["for checkout presence"] = function(
 	existing
 )
 	child.lua(
@@ -498,11 +498,11 @@ T["a failed lookup opens nothing and never prompts even with a default checkout"
 			vim.fn.writefile({ "existing" }, vim.fs.joinpath(checkout, "README.md"))
 		end
 		github["me/sample"] = nil
-		clone("me/sample", "y")
+		clone("me/sample", "n")
 		assert(vim.deep_equal(calls, {
 			"gh repo view me/sample --json defaultBranchRef -q .defaultBranchRef.name",
 		}), vim.inspect(calls))
-		assert(#prompts == 0, vim.inspect(prompts))
+		assert(#prompts == (existing and 0 or 1), vim.inspect(prompts))
 		assert(#notifications == 1 and notifications[1].level == vim.log.levels.ERROR, vim.inspect(notifications))
 		assert(notifications[1].message == "Failed to look up repo me/sample: Could not resolve to a Repository", notifications[1].message)
 		assert(vim.api.nvim_buf_get_name(0) == "", vim.api.nvim_buf_get_name(0))

@@ -16,6 +16,7 @@ local T = MiniTest.new_set({
 				}
 				calls, upstream = {}, nil
 				failing, holding, held = nil, nil, {}
+				lookup_error = "error connecting to api.github.com\n"
 				notifications, prompts, answer = {}, {}, nil
 				vim.ui.input = function(opts, callback)
 					table.insert(prompts, opts.prompt)
@@ -31,7 +32,7 @@ local T = MiniTest.new_set({
 					local code, stdout, stderr = 0, "", ""
 					if command[1] == "gh" and command[3] == "view" then
 						code, stdout = upstream and 0 or 1, upstream or ""
-						stderr = upstream and "" or "error connecting to api.github.com\n"
+						stderr = upstream and "" or lookup_error
 					elseif command[1] == "gh" and command[3] == "clone" then
 						vim.fn.mkdir(command[5], "p")
 					end
@@ -134,6 +135,211 @@ T["a failed lookup fails project and worktree preparation without prompting"] = 
 		}), vim.inspect(notifications))
 		assert(not vim.uv.fs_stat(vim.fs.joinpath(projects, "sample")))
 	]])
+end
+
+local missing = "GraphQL: Could not resolve to a Repository with the name 'me/sample'. (repository)"
+local question = "Create public GitHub repository sample? [y/N]: "
+
+T["a missing repository is created once confirmed, then cloned and given an initial commit"] = function()
+	child.lua(
+		[[
+		local missing, question = ...
+		lookup_error, answer = missing, "y"
+		local checkout = vim.fs.joinpath(projects, "sample", "main")
+		local done, ok = false, nil
+		git.ensure_worktree(vim.fs.joinpath(projects, "sample", "feature"), function(result) done, ok = true, result end)
+		assert(vim.wait(1000, function() return done end))
+		assert(ok, vim.inspect(notifications))
+		assert(vim.deep_equal(vim.list_slice(calls, 1, 6), {
+			"gh repo view sample --json defaultBranchRef -q .defaultBranchRef.name",
+			"gh repo create sample --public",
+			"gh repo clone sample " .. checkout,
+			"git -C " .. checkout .. " symbolic-ref HEAD refs/heads/main",
+			"git -C " .. checkout .. " commit --allow-empty -m chore: initial commit",
+			"git -C " .. checkout .. " push -u origin main",
+		}), vim.inspect(calls))
+		assert(count("worktree add") == 1, vim.inspect(calls))
+		assert(vim.deep_equal(prompts, { question }), vim.inspect(prompts))
+		assert(#notifications == 0, vim.inspect(notifications))
+	]],
+		{ missing, question }
+	)
+end
+
+T["declining or dismissing creation creates nothing"] = MiniTest.new_set({
+	parametrize = { { "n" }, { "" }, { "yes" }, { vim.NIL } },
+})
+
+T["declining or dismissing creation creates nothing"]["for answer"] = function(reply)
+	child.lua(
+		[[
+		local missing, question, reply = ...
+		lookup_error, answer = missing, reply ~= vim.NIL and reply or nil
+		assert(ensure("sample") == nil)
+		assert(vim.deep_equal(calls, { "gh repo view sample --json defaultBranchRef -q .defaultBranchRef.name" }))
+		assert(vim.deep_equal(prompts, { question }), vim.inspect(prompts))
+		assert(vim.deep_equal(notifications, { "Failed to look up repo sample: " .. missing }), vim.inspect(notifications))
+		assert(not vim.uv.fs_stat(vim.fs.joinpath(projects, "sample")))
+	]],
+		{ missing, question, reply }
+	)
+end
+
+T["overlapping requests share one prompt and one creation"] = MiniTest.new_set({
+	parametrize = { { true, true }, { false, true }, { true, false }, { false, false } },
+}, {
+	test = function(clone_first, succeeds)
+		child.lua(
+			[=[
+			local missing, question, clone_first, succeeds = ...
+			lookup_error, failing = missing, not succeeds and "gh repo create" or nil
+			local confirm
+			vim.ui.input = function(opts, callback)
+				if not vim.endswith(opts.prompt, "[y/N]: ") then
+					return callback("sample")
+				end
+				table.insert(prompts, opts.prompt)
+				confirm = callback
+			end
+			local shown = {}
+			package.loaded["neoplane.helpers.file_windows"] = { show = function(path) table.insert(shown, path) end }
+			local function project() start("project", "ensure_project", "sample") end
+			if clone_first then git.clone_github() else project() end
+			assert(vim.wait(1000, function() return confirm ~= nil end))
+			if clone_first then project() else git.clone_github() end
+			start("worktree", "ensure_worktree", vim.fs.joinpath(projects, "sample", "feature"))
+			assert(vim.tbl_isempty(results) and count("gh repo create") == 0, vim.inspect(calls))
+			confirm("y")
+			await(2)
+			assert(vim.wait(1000, function() return not succeeds or #shown == 1 end))
+			assert(results.worktree[1] == succeeds, vim.inspect(results))
+			assert(results.project[1] == (succeeds and vim.fs.joinpath(projects, "sample", "main") or nil))
+			assert(#shown == (succeeds and 1 or 0), vim.inspect(shown))
+			assert(vim.deep_equal(prompts, { question }), vim.inspect(prompts))
+			assert(count("gh repo view") == 1 and count("gh repo create") == 1, vim.inspect(calls))
+			assert(count("gh repo clone") == (succeeds and 1 or 0), vim.inspect(calls))
+			assert(vim.deep_equal(notifications, succeeds and {} or { "Failed to create repo sample: refused" }),
+				vim.inspect(notifications))
+		]=],
+			{ missing, question, clone_first, succeeds }
+		)
+	end,
+})
+
+T["a default checkout that appears while creation is asked about is used instead"] = function()
+	child.lua(
+		[[
+		lookup_error = ...
+		local checkout = vim.fs.joinpath(projects, "sample", "master")
+		vim.ui.input = function(_, callback)
+			vim.fn.mkdir(checkout, "p")
+			callback("y")
+		end
+		assert(ensure("sample") == checkout)
+		assert(count("gh repo create") == 0 and #notifications == 0, vim.inspect(calls))
+	]],
+		{ missing }
+	)
+end
+
+T["closing the creation prompt unanswered declines, and a later start asks again"] = function()
+	child.lua(
+		[[
+		lookup_error = ...
+		local window
+		vim.ui.input = function(opts)
+			table.insert(prompts, opts.prompt)
+			window = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, { split = "below" })
+		end
+		for attempt = 1, 2 do
+			results = {}
+			start("first", "ensure_project", "sample")
+			start("joined", "ensure_project", "sample")
+			assert(vim.wait(1000, function() return #prompts == attempt end))
+			vim.api.nvim_win_close(window, true)
+			await(2)
+			assert(results.first[1] == nil and results.joined[1] == nil)
+		end
+		assert(count("gh repo create") == 0 and #notifications == 2, vim.inspect(calls))
+	]],
+		{ missing }
+	)
+end
+
+T["a project that became a repository while creation was asked about is not created"] = function()
+	child.lua(
+		[[
+		lookup_error = ...
+		local repo_dir = vim.fs.joinpath(projects, "sample")
+		vim.ui.input = function(_, callback)
+			vim.fn.mkdir(vim.fs.joinpath(repo_dir, ".git"), "p")
+			callback("y")
+		end
+		assert(ensure("sample") == nil)
+		assert(count("gh repo create") == 0 and count("gh repo clone") == 0, vim.inspect(calls))
+		assert(vim.deep_equal(notifications, { "Cannot create sample: " .. repo_dir .. " is already a repository" }),
+			vim.inspect(notifications))
+	]],
+		{ missing }
+	)
+end
+
+T["creation is offered only for a creatable name"] = MiniTest.new_set({
+	parametrize = {
+		{ "me/My.repo_x-1", true },
+		{ "https://github.com/me/sample.git", true },
+		{ "git@github.com:me/sample.git", true },
+		{ "me/sam ple", false },
+		{ "https://github.com/me/sam~ple.git", false },
+		{ "git@github.com:me/sample!", false },
+		{ "caf\u{e9}", false },
+		{ "me/sample.GIT", false },
+		{ "sample.Git", false },
+		{ "https://github.com/me/sample.GIT", false },
+		{ "https://github.com/me/sample.gIt/", false },
+		{ "git@github.com:me/sample.GIT", false },
+	},
+})
+
+T["creation is offered only for a creatable name"]["for remote"] = function(remote, offered)
+	child.lua(
+		[[
+		local missing, remote, offered = ...
+		lookup_error, answer = missing, "n"
+		vim.fn.writefile(
+			{ "---", "remote: " .. vim.json.encode(remote), "---" },
+			vim.fs.joinpath(artifacts, "sample", "index.md")
+		)
+		assert(ensure("sample") == nil)
+		assert(#prompts == (offered and 1 or 0), vim.inspect(prompts))
+		assert(vim.deep_equal(notifications, { "Failed to look up repo " .. remote .. ": " .. missing }),
+			vim.inspect(notifications))
+	]],
+		{ missing, remote, offered }
+	)
+end
+
+T["a .git suffix of a shorthand remote is dropped before gh sees it"] = MiniTest.new_set({
+	parametrize = { { "me/sample.git", "me/sample" }, { "sample.git", "sample" } },
+})
+
+T["a .git suffix of a shorthand remote is dropped before gh sees it"]["for remote"] = function(remote, name)
+	child.lua(
+		[[
+		local missing, remote, name = ...
+		lookup_error, answer = missing, "y"
+		vim.fn.writefile({ "---", "remote: " .. remote, "---" }, vim.fs.joinpath(artifacts, "sample", "index.md"))
+		local checkout = vim.fs.joinpath(projects, "sample", "main")
+		assert(ensure("sample") == checkout)
+		assert(vim.deep_equal(vim.list_slice(calls, 1, 3), {
+			"gh repo view " .. name .. " --json defaultBranchRef -q .defaultBranchRef.name",
+			"gh repo create " .. name .. " --public",
+			"gh repo clone " .. name .. " " .. checkout,
+		}), vim.inspect(calls))
+		assert(vim.deep_equal(prompts, { "Create public GitHub repository " .. name .. "? [y/N]: " }), vim.inspect(prompts))
+	]],
+		{ missing, remote, name }
+	)
 end
 
 T["clone and project share an overlapping acquisition"] = MiniTest.new_set({

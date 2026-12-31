@@ -60,7 +60,8 @@ local function add_worktree(repo_root, worktree_path, branch, default_branch, ca
 end
 
 ---Callbacks waiting for the preparation under way of a project or worktree directory, besides the one that began it.
----`cloning` is the directory the preparation of a project is cloning into, once it does.
+---`cloning` is the directory the preparation of a project will clone into, set before it creates the repository or
+---clones.
 ---@type table<string, { cloning: string?, repo: string?, check_branch: boolean?, [integer]: function }>
 local pending = {}
 
@@ -127,15 +128,49 @@ local function lead(dir, callback, repo)
 	end
 end
 
---- Clone `repo` from GitHub into <repo_dir>/<default branch>. When it cannot be looked up, notify why as an error
---- and give `callback` nil.
---- @param repo string  user/repo or repo, or a URL, in a form gh accepts
+---The first directory of `repo_dir` named after one of `config.default_branches`, if any, and that branch.
+---@param repo_dir string
+---@return string?
+---@return string?
+local function default_checkout(repo_dir)
+	for _, branch in ipairs(config.default_branches) do
+		local candidate = vim.fs.joinpath(repo_dir, branch)
+		if vim.uv.fs_stat(candidate) then
+			return candidate, branch
+		end
+	end
+end
+
+---Whether `repo` may be offered for creation. A name GitHub would rewrite may not, nor one ending in `.git` with a capital
+---letter, which gh reports as missing even when the repository exists.
+---@param repo string  Any form gh accepts
+---@return boolean
+local function creatable(repo)
+	local name = vim.trim(repo):gsub("/+$", "")
+	if name:lower():match("%.git$") and not name:match("%.git$") then
+		return false
+	end
+	return repository_key(repo):match("[^/:]*$"):find("^[%l%d._-]+$") ~= nil
+end
+
+--- Clone `repo` from GitHub into <repo_dir>/<default branch>. When gh reports that there is no such repository and
+--- `repo_dir` has no `default_checkout`, ask whether to create it as a public one, then clone it and push an initial
+--- commit. Some names are never offered (see `creatable`). When it cannot be looked up and is not created,
+--- notify why as an error and give `callback` nil. A creation that fails, or is refused because `repo_dir` became a
+--- repository while asking, is notified as an error too.
+--- @param repo string  user/repo or repo, or a URL, in a form gh accepts; a `.git` suffix is dropped from a name that is
+--- not a URL
 --- @param repo_dir string
 --- @param callback fun(checkout: string|nil)
 --- @param check? fun(branch: string)  raises to refuse a branch to clone, before anything is created; not called for one
 --- already cloned
---- @param on_clone? fun(clone_dir: string)  called before cloning into a `clone_dir` that does not exist yet
+--- @param on_clone? fun(clone_dir: string)  called before cloning into a `clone_dir` that does not exist yet, and before
+--- creating the repository that will be cloned there
 local function obtain(repo, repo_dir, callback, check, on_clone)
+	if not repo:find(":", 1, true) then
+		repo = repo:gsub("%.git$", "")
+	end
+
 	local function clone(branch, created)
 		local clone_dir = vim.fs.joinpath(repo_dir, branch)
 		if vim.uv.fs_stat(clone_dir) then
@@ -181,6 +216,42 @@ local function obtain(repo, repo_dir, callback, check, on_clone)
 		end)
 	end
 
+	local function offer_creation(decline)
+		local branch = config.default_branches[1]
+		if check then
+			check(branch)
+		end
+		require("neoplane.helpers.confirm")("Create public GitHub repository " .. repo .. "?", function(confirmed)
+			if not confirmed then
+				return decline()
+			end
+			local checkout = default_checkout(repo_dir)
+			if checkout then
+				return callback(checkout)
+			end
+			if vim.uv.fs_stat(vim.fs.joinpath(repo_dir, ".git")) then
+				vim.notify(
+					string.format("Cannot create %s: %s is already a repository", repo, repo_dir),
+					vim.log.levels.ERROR
+				)
+				return callback(nil)
+			end
+			if check then
+				check(branch)
+			end
+			if on_clone then
+				on_clone(vim.fs.joinpath(repo_dir, branch))
+			end
+			run({ "gh", "repo", "create", repo, "--public" }, function(created, result)
+				if not created then
+					vim.notify("Failed to create repo " .. repo .. ": " .. vim.trim(result), vim.log.levels.ERROR)
+					return callback(nil)
+				end
+				clone(branch, true)
+			end)
+		end)
+	end
+
 	run(
 		{ "gh", "repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name" },
 		function(exists, output)
@@ -190,19 +261,27 @@ local function obtain(repo, repo_dir, callback, check, on_clone)
 			if exists then
 				return clone(config.default_branches[1], true)
 			end
-			vim.notify("Failed to look up repo " .. repo .. ": " .. vim.trim(output), vim.log.levels.ERROR)
-			callback(nil)
+			local function fail()
+				vim.notify("Failed to look up repo " .. repo .. ": " .. vim.trim(output), vim.log.levels.ERROR)
+				callback(nil)
+			end
+			local missing = output:find("Could not resolve to a Repository", 1, true)
+			if not missing or not creatable(repo) or default_checkout(repo_dir) then
+				return fail()
+			end
+			offer_creation(fail)
 		end
 	)
 end
 
---- Find the default checkout of a project, cloning its repo when missing (see `obtain`).
+--- Find the default checkout of a project, cloning its repo when missing, or creating it once confirmed when GitHub has
+--- none (see `obtain`).
 --- A direct repository is its own default checkout.
 --- The repo comes from the `remote` frontmatter field of the project's artifact index.md.
 --- A call made while the project is being cloned waits for that attempt and gets its result, unless a default checkout
 --- that the attempt is not cloning exists.
 --- A branch to clone that contains `/`, the default one on GitHub or else `config.default_branches[1]`, is refused before
---- anything is created: the attempt ends with nil, then an assertion raises.
+--- anything is created or asked: the attempt ends with nil, then an assertion raises.
 --- @param project string
 --- @param callback fun(checkout: string|nil)
 function M.ensure_project(project, callback)
@@ -243,7 +322,7 @@ function M.ensure_project(project, callback)
 end
 
 --- Create a missing <projects>/<repo>/<branch> worktree before using it,
---- cloning the repo first when needed. Other paths are left alone.
+--- cloning the repo first when needed, or creating it once confirmed (see `obtain`). Other paths are left alone.
 --- A call made while `dir` is being added or cloned, or while it is missing and its project is being cloned, waits for the
 --- outcome.
 function M.ensure_worktree(dir, callback)
@@ -435,8 +514,9 @@ end
 ---repository has no such worktree, an error is notified. Surrounding whitespace is trimmed from the request, an HTTP(S)
 ---URL of a page inside a repository on `github.com` or `www.github.com` is cut to the repository, and trailing slashes and
 ---a `.git` suffix are dropped. One that then names no repository, or whose only `/` were trailing ones, is refused with
----an error notification; an empty or blank one is ignored. A repository that cannot be looked up fails with an error
----notification (see `obtain`).
+---an error notification; an empty or blank one is ignored. A repository that GitHub does not have is created once
+---confirmed, unless <projects>/<name> has a checkout or the name is one never offered (see `creatable`); one that cannot
+---be looked up otherwise fails with an error notification (see `obtain`).
 function M.clone_github()
 	vim.ui.input({ prompt = "Github repo (user/repo or repo): " }, function(input)
 		local request = vim.trim(input or "")
@@ -520,13 +600,7 @@ function M.create_worktree(branch, on_success)
 		return
 	end
 
-	local default_branch
-	for _, candidate in ipairs(config.default_branches) do
-		if vim.uv.fs_stat(parent .. "/" .. candidate) then
-			default_branch = candidate
-			break
-		end
-	end
+	local _, default_branch = default_checkout(parent)
 	if not default_branch then
 		vim.notify("Default branch worktree not found in " .. parent, vim.log.levels.ERROR)
 		return
@@ -1002,14 +1076,7 @@ function M.merge_to_default()
 			vim.notify("Current worktree must be on a non-default branch", vim.log.levels.ERROR)
 			return
 		end
-		local default_path
-		for _, candidate in ipairs(config.default_branches) do
-			local path = vim.fs.joinpath(vim.fs.dirname(worktree_path), candidate)
-			if vim.uv.fs_stat(path) then
-				default_path = path
-				break
-			end
-		end
+		local default_path = default_checkout(vim.fs.dirname(worktree_path))
 		if not default_path then
 			vim.notify("Default branch worktree not found", vim.log.levels.ERROR)
 			return
