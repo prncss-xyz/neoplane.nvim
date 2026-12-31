@@ -1,6 +1,7 @@
 local discovery = require("neoplane.helpers.discovery")
 local lifecycle_source = require("neoplane.terms.artifacts.lifecycle_source")
 local step_config = require("neoplane.terms.artifacts.steps")
+local text_lock = require("neoplane.helpers.text_lock")
 local M = {}
 
 local started = false
@@ -106,6 +107,35 @@ local function owns_lock()
 	return live_holder(lock_path()) == vim.uv.os_getpid()
 end
 
+---Whether Neovim exits. Its wait for a merge still runs the event loop, where nothing new must start.
+local function exiting()
+	return vim.v.exiting ~= vim.NIL
+end
+
+local pending_lock_notification
+
+local function schedule_on_lock()
+	local callback = require("neoplane.config").on_lock
+	-- This callback belongs to this acquisition, not the discovery pass or later ownership by the same PID.
+	local acquisition = callback and {} or nil
+	pending_lock_notification = acquisition
+	if not acquisition then
+		return
+	end
+	text_lock.schedule(function()
+		if pending_lock_notification ~= acquisition then
+			return
+		end
+		pending_lock_notification = nil
+		if not exiting() and owns_lock() then
+			local ok, err = pcall(callback)
+			if not ok then
+				vim.notify("on_lock failed: " .. tostring(err), vim.log.levels.ERROR)
+			end
+		end
+	end)
+end
+
 local function read_holder(path)
 	local data, opened = discovery.read(path, lock_pid_bytes)
 	if opened then
@@ -137,15 +167,19 @@ local function acquire()
 	vim.fn.mkdir(vim.fs.dirname(path), "p")
 	local temporary = path .. "." .. pid
 	assert(vim.fn.writefile({ tostring(pid) }, temporary) == 0, "Could not write auto lock: " .. temporary)
-	vim.uv.fs_link(temporary, path)
+	local linked = vim.uv.fs_link(temporary, path)
 	vim.uv.fs_unlink(temporary)
-	return live_holder(path) == pid
+	local leading = live_holder(path) == pid
+	if linked and leading then
+		schedule_on_lock()
+	end
+	return leading
 end
 
 function M.release()
 	local path = lock_path()
-	if live_holder(path) == vim.uv.os_getpid() then
-		vim.uv.fs_unlink(path)
+	if live_holder(path) ~= vim.uv.os_getpid() or vim.uv.fs_unlink(path) then
+		pending_lock_notification = nil
 	end
 end
 
@@ -359,11 +393,6 @@ local function positive_integer_option(name, default)
 end
 
 local advance
-
----Whether Neovim exits. Its wait for a merge still runs the event loop, where nothing new must start.
-local function exiting()
-	return vim.v.exiting ~= vim.NIL
-end
 
 ---Update the merge queue in the instance holding the auto lock, and start its merges unless the mode is `off`. In `off`,
 ---an instance that does not hold the lock already leaves it to others.

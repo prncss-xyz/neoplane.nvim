@@ -59,6 +59,7 @@ The term and auto mode cases are spread over several specs. Run any of them by i
 | `tests/neoplane/terms_end_detach_spec.lua` | ends and restarts while a buffer closes, hides or detaches |
 | `tests/neoplane/terms_end_output_spec.lua` | buffers and output of ended terms |
 | `tests/neoplane/terms_end_starting_spec.lua` | terms that end, are killed or fail while they start |
+| `tests/neoplane/terms/artifacts/auto_lock_spec.lua` | auto lock acquisition and deferred `on_lock` delivery |
 | `tests/neoplane/terms/artifacts/auto_modes_isolate_spec.lua` | isolate mode |
 | `tests/neoplane/terms/artifacts/auto_modes_capacity_spec.lua` | capacity, scopes and the stalled term policy |
 | `tests/neoplane/terms/artifacts/auto_modes_selection_spec.lua` | which tasks start, and confirmations |

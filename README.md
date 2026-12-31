@@ -216,6 +216,7 @@ Reading and writing frontmatter uses the `lyaml` Lua module when it is installed
 | `notify(title, message)` | Shows a notification that a terminal program sends with OSC 777. |
 | `on_status(item)` | Called when the status of a terminal changes out of view. `item` has `key`, `cwd`, `title`, `status` and `changed`, which is true until the terminal is seen. The status is `idle`, `working`, `blocked`, `success`, `failure` or `killed`. |
 | `on_working_change(working)` | Optional. Called when the first terminal starts working, and when the last one stops. |
+| `on_lock()` | Optional. Called once on the main loop for each new acquisition of the shared auto lock, including in off mode if a conditional automatic command takes the lock with no tasks queued. Already owning the lock does not count. Delivery waits until a term can be started and is skipped if Neovim starts exiting or no longer holds that acquisition. The return value is ignored; a synchronous error is reported without retrying or stopping automation. The callback inherits the auto lock's PID and stale-file rules; it is not a separate process-wide singleton. |
 | `on_zone(zone)` | Optional. Called with the directory of the new zone: the checkout an artifact file belongs to, or else the root of the file, or its directory when it has no root. It can set a theme for each project. |
 
 To keep the computer awake while agents work, on macOS and WSL, use `require("neoplane.helpers.inhibit_sleep").set` as `on_working_change`; elsewhere it does nothing:
@@ -573,6 +574,7 @@ The functions of `require("neoplane.terms")` take a query, a table that selects 
 | Field | Selects |
 | --- | --- |
 | `key` | Terminals of the command with that name. |
+| `instance_count` | The terminal with this number. If the call starts a terminal, this is its requested number. |
 | `tag` | Terminals with that tag, such as `agent`. |
 | `cwd` | Terminals running in that directory, its parents or its subdirectories; for `$HOME`, only those in it or its parents. The default is the current directory, the checkout of the current artifact file and `$HOME`. `require("neoplane.terms.get_query_fn").any` selects every directory. |
 | `prompt` | Asks which one to use with `vim.ui.select`, under this title. It lists the terminals, or the commands when there is none. |
@@ -587,13 +589,14 @@ terms.toggle({ prompt = "Select terminal", cwd = require("neoplane.terms.get_que
 terms.focus({ key = "word count", display_name = "word count", cmd = "wc README.md" })
 ```
 
-Each terminal has a number, shown after its name. A count typed before a mapping selects that terminal, whatever the query says.
+Each terminal has a number, shown after its name. A count typed before a mapping normally supplies that number, overriding `query.instance_count`. `prepare(query, { ignore_count = true })` ignores the keyboard count and uses the query's number if one is given.
 
 | Function | Effect |
 | --- | --- |
 | `focus(query)` | Shows a terminal. |
 | `toggle(query)` | Shows a terminal, or hides it when it is shown. |
 | `start(query)` | Starts a new terminal even when one matches. A count is the number to give it. |
+| `prepare(query, opts?)` | Reuses a matching terminal without showing or restarting it, or starts one in the background. For automatic callers, `{ ignore_count = true }` ignores the keyboard count and still honors an explicit `query.instance_count`. |
 | `restart(query)` | Stops and starts again the job of a terminal. When none matches, it starts and shows one, as `focus` does. |
 | `run_or_raise(true)` | Selects among running terminals and the commands available here. With `false`, it only lists commands. |
 | `toggle_or_default()` | Toggles the last used terminal, or starts `default_command` when there is none. |

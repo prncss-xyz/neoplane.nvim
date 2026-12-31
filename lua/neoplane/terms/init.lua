@@ -739,9 +739,11 @@ local function any_command(commands)
 	return item
 end
 
-local function normalize_query(query)
+local function normalize_query(query, ignore_count)
 	query = vim.tbl_extend("keep", query or {}, {})
-	query.instance_count = vim.v.count > 0 and vim.v.count or query.instance_count
+	if not ignore_count and vim.v.count > 0 then
+		query.instance_count = vim.v.count
+	end
 	if query.cwd == nil then
 		query.cwd = { vim.fn.getcwd(), vim.env.HOME }
 		local context_dir = require("neoplane.terms.artifacts.cwd").context_dir()
@@ -840,24 +842,37 @@ local function get_query_commands(query, filter, callback, prefer_direct, forkin
 	end)()
 end
 
-local function counted_term(query)
+local function counted_term(query, ignore_count)
 	local instance = history.find(get_filter({ instance_count = query.instance_count }))
 	if
-		instance and (vim.v.count > 0 or instance.status ~= "preparing" or not query.key or query.key == instance.key)
+		instance
+		and (
+			(not ignore_count and vim.v.count > 0)
+			or instance.status ~= "preparing"
+			or not query.key
+			or query.key == instance.key
+		)
 	then
 		return instance
 	end
 end
 
-local function with_query(query, cb, preparing, paste)
-	query = normalize_query(query)
+local function with_query(query, cb, preparing, paste, ignore_count)
+	query = normalize_query(query, ignore_count)
 	if query.instance_count then
-		local instance = counted_term(query)
+		local instance = counted_term(query, ignore_count)
 		if instance then
 			return cb(instance)
 		end
 	end
 	local filter = get_filter(query)
+	local command_filter = filter
+	if ignore_count and query.instance_count then
+		-- The explicit number reserves a term, not a command tagged with Neovim's last keyboard count.
+		local command_query = vim.tbl_extend("force", {}, query)
+		command_query.instance_count = nil
+		command_filter = get_filter(command_query)
+	end
 	if query.prompt then
 		local items = history.filter(filter)
 		table.sort(items, lt_item)
@@ -871,7 +886,7 @@ local function with_query(query, cb, preparing, paste)
 				end
 			end)
 		end
-		return get_query_commands(query, filter, function(commands, on_failure, guard)
+		return get_query_commands(query, command_filter, function(commands, on_failure, guard)
 			items = utils.all_of(commands)
 			table.sort(items, lt_item)
 			vim.ui.select(
@@ -894,7 +909,7 @@ local function with_query(query, cb, preparing, paste)
 	if item then
 		return cb(item)
 	end
-	get_query_commands(query, filter, function(commands, on_failure)
+	get_query_commands(query, command_filter, function(commands, on_failure)
 		local command = any_command(commands)
 			or vim.tbl_extend("force", without_query_options(query), { cwd = query.cwd[1] })
 		make_item(command, function(instance)
@@ -1076,8 +1091,10 @@ function M.raise_panel()
 	end)
 end
 
-function M.prepare(query)
-	with_query(query, prepare, true)
+---Reuse a matching term without showing it, or start it in the background.
+---@param opts? { ignore_count?: boolean } Ignore the keyboard count, but honor `query.instance_count`.
+function M.prepare(query, opts)
+	with_query(query, prepare, true, nil, opts and opts.ignore_count)
 end
 
 local function prepare_put(arg)

@@ -2304,6 +2304,46 @@ for _, mode in ipairs({ "direct", "prompt" }) do
 	end
 end
 
+T["create_term"]["prepare ignores the keyboard count only when requested, preserving an explicit number"] = function()
+	child.lua([[
+		local config = require("neoplane.config")
+		vim.fn.mkdir(root, "p")
+		config.middlewares = {}
+		config.commands = { named = { cmd = show_line("named") }, numbered = { cmd = show_line("numbered") } }
+		local terms = require("neoplane.terms")
+		local function listed(key)
+			return terms.panel_history.filter(function(item) return item.key == key end)
+		end
+		local function shows(item, marker)
+			return vim.tbl_contains(vim.api.nvim_buf_get_lines(item.term.terminal.bufnr, 0, -1, false), marker)
+		end
+		local window, buffer = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+		terms.start({ key = "other", cmd = "cat", cwd = root, hidden = true, instance_count = 7 })
+		local other_job = listed("other")[1].term.terminal.job_id
+		vim.keymap.set("n", "gZ", function() end)
+		vim.api.nvim_feedkeys("7gZ", "xt", false)
+		assert(vim.v.count == 7)
+		local named = { key = "named", cwd = root }
+		terms.prepare(named)
+		assert(#listed("named") == 0)
+		terms.prepare(named, { ignore_count = true })
+		local item = listed("named")[1]
+		assert(item and item.instance_count ~= 7 and is_running(item.term.terminal.job_id))
+		wait_for(function() return shows(item, "named") end)
+		terms.prepare(named, { ignore_count = true })
+		assert(#listed("named") == 1 and listed("named")[1] == item)
+
+		terms.prepare({ key = "numbered", cwd = root, instance_count = 9 }, { ignore_count = true })
+		local numbered = listed("numbered")[1]
+		assert(numbered and numbered.instance_count == 9 and is_running(numbered.term.terminal.job_id))
+		wait_for(function() return shows(numbered, "numbered") end)
+		assert(vim.v.count == 7 and listed("other")[1].term.terminal.job_id == other_job)
+		assert(#vim.api.nvim_list_wins() == 1 and vim.api.nvim_get_current_win() == window)
+		assert(vim.api.nvim_get_current_buf() == buffer)
+		for _, entry in ipairs({ item, numbered, listed("other")[1] }) do entry.term:kill(true) end
+	]])
+end
+
 T["create_term"]["prepare abandons a failed configured job through the command callback"] = function()
 	child.lua([[
 		local config = require("neoplane.config")
