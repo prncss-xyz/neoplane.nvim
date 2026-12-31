@@ -155,7 +155,9 @@ T["the regular prompt sends literal arguments to the selected wrapped headless a
 		file(bin .. "/codex", {
 			"#!/bin/sh",
 			[[printf '%s\0' "$PWD" "$TASK_CONTEXT" "$WRAPPED" "$@" > "$TASK_CAPTURE"]],
-			[[printf '%s\n' '---' 'status: later 2' '---' > "$TASK_CONTEXT/skill filed.task.md"]],
+			[[mkdir "$TASK_CONTEXT/skill filed"]],
+			[[printf '%s\n' '---' 'status: later 2' '---' > "$TASK_CONTEXT/skill filed/task.md"]],
+			[[printf '%s\n' 'ordinary artifact' > "$TASK_CONTEXT/skill filed.task.md"]],
 			[[printf '%s\n' 'Planning warning from the skill']],
 		})
 		file(bin .. "/wrap", { "#!/bin/sh", "export WRAPPED=yes", [[exec "$@"]] })
@@ -224,7 +226,7 @@ T["the regular prompt sends literal arguments to the selected wrapped headless a
 		}
 		assert(vim.deep_equal(actual, expected), vim.inspect(actual))
 		assert(messages[#messages][1] ==
-			[[Created destination/team's mixed scope/skill filed.task.md]] .. "\n\nPlanning warning from the skill")
+			[[Created destination/team's mixed scope/skill filed/task.md]] .. "\n\nPlanning warning from the skill")
 	]=])
 end
 
@@ -256,6 +258,30 @@ for _, case in ipairs({
 			assert(done[1] and messages[#messages][1]:find("orphan/scope not created/layout/task.md", 1, true))
 		]], case)
 	end
+end
+
+T["submits from the source-linked checkout of a bare nested destination"] = function()
+	child.lua([[
+		local task = target .. "/misc/owner/task.md"
+		local notes = target .. "/misc/owner/notes"
+		file(task)
+		vim.fn.mkdir(notes, "p")
+		local checkouts = root .. "/projects/orphan"
+		for _, branch in ipairs({ "main", "linked" }) do
+			assert(vim.system({ "git", "init", "-b", branch, checkouts .. "/" .. branch }):wait().code == 0)
+		end
+		local linked = checkouts .. "/linked"
+		require("neoplane.terms.artifacts.paths").link(linked, vim.fs.dirname(task), task)
+		capture_process()
+		local done = submit(notes)
+		wait_for(function() return calls[1] ~= nil end)
+		local cwd = calls[1].opts.cwd
+		file(notes .. "/new task/task.md")
+		calls[1].complete({ code = 0, stdout = "Created the task" })
+		wait_for(function() return done[1] ~= nil end)
+		assert(done[1])
+		assert(cwd == linked, cwd)
+	]])
 end
 
 T["rejects unsupported defaults and newline headers without launching"] = function()
@@ -297,12 +323,12 @@ T["requires a new visible task in the exact filing directory and a successful ex
 		end
 		run({ code = 0, stdout = "Refused: unknown status" }, {}, { "No new task", "Refused: unknown status" })
 		run({ code = 0, stdout = "I created the task" },
-			{ "existing.task.md", "existing.plan.md", "task.md", "sub/too deep/task.md", "sub/nested.task.md", ".hidden.task.md" },
+			{ "existing.task.md", "existing.plan.md", "task.md", "sub/too deep/task.md", "sub/nested.task.md", "only-flat.task.md", ".hidden.task.md" },
 			{ "No new task", "I created the task" })
 		run({ code = 2, stdout = "Partial work", stderr = "process failed" }, { "stray/task.md" },
 			{ "exit 2", "Inspect", "Partial work", "process failed" })
-		run({ code = 0, stdout = "I created two" }, { "extra/task.md", "second.task.md" },
-			{ "More than one new task", "orphan/scope/extra/task.md", "orphan/scope/second.task.md", "I created two" })
+		run({ code = 0, stdout = "I created two" }, { "extra/task.md", "second/task.md", "other.task.md" },
+			{ "More than one new task", "orphan/scope/extra/task.md", "orphan/scope/second/task.md", "I created two" })
 		harness.focus_last_created_artifact()
 		assert(messages[#messages][1] == "No artifact has been created in this session")
 	]])
@@ -374,7 +400,7 @@ T["does not confirm a task behind a symlink installed during the skill run"] = f
 		local outside = root .. "/outside"
 		assert(vim.uv.fs_rename(scope, outside))
 		assert(vim.uv.fs_symlink(outside, scope))
-		local task = directory .. "/hidden from panel.task.md"
+		local task = directory .. "/hidden from panel/task.md"
 		file(task, { "---", "status: inbox", "---" })
 		assert(#indexed_tasks() == 0, "the panel must not traverse the symlink")
 		calls[1].complete({ code = 0, stdout = "Filed a task" })
@@ -399,13 +425,23 @@ T["confirms and indexes a task below a configured symlink artifacts root"] = fun
 		local done = submit(directory)
 		wait_for(function() return calls[1] ~= nil end)
 		assert(calls[1].opts.cwd == alias .. "/orphan" and not vim.uv.fs_stat(directory))
-		local task = directory .. "/visible.task.md"
+		local task = directory .. "/visible/task.md"
 		file(task, { "---", "status: inbox", "---" })
 		calls[1].complete({ code = 0 })
 		wait_for(function() return done[1] ~= nil end)
 		assert(vim.deep_equal(done, { true }), vim.inspect(messages))
 		local indexed = indexed_tasks()
 		assert(#indexed == 1 and indexed[1].path == task, vim.inspect(indexed))
+		local focused
+		package.loaded["neoplane.helpers.file_windows"] = { show = function(path) focused = path end }
+		harness.focus_last_created_artifact()
+		assert(focused == task)
+		assert(vim.fn.delete(task) == 0)
+		file(directory .. "/visible.task.md")
+		focused = nil
+		harness.focus_last_created_artifact()
+		assert(not focused and messages[#messages][1] == "Task no longer exists: " .. task)
+
 	]])
 end
 
@@ -432,7 +468,7 @@ T["reserves the project and first scope through middleware, permits other scopes
 		resumes[2]()
 		resumes[3]()
 		wait_for(function() return #calls == 2 end)
-		file(target .. "/unrelated/new.task.md")
+		file(target .. "/unrelated/new/task.md")
 		file(artifacts .. "/second project/misc/task name/task.md")
 		calls[1].complete({ code = 0 })
 		calls[2].complete({ code = 0 })
@@ -446,7 +482,7 @@ T["reserves the project and first scope through middleware, permits other scopes
 		assert(vim.deep_equal(submit(target .. "/misc/sibling"), { false }))
 		resumes[4]()
 		wait_for(function() return #calls == 3 end)
-		file(target .. "/misc/nested/final.task.md")
+		file(target .. "/misc/nested/final/task.md")
 		calls[3].complete({ code = 0 })
 		wait_for(function() return nested[1] ~= nil end)
 		assert(nested[1])
@@ -455,7 +491,7 @@ T["reserves the project and first scope through middleware, permits other scopes
 		resumes[5]()
 		wait_for(function() return #calls == 4 end)
 		assert(calls[4].cmd[#calls[4].cmd] == "/skill:create-task-from-input orphan\ninbox\nDraft")
-		file(target .. "/misc/retry.task.md")
+		file(target .. "/misc/retry/task.md")
 		calls[4].complete({ code = 0 })
 		wait_for(function() return retry[1] ~= nil end)
 		assert(retry[1])

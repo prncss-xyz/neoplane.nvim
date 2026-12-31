@@ -86,7 +86,7 @@ local function add_owner(directories, directory, owner)
 	table.insert(directories[directory], owner)
 end
 
----Terms listed under each non-flat task, ended ones included, by the task path joined with `/`. A task owns its
+---Terms listed under each task, ended ones included, by the task path joined with `/`. A task owns its
 ---artifact folder and its worktree, and a term goes to every owner of the deepest artifact folder or checkout holding
 ---it, so a checkout with no owner lists its terms nowhere. An unlinked checkout belongs to the tasks whose branch names
 ---it. A linked one belongs to the tasks its links select: for a linked file the nearest task folder at or above it, for a
@@ -104,13 +104,11 @@ local function terms_by_task(tasks, links)
 	local paths = require("neoplane.terms.artifacts.paths")
 	local task_owners, branches = {}, {}
 	for _, task in ipairs(tasks) do
-		if not task.flat then
-			local owner = table.concat(task.parts, "/")
-			add_owner(task_owners, vim.fs.normalize(task.cwd), owner)
-			local identity = paths.source(task.path, "task.md")
-			if not identity.default then
-				add_owner(branches, vim.fs.normalize(paths.checkout(identity.project, identity.branch)), owner)
-			end
+		local owner = table.concat(task.parts, "/")
+		add_owner(task_owners, vim.fs.normalize(task.cwd), owner)
+		local identity = paths.source(task.path)
+		if not identity.default then
+			add_owner(branches, vim.fs.normalize(paths.checkout(identity.project, identity.branch)), owner)
 		end
 	end
 	local directories = vim.tbl_extend("force", {}, task_owners)
@@ -224,8 +222,7 @@ local function create_rows(tasks, statuses, status_names, root_parts, terms)
 					table.insert(child_parts, name)
 					local has_children = not vim.tbl_isempty(child.children)
 					local function append_row(task)
-						local icon = task and task.flat and "󰈙" or "󰉋"
-						local decoration = string.rep("  ", depth) .. icon .. " "
+						local decoration = string.rep("  ", depth) .. "󰉋 "
 						table.insert(result, {
 							text = decoration .. name .. merge_marker(task),
 							title = { start_col = #decoration, end_col = #decoration + #name },
@@ -272,6 +269,7 @@ local function same_row(row, selected)
 		and row.status == selected.status
 		and row.root == selected.root
 		and row.footer == selected.footer
+		and (row.task and row.task.path) == (selected.task and selected.task.path)
 		and vim.deep_equal(row.parts, selected.parts)
 end
 
@@ -299,7 +297,7 @@ local function active_task_line()
 	local selected, depth
 	for index, row in ipairs(state.rows) do
 		local task = row.task
-		if task and (task.flat and task.files[path] or (not task.flat and vim.startswith(path, task.cwd .. "/"))) then
+		if task and vim.startswith(path, task.cwd .. "/") then
 			if not depth or #task.parts > depth then
 				selected, depth = index, #task.parts
 			end

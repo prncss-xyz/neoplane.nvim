@@ -105,20 +105,47 @@ T["update_status ignores loaded buffers whose name merely contains the task path
 	)
 end
 
-T["update_status from an artifact reloads the sibling task buffer"] = function()
+T["update_status from a nested former flat artifact reloads the nearest task buffer"] = function()
 	child.lua([[
 		local dir = vim.fs.joinpath(artifacts, "proj", "misc", "a")
 		task = write(vim.fs.joinpath(dir, "task.md"), { "body" })
 		vim.cmd.edit(task)
 		task_buffer = vim.api.nvim_get_current_buf()
-		local plan = write(vim.fs.joinpath(dir, "plan.md"), { "plan" })
+		local plan = write(vim.fs.joinpath(dir, "notes", "old.task.md"), { "plan" })
+		write(vim.fs.joinpath(vim.fs.dirname(dir), "task.md"), { "outer" })
 		vim.cmd.edit(plan)
 		frontmatter.update_status()
+		assert(vim.deep_equal(lines(vim.fs.joinpath(vim.fs.dirname(dir), "task.md")), { "outer" }))
 		assert(vim.deep_equal(lines(plan), { "plan" }))
 		assert(not vim.bo.modified)
 		result = vim.api.nvim_buf_get_lines(task_buffer, 0, -1, false)
 	]])
 	MiniTest.expect.equality(child.lua_get("result"), { "---", "status: done", "---", "", "body" })
+end
+
+T["update_status finds the nearest task and its loaded buffer under a symlinked artifacts root"] = function()
+	child.lua([[
+		local dir = vim.fs.joinpath(artifacts, "proj", "misc", "a")
+		local task = write(vim.fs.joinpath(dir, "task.md"), { "body" })
+		local notes = write(vim.fs.joinpath(dir, "notes", "notes.md"), { "notes" })
+		local alias = vim.fs.joinpath(root, "alias")
+		assert(vim.uv.fs_symlink(artifacts, alias))
+		require("neoplane.config").dirs.artifacts = alias
+		local alias_dir = vim.fs.joinpath(alias, "proj", "misc", "a")
+		vim.cmd.edit(vim.fs.joinpath(alias_dir, "task.md"))
+		assert(vim.api.nvim_buf_get_name(0) == task)
+		vim.o.hidden = true
+		local task_buffer = vim.api.nvim_get_current_buf()
+		vim.api.nvim_buf_set_lines(task_buffer, 0, -1, false, { "draft" })
+		vim.cmd.edit(vim.fs.joinpath(alias_dir, "notes", "notes.md"))
+		frontmatter.update_status()
+		assert(#notifications == 0, vim.inspect(notifications))
+		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(task_buffer, 0, -1, false), {
+			"---", "status: done", "---", "", "draft",
+		}))
+		assert(vim.deep_equal(lines(task), { "body" }))
+		assert(vim.deep_equal(lines(notes), { "notes" }))
+	]])
 end
 
 T["update_status updates the given task file, not the current buffer's task"] = function()
@@ -135,13 +162,13 @@ T["update_status updates the given task file, not the current buffer's task"] = 
 	)
 end
 
-T["task helpers refuse other files without prompting"] = MiniTest.new_set({
+T["task helpers refuse standalone former flat artifacts without prompting"] = MiniTest.new_set({
 	parametrize = { { "update_status" }, { "add_dependency" } },
 }, {
 	test = function(helper)
 		child.lua([[
 			local action = frontmatter[...]
-			local plan = write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "plan.md"), { "plan" })
+			local plan = write(vim.fs.joinpath(artifacts, "proj", "misc", "a", "old.task.md"), { "plan" })
 			vim.ui.select = function() error("Unexpected prompt") end
 			vim.cmd.edit(plan)
 			action()

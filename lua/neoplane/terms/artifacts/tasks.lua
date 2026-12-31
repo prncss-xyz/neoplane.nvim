@@ -192,8 +192,8 @@ local function scan_task_context(next_watchers, candidates)
 	for _, candidate in ipairs(candidates) do
 		local branches = next_projects.branches[candidate.project]
 		if branches then
-			local branch = paths.source(candidate.path).branch
-			forked[candidate] = not paths.is_default(branch) and branches[branch] == true
+			local source = paths.source(candidate.path)
+			forked[candidate] = source.task == candidate.path and not source.default and branches[source.branch] == true
 		end
 	end
 	local dependency_root = vim.fs.abspath(root)
@@ -215,22 +215,6 @@ local function finish_rebuild(id, next_watchers, next_files, candidates, context
 		pending = pending - 1
 		if pending > 0 or id ~= generation then
 			return
-		end
-		local flat_parts = {}
-		local directory_parts = {}
-		for _, task in ipairs(next_tasks) do
-			local key = table.concat(task.parts, "/")
-			if task.flat then
-				flat_parts[key] = true
-			else
-				directory_parts[key] = true
-			end
-		end
-		for _, task in ipairs(next_tasks) do
-			local key = table.concat(task.parts, "/")
-			if flat_parts[key] and directory_parts[key] then
-				task.logical_status = "ERROR:DUPLICATE"
-			end
 		end
 		local by_path = {}
 		for _, task in ipairs(next_tasks) do
@@ -342,7 +326,7 @@ local function finish_rebuild(id, next_watchers, next_files, candidates, context
 				context.forked[candidate] == true
 			)
 			candidate.block_reasons =
-				require("neoplane.terms.artifacts.blocks").reasons(candidate.block_present or candidate.present)
+				require("neoplane.terms.artifacts.blocks").reasons(candidate.present)
 			candidate.blocked = #candidate.block_reasons > 0
 			candidate.dependency_blocked = false
 			candidate.logical_status = candidate.status
@@ -436,61 +420,15 @@ local function rebuild()
 				for path in pairs(directory_files) do
 					present[vim.fs.basename(path)] = true
 				end
-				local block_files = { [""] = {} }
-				for name in pairs(present) do
-					local branch = name:match("^(.*)%.task%.md$")
-					if branch then
-						block_files[branch] = {}
-					end
-				end
-				for name in pairs(present) do
-					local stem = name:match("^(.+)%.blocked%.md$") or name:match("^(.+)%.unblocked%.md$")
-					if stem then
-						local owner = ""
-						for branch in pairs(block_files) do
-							if branch ~= "" and #branch > #owner and vim.startswith(stem, branch .. ".") then
-								owner = branch
-							end
-						end
-						block_files[owner][name:sub(#owner + (owner == "" and 1 or 2))] = true
-					end
-				end
 				if in_project and directory_files[task_file] then
 					table.insert(candidates, {
 						project = parts[1],
-						branch = parts[#parts],
 						parts = vim.deepcopy(parts),
 						cwd = dir,
 						path = task_file,
 						files = directory_files,
 						present = present,
-						block_present = block_files[""],
-						flat = false,
 					})
-				end
-				for path in pairs(directory_files) do
-					local branch = vim.fs.basename(path):match("^(.*)%.task%.md$")
-					if in_project and branch then
-						local task_parts = vim.deepcopy(parts)
-						table.insert(task_parts, branch)
-						local flat_present = {}
-						for name in pairs(present) do
-							if vim.startswith(name, branch .. ".") then
-								flat_present[name:sub(#branch + 2)] = true
-							end
-						end
-						table.insert(candidates, {
-							project = task_parts[1],
-							branch = task_parts[#task_parts],
-							parts = task_parts,
-							cwd = dir,
-							path = path,
-							files = { [path] = true },
-							present = flat_present,
-							block_present = block_files[branch],
-							flat = true,
-						})
-					end
 				end
 				for _, name in ipairs(child_dirs) do
 					local child_parts = vim.deepcopy(parts)
@@ -637,7 +575,7 @@ end
 --- Whether the task owning an artifact source runs its steps in a forked checkout.
 --- Reads the `fork` frontmatter field of the owner task.md; defaults to true.
 function M.fork(path)
-	local task = require("neoplane.terms.artifacts.paths").source(path).task
+	local task = require("neoplane.terms.artifacts.paths").task_owner(path)
 	if not task then
 		return true
 	end

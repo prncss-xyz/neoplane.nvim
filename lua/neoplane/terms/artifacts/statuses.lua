@@ -57,7 +57,7 @@ end
 ---Resolves a task's status: the latest listed status among the given one and those
 ---whose `files` exist. Unknown statuses are returned as is, to be reported.
 ---@param status string
----@param present table<string, boolean> file names in the task, without the prefix of flat tasks
+---@param present table<string, boolean> file names in the task directory
 ---@return string
 function M.resolve(status, present, forked)
 	local statuses = M.list()

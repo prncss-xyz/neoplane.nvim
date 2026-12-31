@@ -19,17 +19,22 @@ T["terminal panel"] = MiniTest.new_set()
 T["terminal panel"]["shows a unique task subtitle below the title"] = function()
 	child.lua([[
 		local dir = vim.fn.tempname()
-		vim.fn.mkdir(dir .. "/.git", "p")
-		local task = dir .. "/task.md"
+		local projects, artifacts = dir .. "/projects", dir .. "/artifacts"
+		vim.fn.mkdir(projects .. "/sample/feature/.git", "p")
+		local task = artifacts .. "/sample/feature/task.md"
+		local other = artifacts .. "/sample/other/task.md"
+		vim.fn.mkdir(vim.fs.dirname(task), "p")
+		vim.fn.mkdir(vim.fs.dirname(other), "p")
+		vim.fn.writefile({ "Other description" }, other)
 		vim.fn.writefile({ "---", "status: ready", "---", "", "Task description" }, task)
-		package.loaded["neoplane.config"] = { dirs = { projects = dir, artifacts = dir }, term_panel = { width = 24, keybindings = {} } }
+		package.loaded["neoplane.config"] = { dirs = { projects = projects, artifacts = artifacts }, term_panel = { width = 24, keybindings = {} } }
 		local files = { task }
 		local branch = "feature"
 		local paths = require("neoplane.terms.artifacts.paths")
 		paths.current_branch = function() return branch end
 		paths.is_default = function(branch) return branch == "main" end
 		paths.artifact_files = function() return files end
-		local item = { key = "shell", instance_count = 1, display_name = "shell", cwd = dir, title = "Shell title", term = {} }
+		local item = { key = "shell", instance_count = 1, display_name = "shell", cwd = projects .. "/sample/feature", title = "Shell title", term = {} }
 		local history = { filter = function() return { item } end }
 		local panel = require("neoplane.terms.term_panel")
 		local function subscribe() return function() end end
@@ -37,7 +42,11 @@ T["terminal panel"]["shows a unique task subtitle below the title"] = function()
 		local buf = vim.api.nvim_get_current_buf()
 		local first = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 		panel.toggle({}, history, subscribe)
-		files = { task, dir .. "/other.task.md" }
+		files = { task, artifacts .. "/sample/feature/other.task.md" }
+		panel.open(history, subscribe)
+		local beside_flat = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+		panel.toggle({}, history, subscribe)
+		files = { task, other }
 		panel.open(history, subscribe)
 		local multiple = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 		panel.toggle({}, history, subscribe)
@@ -49,12 +58,13 @@ T["terminal panel"]["shows a unique task subtitle below the title"] = function()
 		branch = "feature"
 		files = {}
 		panel.open(history, subscribe)
-		result = { first = first, multiple = multiple, default = default, none = vim.api.nvim_buf_get_lines(0, 0, -1, false) }
+		result = { first = first, beside_flat = beside_flat, multiple = multiple, default = default, none = vim.api.nvim_buf_get_lines(0, 0, -1, false) }
 		vim.fn.delete(dir, "rf")
 	]])
 	local result = child.lua_get("result")
 	assert.same("Shell title", result.first[#result.first - 1])
 	assert.same("Task description", result.first[#result.first])
+	assert.same("Task description", result.beside_flat[#result.beside_flat])
 	assert.same("Shell title", result.multiple[#result.multiple])
 	assert.same("Shell title", result.default[#result.default])
 	assert.same("Shell title", result.none[#result.none])

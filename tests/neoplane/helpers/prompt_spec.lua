@@ -304,12 +304,20 @@ T["headless launch and verification failures preserve the input buffer for retry
 		assert(vim.api.nvim_buf_is_valid(buf))
 		assert(vim.bo[buf].modifiable)
 		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "first", "second" }))
-		for _, result in ipairs({ { code = 0, stdout = "Refused" }, { code = 0, stdout = "Created a task" } }) do
+		for _, names in ipairs({ { "legacy.task.md" }, { "first/task.md", "second/task.md" } }) do
 			agent_finished = nil
 			vim.api.nvim_buf_call(buf, function() vim.cmd.write() end)
 			wait_for(function() return agent_finished ~= nil end)
-			agent_finished(result)
+			for _, name in ipairs(names) do
+				local path = target .. "/" .. name
+				vim.fn.mkdir(vim.fs.dirname(path), "p")
+				vim.fn.writefile({ "partial result" }, path)
+			end
+			agent_finished({ code = 0, stdout = "Created a task" })
 			next_tick()
+			for _, name in ipairs(names) do
+				assert(vim.deep_equal(vim.fn.readfile(target .. "/" .. name), { "partial result" }))
+			end
 			assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modifiable)
 			assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "first", "second" }))
 		end
@@ -770,8 +778,9 @@ T["create_artifact_file writes into the directory of the given task, not the cur
 			cwd = opts.cwd
 			return input(opts)
 		end
+		vim.fn.writefile({}, dir .. "/task.md")
 		local prompt = require("neoplane.helpers.prompt")
-		prompt.create_artifact_file("cancellation.md", { cwd = dir, branch = "task", flat = false })
+		prompt.create_artifact_file("cancellation.md", { cwd = dir, path = dir .. "/task.md" })
 	]])
 	wait_input()
 	child.type_keys("text", "<C-CR>")
@@ -785,6 +794,8 @@ end
 T["create_artifact_file scopes a task without a checkout to the working directory"] = function()
 	child.lua([[
 		dir = vim.fn.tempname()
+		vim.fn.mkdir(dir, "p")
+		vim.fn.writefile({}, dir .. "/task.md")
 		stub_cwd({ resolve = function() return nil end })
 		local terms = require("neoplane.terms")
 		local input = terms.input
@@ -792,29 +803,28 @@ T["create_artifact_file scopes a task without a checkout to the working director
 			cwd = opts.cwd
 			return input(opts)
 		end
-		require("neoplane.helpers.prompt").create_artifact_file("cancellation.md", { cwd = dir, flat = false })
+		require("neoplane.helpers.prompt").create_artifact_file("cancellation.md", { cwd = dir, path = dir .. "/task.md" })
 	]])
 	wait_input()
 
 	assert.same(child.lua_get("vim.uv.cwd()"), child.lua_get("cwd"))
 end
 
-T["create_artifact_file refuses a flat task"] = function()
+T["create_artifact_file does not recreate a task deleted while its prompt is open"] = function()
 	child.lua([[
 		dir = vim.fn.tempname()
 		vim.fn.mkdir(dir, "p")
-		stub_cwd({})
-		messages = {}
-		vim.notify = function(message, level) table.insert(messages, { message, level }) end
-		require("neoplane.helpers.prompt").create_artifact_file("cancellation.md", { cwd = dir, branch = "flat", flat = true })
-		next_tick()
-		result = { messages = messages, files = vim.fn.readdir(dir), inputs = input_buffers() }
+		local path = dir .. "/task.md"
+		vim.fn.writefile({}, path)
+		stub_cwd({ resolve = function() return dir end })
+		vim.notify = function(message) notified = message end
+		require("neoplane.helpers.prompt").create_artifact_file("cancellation.md", { cwd = dir, path = path })
 	]])
-
-	assert.same(
-		{ messages = { { "Flat tasks cannot have cancellation.md", child.lua_get("vim.log.levels.ERROR") } }, files = {}, inputs = 0 },
-		child.lua_get("result")
-	)
+	wait_input()
+	child.lua([[assert(vim.fn.delete(dir, "rf") == 0)]])
+	child.type_keys("text", "<C-CR>")
+	eventually([[notified == "Task no longer exists: " .. dir .. "/task.md"]])
+	assert.same(false, child.lua_get("vim.uv.fs_stat(dir) ~= nil"))
 end
 
 T["mark_mergeable marks the given task at the head of its own checkout"] = function()
@@ -838,7 +848,7 @@ T["mark_mergeable marks the given task at the head of its own checkout"] = funct
 			end,
 		}
 		vim.ui.input = function(_, cb) cb("y") end
-		task = { project = "project", path = task_file, cwd = vim.fs.dirname(task_file), flat = false }
+		task = { project = "project", path = task_file, cwd = vim.fs.dirname(task_file) }
 		require("neoplane.helpers.prompt").mark_mergeable(task)
 		result = { head = asked_head == worktree, lines = vim.fn.readfile(task.cwd .. "/mergeable.txt") }
 	]])
@@ -846,7 +856,7 @@ T["mark_mergeable marks the given task at the head of its own checkout"] = funct
 	assert.same({ head = true, lines = { "deadbeef" } }, child.lua_get("result"))
 end
 
-T["mark_mergeable refuses a flat task and a task without a worktree"] = function()
+T["mark_mergeable refuses a task without a worktree"] = function()
 	child.lua([[
 		root = vim.fn.tempname()
 		require("neoplane.config").dirs = { projects = root .. "/projects", artifacts = root .. "/artifacts" }
@@ -859,21 +869,23 @@ T["mark_mergeable refuses a flat task and a task without a worktree"] = function
 		vim.notify = function(message) table.insert(messages, message) end
 		vim.ui.input = function() error("must not confirm") end
 		local prompt = require("neoplane.helpers.prompt")
-		prompt.mark_mergeable({ project = "project", path = task_file, cwd = vim.fs.dirname(task_file), flat = true })
-		prompt.mark_mergeable({ project = "project", path = task_file, cwd = vim.fs.dirname(task_file), flat = false })
+		prompt.mark_mergeable({ project = "project", path = task_file, cwd = vim.fs.dirname(task_file) })
 		worktree = root .. "/projects/project/" .. require("neoplane.terms.artifacts.paths").source(task_file).branch
 	]])
 
 	assert.same(
-		{ "Flat tasks cannot be mergeable", "No worktree " .. child.lua_get("worktree") },
+		{ "No worktree " .. child.lua_get("worktree") },
 		child.lua_get("messages")
 	)
 end
 
 T["mark_mergeable writes the checkout head to mergeable.txt once confirmed"] = function()
 	child.lua([[
-		require("neoplane.config").dirs = { projects = "/projects", artifacts = "/artifacts" }
-		dir = vim.fn.tempname()
+		local artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { projects = "/projects", artifacts = artifacts }
+		dir = artifacts .. "/sample/misc/feature"
+		vim.fn.mkdir(dir, "p")
+		vim.fn.writefile({}, dir .. "/task.md")
 		stub_cwd({
 			context_dir = function() return "/checkout" end,
 			for_checkout = function() return dir end,
@@ -900,9 +912,11 @@ end
 
 T["mark_mergeable asks again only when the head moved"] = function()
 	child.lua([[
-		require("neoplane.config").dirs = { projects = "/projects", artifacts = "/artifacts" }
-		dir = vim.fn.tempname()
+		local artifacts = vim.fn.tempname()
+		require("neoplane.config").dirs = { projects = "/projects", artifacts = artifacts }
+		dir = artifacts .. "/sample/misc/feature"
 		vim.fn.mkdir(dir, "p")
+		vim.fn.writefile({}, dir .. "/task.md")
 		vim.fn.writefile({ "old" }, dir .. "/mergeable.txt")
 		stub_cwd({
 			context_dir = function() return "/checkout" end,
@@ -979,8 +993,11 @@ for _, route in ipairs({ "panel row", "current checkout" }) do
 					end
 					local task
 					if route == "panel row" then
-						task = { project = "project", path = task_file, cwd = vim.fs.dirname(task_file), flat = false }
+						task = { project = "project", path = task_file, cwd = vim.fs.dirname(task_file) }
 					else
+						if detach and not rebase then
+							vim.fn.writefile({}, root .. "/artifacts/project/task.md")
+						end
 						vim.cmd.cd(worktree)
 					end
 					require("neoplane.helpers.prompt").mark_mergeable(task)
@@ -1042,7 +1059,7 @@ for _, route in ipairs({ "panel row", "current checkout" }) do
 			vim.ui.input = function(_, cb) asked = asked + 1; cb("y") end
 			local task
 			if route == "panel row" then
-				task = { project = "project", path = task_file, cwd = vim.fs.dirname(task_file), flat = false }
+				task = { project = "project", path = task_file, cwd = vim.fs.dirname(task_file) }
 			else
 				vim.cmd.cd(worktree)
 			end
@@ -1060,7 +1077,9 @@ T["block and unblock select a task and active reason"] = function()
 	child.lua([[
 		local dir = vim.fn.tempname()
 		vim.fn.mkdir(dir, "p")
-		local item = { cwd = dir, parts = { "project", "task" }, flat = false, block_reasons = { "access" } }
+		local path = dir .. "/task.md"
+		vim.fn.writefile({}, path)
+		local item = { cwd = dir, path = path, parts = { "project", "task" }, block_reasons = { "access" } }
 		package.loaded["neoplane.task_panel"] = { list_tasks = function() return { item } end }
 		local selections = 0
 		vim.ui.select = function(items, opts, callback)

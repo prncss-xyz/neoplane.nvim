@@ -90,9 +90,7 @@ local function task_files(artifacts, directory)
 	for name, kind in vim.uv.fs_scandir_next, scan do
 		if not vim.startswith(name, ".") then
 			local path = vim.fs.joinpath(directory, name)
-			if kind == "file" and name:match("^.+%.task%.md$") then
-				files[path] = true
-			elseif kind == "directory" then
+			if kind == "directory" then
 				local task = vim.fs.joinpath(path, "task.md")
 				local stat, stat_error, stat_code = vim.uv.fs_lstat(task)
 				assert(stat or stat_code == "ENOENT", stat_error)
@@ -244,6 +242,9 @@ function M.focus_last_created_artifact()
 	if not last_created_artifact then
 		vim.notify("No artifact has been created in this session", vim.log.levels.WARN)
 		return
+	end
+	if not paths.task_exists(last_created_artifact) then
+		return vim.notify("Task no longer exists: " .. last_created_artifact, vim.log.levels.WARN)
 	end
 	require("neoplane.helpers.file_windows").show(last_created_artifact)
 end

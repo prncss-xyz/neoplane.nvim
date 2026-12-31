@@ -197,7 +197,7 @@ local function presence_key(task, step)
 end
 
 local function check_presence(task)
-	return not task.flat and not task.blocked
+	return not task.blocked
 end
 
 ---Record lost readiness before yielding, even if this snapshot never finishes discovery.
@@ -476,6 +476,9 @@ local function check(tasks)
 							if marker_revision and marker_revision ~= merge_queue.marker_revision() then
 								return "recheck"
 							end
+							if definition.task_path ~= task.path then
+								return "refused"
+							end
 							-- Publish pending variants before a callback can start a new check.
 							if variants and variants[index] then
 								return "dispatched"
@@ -696,7 +699,7 @@ local function step_selector(attempted)
 	local lookup = commands.lookup()
 	local validated = false
 	local function auto_step(task)
-		if task.flat or dismissed[task.path] or paused(task) or settled(task) then
+		if dismissed[task.path] or paused(task) or settled(task) then
 			return nil
 		end
 		if not validated then
@@ -784,7 +787,7 @@ local function run(item, launch)
 		executables = false,
 	})
 	local definition = definitions[1]
-	if not definition then
+	if not definition or definition.task_path ~= item.task.path then
 		local reason = item.selection and lifecycle_source.check(item.selection)
 		return commands.refuse({ name = step.name, auto_launch = launch }, reason or "the step is no longer available")
 	end

@@ -53,24 +53,23 @@ local T = MiniTest.new_set({
 						end
 					end,
 				}
-				function add_task(path, flat)
+				function add_task(path)
 					local parts = vim.split(path, "/")
-					local cwd = vim.fs.joinpath(artifacts, unpack(parts, 1, flat and #parts - 1 or #parts))
+					local cwd = vim.fs.joinpath(artifacts, unpack(parts))
 					vim.fn.mkdir(cwd, "p")
-					local file = flat and parts[#parts] .. ".task.md" or "task.md"
+					local file = "task.md"
 					table.insert(tasks, {
 						parts = parts,
 						cwd = cwd,
 						path = vim.fs.joinpath(cwd, file),
-						flat = flat,
 						status = "ready",
 						logical_status = "ready",
 					})
 					vim.fn.writefile({}, vim.fs.joinpath(cwd, file))
 					return cwd
 				end
-				function add(path, flat)
-					return add_task("sample/" .. path, flat)
+				function add(path)
+					return add_task("sample/" .. path)
 				end
 				function init_repo(path, branch)
 					vim.fn.system({ "git", "init", "-q", "-b", branch, path })
@@ -86,7 +85,7 @@ local T = MiniTest.new_set({
 				end
 				function worktree(path)
 					local file = vim.fs.joinpath(artifacts, "sample", path, "task.md")
-					return checkout(require("neoplane.terms.artifacts.paths").source(file, "task.md").branch)
+					return checkout(require("neoplane.terms.artifacts.paths").source(file).branch)
 				end
 				function start(key, cwd, cmd)
 					require("neoplane.terms").start({ key = key, display_name = key, cwd = cwd, cmd = cmd or "sleep 60", hidden = true })
@@ -208,7 +207,7 @@ T["lists the terms of a task worktree or directory under its row, unindented"] =
 	child.lua([[
 		add("misc")
 		add("misc/feat")
-		add("misc/note", true)
+		vim.fn.writefile({}, artifacts .. "/sample/misc/note.task.md")
 		add("misc/parent")
 		local child_dir = add("misc/parent/child")
 		start("agent", worktree("misc/feat"))
@@ -220,17 +219,16 @@ T["lists the terms of a task worktree or directory under its row, unindented"] =
 		open_panel()
 		expect({
 			". [focus]",
-			"ready (3):",
+			"ready (2):",
 			"󰉋 sample",
 			"  󰉋 misc",
 			"    󰉋 feat",
 			row("agent", 2, "idle"),
-			"    󰈙 note",
 			"    󰉋 parent",
 			row("outer", 4, "idle"),
 			"      󰉋 child",
 			row("shell", 3, "idle"),
-			"count: 3",
+			"count: 2",
 		})
 		assert(highlight_at(6) == "NeoTreeFileName", highlight_at(6))
 	]])
@@ -354,7 +352,7 @@ T["lists the terms of a linked worktree under the linked tasks only"] = function
 	child.lua([[
 		add("misc/named")
 		add("misc/other")
-		add("misc/note", true)
+		vim.fn.writefile({}, artifacts .. "/sample/misc/note.task.md")
 		add("feat/holder")
 		add("feat/holder/sub")
 		local named = worktree("misc/named")
@@ -366,7 +364,7 @@ T["lists the terms of a linked worktree under the linked tasks only"] = function
 		open_panel()
 		expect({
 			". [focus]",
-			"ready (4):",
+			"ready (3):",
 			"󰉋 sample",
 			"  󰉋 feat",
 			"    󰉋 holder",
@@ -375,10 +373,9 @@ T["lists the terms of a linked worktree under the linked tasks only"] = function
 			row("main", 3, "idle"),
 			"  󰉋 misc",
 			"    󰉋 named",
-			"    󰈙 note",
 			"    󰉋 other",
 			"○ linked:2             (idle)",
-			"count: 4",
+			"count: 3",
 		})
 		link(named, "misc/named/plan.md")
 		start("later", named)
@@ -391,10 +388,10 @@ T["lists the terms of a linked worktree under the linked tasks only"] = function
 	]])
 end
 
-T["counts a link to a flat task for the folder task holding it"] = function()
+T["counts a link to a former flat artifact for the folder task holding it"] = function()
 	child.lua([[
 		add("misc/feat")
-		add("misc/feat/note", true)
+		vim.fn.writefile({}, artifacts .. "/sample/misc/feat/note.task.md")
 		local dir = worktree("misc/feat")
 		link(dir, "misc/feat/note.task.md")
 		start("a", dir)
@@ -406,7 +403,6 @@ T["counts a link to a flat task for the folder task holding it"] = function()
 			"  󰉋 misc",
 			"    󰉋 feat",
 			row("a", 2, "idle"),
-			"      󰈙 note",
 			"count: 1",
 		})
 	]])
@@ -690,7 +686,7 @@ T["keeps the worktrees of a direct repository apart from its root"] = function()
 		git("init", "-q", "-b", "develop")
 		git("commit", "-q", "--allow-empty", "-m", "init")
 		local file = vim.fs.joinpath(artifacts, "sample", "misc/feat/task.md")
-		local feat = vim.fs.joinpath(repo, require("neoplane.terms.artifacts.paths").source(file, "task.md").branch)
+		local feat = vim.fs.joinpath(repo, require("neoplane.terms.artifacts.paths").source(file).branch)
 		local spare = vim.fs.joinpath(repo, "spare")
 		git("worktree", "add", "-q", "-b", vim.fs.basename(feat), feat)
 		git("worktree", "add", "-q", "-b", "spare", spare)
@@ -873,7 +869,7 @@ T["lists an unlinked checkout that is a task folder under its folder task and th
 	child.lua([[
 		add_task("notes/misc/feat")
 		local file = vim.fs.joinpath(artifacts, "notes/misc/feat/task.md")
-		local branch = require("neoplane.terms.artifacts.paths").source(file, "task.md").branch
+		local branch = require("neoplane.terms.artifacts.paths").source(file).branch
 		start("a", add_task(branch))
 		open_panel()
 		expect({

@@ -232,7 +232,7 @@ T["queue"] = MiniTest.new_set({
 					if opts.worktree ~= false then
 						vim.fn.mkdir(vim.fs.joinpath(projects, project, branch), "p")
 					end
-					return { project = project, cwd = cwd, path = path, branch = branch, parts = { project, "scope", name }, flat = false }
+					return { project = project, cwd = cwd, path = path, branch = branch, parts = { project, "scope", name } }
 				end
 				function indexed(task)
 					local present = {}
@@ -562,13 +562,13 @@ T["queue"]["a task whose worktree is missing or at another commit waits quietly 
 	]])
 end
 
-T["queue"]["flat tasks are never queued"] = function()
+T["queue"]["former flat artifacts and prefixed merge markers are not candidates"] = function()
 	child.lua([[
 		local feature = folder_task("sample", "feature")
 		local flat = vim.fs.joinpath(feature.cwd, "flat.task.md")
 		vim.fn.writefile({ "flat" }, flat)
 		vim.fn.writefile({ "" }, vim.fs.joinpath(feature.cwd, "flat.mergeable.txt"))
-		local entry = { project = "sample", cwd = feature.cwd, path = flat, parts = { "sample", "scope", "flat" }, present = { ["task.md"] = true, ["mergeable.txt"] = true }, flat = true }
+		local entry = { project = "sample", cwd = feature.cwd, path = flat, parts = { "sample", "scope", "flat" }, present = { ["task.md"] = true, ["mergeable.txt"] = true } }
 		auto.check({ entry })
 		assert(#started == 0 and #notifications == 0, vim.inspect({ started, notifications }))
 		assert(queue.state(entry) == nil)

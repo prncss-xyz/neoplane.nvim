@@ -68,7 +68,8 @@ local function has_queued_merge(root, recursive)
 		if not handle then
 			return false
 		end
-		if vim.uv.fs_stat(vim.fs.joinpath(dir, "task.md")) and has_marker(dir) then
+		local task = vim.uv.fs_lstat(vim.fs.joinpath(dir, "task.md"))
+		if task and task.type == "file" and has_marker(dir) then
 			return true
 		end
 		while true do
@@ -97,11 +98,12 @@ function M.marker_revision()
 end
 
 ---Whether the task at `task_path` is in the merge queue: a folder task whose folder has `mergeable.txt` and no
----`merged.txt` on disk. Flat tasks are never queued. `mergeable.txt` holds the commit hash to merge; only the
+---`merged.txt` on disk. `mergeable.txt` holds the commit hash to merge; only the
 ---machine whose task worktree has that commit checked out merges it.
 ---@param task_path string
 function M.is_queued(task_path)
-	return vim.fs.basename(task_path) == "task.md" and discovery.walk(has_queued_merge, vim.fs.dirname(task_path), false)
+	return require("neoplane.terms.artifacts.paths").task_exists(task_path)
+		and discovery.walk(has_queued_merge, vim.fs.dirname(task_path), false)
 end
 
 function M.has_running_merge(project)
@@ -250,6 +252,9 @@ local function resolve_target(task)
 	local paths = require("neoplane.terms.artifacts.paths")
 	local git = require("neoplane.git")
 	local identity = paths.source(task.path)
+	if identity.task ~= task.path then
+		return nil
+	end
 	local mtime = stamp(task.path)
 	if discovery.is_async() and not mtime then
 		return nil
@@ -510,7 +515,9 @@ function M.evaluate(tasks, processing, still_leading)
 		local changed = not vim.deep_equal(held, result.held) or not vim.deep_equal(previous, elsewhere) or #starting > 0
 		held = result.held
 		for _, entry in ipairs(starting) do
-			launch(entry, settings)
+			if M.is_queued(entry.path) then
+				launch(entry, settings)
+			end
 		end
 		poll(settings.poll_interval)
 		if changed then

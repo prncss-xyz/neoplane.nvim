@@ -29,12 +29,12 @@ local T = MiniTest.new_set({
 				function raw(name, lines) vim.fn.writefile(lines, file(name)) end
 				function erase(name) assert(vim.fn.delete(file(name)) == 0) end
 				function edit(name) vim.cmd.edit(vim.fn.fnameescape(file(name))) end
-				function snapshot(task, flat, dir)
+				function snapshot(task, dir)
 					dir = dir or folder
 					local present = {}
 					for name in vim.fs.dir(dir) do present[name] = true end
 					return { path = dir .. "/" .. (task or "task.md"), project = "sample", cwd = dir,
-						parts = { "sample", "scope", vim.fs.basename(dir) }, flat = flat or false, present = present }
+						parts = { "sample", "scope", vim.fs.basename(dir) }, present = present }
 				end
 				paths = require("neoplane.terms.artifacts.paths")
 				tasks = require("neoplane.terms.artifacts.tasks")
@@ -185,18 +185,18 @@ for _, route in ipairs({ "picker", "auto mode", "presence" }) do
 	end
 end
 
-T["flat tasks never pair with flat or unrelated artifacts, even with no source configured"] = function()
+T["former flat artifacts do not run lifecycle steps, even with no source configured"] = function()
 	child.lua([[
 		erase("task.md")
 		for _, name in ipairs({ "x.task.md", "x.plan.md", "plan.md", "go.txt" }) do save(name) end
-		local flat = snapshot("x.task.md", true)
-		tasks.get = function() return { flat } end
+		local former = snapshot("x.task.md")
+		tasks.get = function() return { former } end
 		for _, sourced in ipairs({ true, false }) do
 			local step = configure(sourced and { "task.md", "plan.md" } or nil)
 			step.auto = { "go.txt" }
 			for _, name in ipairs({ "x.task.md", "x.plan.md", "plan.md" }) do assert(#picker(name) == 0, name) end
 			assert(not upcoming())
-			auto.check({ flat })
+			auto.check({ former })
 			assert(#dispatches == 0 and #expansions == 0)
 		end
 	]])
@@ -356,7 +356,7 @@ for _, mode in ipairs({ "max", "isolate" }) do
 			vim.fn.writefile({ "---", "isolate: true", "---" }, other .. "/task.md")
 			other_source = other .. "/early.md"
 			vim.fn.writefile({ "---", "approved: true", "---" }, other_source)
-			tasks.get = function() return { snapshot(), snapshot(nil, false, other) } end
+			tasks.get = function() return { snapshot(), snapshot(nil, other) } end
 			git.ensure_worktree = function(_, done) ready = done end
 		end
 		save("early.md")
@@ -414,7 +414,7 @@ T["isolate clears a reservation on immediate source refusal and prepares the nex
 		vim.fn.mkdir(other, "p")
 		vim.fn.writefile({ "---", "isolate: true", "---" }, other .. "/task.md")
 		vim.fn.writefile({ "---", "approved: true", "---" }, other .. "/input.md")
-		tasks.get = function() return { snapshot(), snapshot(nil, false, other) } end
+		tasks.get = function() return { snapshot(), snapshot(nil, other) } end
 		local refused_source = false
 		step.command = function(vars)
 			if vars.source == '"' .. file("input.md") .. '"' then

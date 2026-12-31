@@ -1,9 +1,5 @@
 local M = {}
 
-local function prefix(task)
-	return task.flat and task.branch .. "." or ""
-end
-
 function M.reasons(present)
 	local reasons = {}
 	for name in pairs(present) do
@@ -19,7 +15,7 @@ end
 function M.block(task, text)
 	local reason = require("neoplane.helpers.slug")(vim.trim(text):match("[^\n]+") or ""):lower()
 	assert(reason ~= "", "Block reason must contain a name")
-	local base = vim.fs.joinpath(task.cwd, prefix(task) .. reason)
+	local base = vim.fs.joinpath(task.cwd, reason)
 	local timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ")
 	local lines = { "---", "created: " .. timestamp, "checked: " .. timestamp, "---", "" }
 	vim.list_extend(lines, vim.split(text, "\n", { plain = true }))
@@ -30,7 +26,7 @@ function M.block(task, text)
 end
 
 function M.unblock(task, reason, text)
-	local base = vim.fs.joinpath(task.cwd, prefix(task) .. reason)
+	local base = vim.fs.joinpath(task.cwd, reason)
 	assert(vim.uv.fs_stat(base .. ".blocked.md"), "Block reason does not exist")
 	local lines = { "---", "created: " .. os.date("!%Y-%m-%dT%H:%M:%SZ"), "---", "" }
 	vim.list_extend(lines, vim.split(text, "\n", { plain = true }))

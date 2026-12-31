@@ -315,7 +315,8 @@ T["commit messages of todo tasks use the type stored in their task file"] = func
 				assert(message == case[3], path .. ": " .. message)
 			end
 		end
-		assert(paths.commit_message(source("stores/todo orphan/plan.md")) == "feat(stores): orphan")
+		local orphan = source("stores/todo orphan/plan.md")
+		assert(not pcall(paths.commit_message, orphan))
 	]])
 end
 
@@ -389,7 +390,6 @@ T["branches hash the path from the scope and slug the last step"] = function()
 			assert(identity.branch == case[2], case[1] .. ": " .. identity.branch)
 			assert(identity.default == (case[2] == "main"))
 			assert(identity.folder == vim.fs.dirname(file))
-			assert(paths.branch(identity) == case[2])
 		end
 		assert(branch_of("misc/fix provider/task.md") ~= branch_of("other/fix provider/task.md"))
 		assert(paths.source(source("fix provider store/deep/0.task.md")).default)
@@ -445,12 +445,61 @@ end
 
 T["folder conversion finds the folders of a branch"] = function()
 	child.lua([[
+		source("stores/fix provider store/task.md")
 		local plan = source("stores/fix provider store/plan.md")
 		local branch = paths.source(plan).branch
 		local repo = checkout(branch)
 		assert(vim.deep_equal(paths.checkouts(artifact_dir), { repo }))
 		assert(vim.deep_equal(paths.folders("utils-mono", branch), { artifact_dir }))
 		assert(vim.deep_equal(paths.folders("utils-mono", "unknown"), {}))
+	]])
+end
+
+T["former flat artifacts pick only the nearest directory task checkout"] = function()
+	child.lua([[
+		local main = checkout("main")
+		local outer = source("stores/holder/task.md")
+		local inner = source("stores/holder/child/task.md")
+		local outer_checkout = checkout(paths.source(outer).branch)
+		local inner_checkout = checkout(paths.source(inner).branch)
+		local beside = source("stores/holder/child.task.md")
+		local nested = source("stores/holder/child/notes/old.task.md")
+		local orphan = source("other/plain/orphan.task.md")
+		local unintended = checkout(require("neoplane.helpers.hash")("other") .. "-plain")
+		assert(paths.task_owner(beside) == outer and vim.deep_equal(cwd.resolve_all(beside), { outer_checkout }))
+		assert(paths.task_owner(nested) == inner and vim.deep_equal(cwd.resolve_all(nested), { inner_checkout }))
+		assert(paths.task_owner(orphan) == nil and vim.deep_equal(cwd.resolve_all(orphan), { main }))
+		assert(#paths.artifact_files(unintended) == 0)
+		assert(vim.tbl_contains(paths.artifact_files(outer_checkout), beside))
+		assert(not vim.tbl_contains(paths.artifact_files(outer_checkout), nested))
+		vim.fn.writefile({ "---", "fork: false", "---" }, inner)
+		assert(vim.deep_equal(cwd.resolve_all(nested), { main }))
+	]])
+end
+
+T["bare nested directories and files resolve to the same source-linked task checkout"] = function()
+	child.lua([[
+		local main = checkout("main")
+		local outer = source("stores/holder/task.md")
+		local inner = source("stores/holder/child/task.md")
+		local outer_checkout, inner_checkout = checkout("outer"), checkout("inner")
+		paths.link(outer_checkout, vim.fs.dirname(outer), outer)
+		paths.link(inner_checkout, vim.fs.dirname(inner), inner)
+		local outer_notes = source("stores/holder/notes/draft.md")
+		local inner_notes = source("stores/holder/child/notes/draft.md")
+		local unrelated = source("stores/other/notes/draft.md")
+		assert(cwd.resolve(outer_notes) == outer_checkout)
+		assert(cwd.resolve(inner_notes) == inner_checkout)
+		assert(cwd.resolve(vim.fs.dirname(outer_notes)) == outer_checkout)
+		assert(cwd.resolve(vim.fs.dirname(inner_notes)) == inner_checkout)
+		assert(cwd.resolve(vim.fs.dirname(unrelated)) == main)
+
+		local scope = vim.fs.dirname(vim.fs.dirname(outer))
+		assert(vim.deep_equal(cwd.resolve_all(scope), { inner_checkout, outer_checkout }))
+		local folder_checkout = checkout("folder")
+		paths.link(folder_checkout, vim.fs.dirname(outer))
+		assert(vim.deep_equal(cwd.resolve_all(vim.fs.dirname(inner_notes)), { folder_checkout, inner_checkout }))
+		assert(vim.deep_equal(cwd.resolve_all(scope), { inner_checkout, outer_checkout }))
 	]])
 end
 
@@ -507,15 +556,15 @@ T["the same last step in different scopes maps to different checkouts"] = functi
 	]])
 end
 
-T["file links distinguish sibling named tasks while retaining related plans"] = function()
+T["file links retain an exact standalone artifact without inferring companions"] = function()
 	child.lua([[
 		local a = source("stores/first.task.md")
 		local plan = source("stores/first.plan.md")
 		local b = source("stores/second.task.md")
 		local repo = checkout("stores-first-a")
 		paths.link(repo, vim.fs.dirname(a), a)
-		assert(vim.deep_equal(paths.artifact_files(repo), { plan, a }))
-		assert(vim.deep_equal(paths.checkouts(plan), { repo }))
+		assert(vim.deep_equal(paths.artifact_files(repo), { a }))
+		assert(not vim.tbl_contains(paths.checkouts(plan), repo))
 		assert(not vim.tbl_contains(paths.checkouts(b), repo))
 	]])
 end
@@ -546,7 +595,7 @@ T["artifact toggle offers all forks and opens the selected checkout"] = function
 	]])
 end
 
-T["checkout toggle opens a linked named task without an existing buffer"] = function()
+T["checkout toggle opens a linked standalone artifact without an existing buffer"] = function()
 	child.lua([[
 		local file = source("stores/first.task.md")
 		source("stores/second.task.md")
@@ -771,17 +820,55 @@ T["a real path link into the project is kept below a symlinked artifacts directo
 	]])
 end
 
-T["the deepest available artifact folder is selected automatically"] = function()
+T["the deepest explicitly linked artifact folder is selected automatically"] = function()
 	child.lua([[
-		local file = source("stores/fix provider store/task.md")
-		local notes = source("stores/fix provider store/notes/review.plan.md")
-		local repo = checkout(paths.source(file).branch)
+		local shallow = vim.fs.dirname(source("stores/notes.md"))
+		local deep = vim.fs.dirname(source("stores/fix provider store/notes/review.plan.md"))
+		local repo = checkout("shared")
+		paths.link(repo, shallow)
+		paths.link(repo, deep)
 		vim.ui.select = function() error("Artifact folder selection must be automatic") end
 		local selected
 		cwd.select_artifacts(repo, function(folder) selected = folder end)
-		assert(selected == vim.fs.dirname(notes))
+		assert(selected == deep)
 	]])
 end
+
+T["nested artifacts keep checkout task lookup and cancellation at the owner directory"] = MiniTest.new_set({
+	parametrize = { { "branch" }, { "source link" } },
+}, {
+	test = function(mode)
+		child.lua([[
+			local mode = ...
+			local task = source("stores/fix provider store/task.md")
+			local notes = source("stores/fix provider store/notes/review.plan.md")
+			local child_task = source("stores/fix provider store/notes/child/task.md")
+			local repo = checkout(mode == "branch" and paths.source(task).branch or "linked")
+			if mode == "source link" then
+				paths.link(repo, vim.fs.dirname(notes), notes)
+			end
+			vim.cmd.cd(repo)
+			package.loaded["neoplane.prompts"] = {
+				run = function(prompt)
+					prompt(function(_, submit) submit("cancelled") end, "Artifact cancellation.md")
+				end,
+			}
+			require("neoplane.helpers.prompt").create_artifact_file("cancellation.md")
+			local cancellation = vim.fs.joinpath(artifact_dir, "cancellation.md")
+			local result = {
+				cancellation = vim.fn.filereadable(cancellation) == 1 and vim.fn.readfile(cancellation) or false,
+				nested_cancellation = vim.fn.filereadable(vim.fs.joinpath(vim.fs.dirname(notes), "cancellation.md")) == 1,
+				folders = paths.artifact_folders(repo),
+				task = paths.checkout_task(repo),
+			}
+			assert(vim.deep_equal(result, {
+				cancellation = { "cancelled" }, nested_cancellation = false, folders = { artifact_dir }, task = task,
+			}), vim.inspect(result))
+			local files = paths.artifact_files(repo)
+			assert(vim.tbl_contains(files, notes) and not vim.tbl_contains(files, child_task), vim.inspect(files))
+		]], { mode })
+	end,
+})
 
 T["missing artifact folders fall back to a repo level index"] = function()
 	child.lua([[

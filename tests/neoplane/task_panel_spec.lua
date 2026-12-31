@@ -166,9 +166,14 @@ local filter_fixture = [[
 	config.filter = { keybindings = { ["<CR>"] = "accept" } }
 	tasks = {}
 	function add(name)
+		local cwd = vim.fs.joinpath(artifacts, "sample", name)
+		local path = vim.fs.joinpath(cwd, "task.md")
+		vim.fn.mkdir(cwd, "p")
+		vim.fn.writefile({}, path)
 		table.insert(tasks, {
 			parts = { "sample", name },
-			cwd = vim.fs.joinpath(artifacts, "sample", name),
+			cwd = cwd,
+			path = path,
 			status = "ready",
 			logical_status = "ready",
 		})
@@ -262,6 +267,18 @@ T["accepting a filtered row finds it after its merge marker changes"] = function
 	]])
 end
 
+T["accepting a saved task row does not open a different task under its former heading"] = function()
+	child.lua(filter_fixture .. [[
+		filter("2-second", 1)
+		local stale = table.remove(tasks)
+		assert(vim.fn.delete(stale.path) == 0)
+		add("2-second/child")
+		tasks[#tasks].parts = { "sample", "2-second", "child" }
+		accept()
+		assert(#opened == 0, vim.inspect(opened))
+	]])
+end
+
 T["counts the tasks of each status under the panel root, filtered or not"] = function()
 	child.lua([[
 		vim.cmd.cd(checkout("sample", "main"))
@@ -352,6 +369,8 @@ local task_actions_fixture = [[
 			status = "ready",
 			logical_status = "ready",
 		})
+		vim.fn.mkdir(tasks[#tasks].cwd, "p")
+		vim.fn.writefile({}, tasks[#tasks].path)
 	end
 	require("neoplane.terms.artifacts.tasks").get = function() return tasks end
 	require("neoplane.terms.artifacts.statuses").modes = function()
@@ -487,6 +506,57 @@ T["creates a task from a row inside a project while in the artifacts root"] = fu
 			{ "create", false, "sample/misc", "/checkout", "ready" },
 			{ "create", false, "sample/alpha", "/checkout", "ready" },
 		}), vim.inspect(created))
+	]])
+end
+
+T["deletes a leaf with ordinary former flat children via the configured artifact alias"] = function()
+	child.lua([[
+		local real = root .. "/artifact storage"
+		vim.fn.mkdir(real .. "/sample/feature/notes", "p")
+		assert(vim.uv.fs_symlink(real, artifacts))
+		local folder = artifacts .. "/sample/feature"
+		local task = folder .. "/task.md"
+		vim.fn.writefile({ "task" }, task)
+		vim.fn.writefile({ "child artifact" }, folder .. "/notes/child.task.md")
+		local sibling = artifacts .. "/sample/feature.task.md"
+		vim.fn.writefile({ "sibling artifact" }, sibling)
+		local config = require("neoplane.config")
+		config.task_panel.keybindings.D = "delete"
+		config.tasks = { default_mode = "all", default_status = "ready", status = { { name = "ready" } } }
+		package.loaded["neoplane.terms.artifacts.tasks"] = nil
+		package.loaded["neoplane.terms.artifacts.statuses"] = nil
+		local index = require("neoplane.terms.artifacts.tasks")
+		local function refresh()
+			local done
+			index.refresh(function() done = true end)
+			assert(vim.wait(3000, function() return done end))
+		end
+		refresh()
+		vim.cmd.cd(checkout("sample", "main"))
+		require("neoplane.task_panel").toggle()
+		local function panel_text() return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n") end
+		assert(panel_text():find("ready (1):", 1, true) and not panel_text():find(" child", 1, true), panel_text())
+		local confirm
+		vim.ui.input = function(_, callback) confirm = callback end
+		local function delete_row()
+			for line, text in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+				if text:match(" feature$") then
+					vim.api.nvim_win_set_cursor(0, { line, 0 })
+					press("D")
+					return
+				end
+			end
+			error(panel_text())
+		end
+		delete_row()
+		confirm("n")
+		assert(vim.fn.filereadable(task) == 1)
+		delete_row()
+		confirm("y")
+		refresh()
+		assert(not vim.uv.fs_stat(real .. "/sample/feature"))
+		assert(vim.deep_equal(vim.fn.readfile(sibling), { "sibling artifact" }))
+		assert(#index.get() == 0)
 	]])
 end
 

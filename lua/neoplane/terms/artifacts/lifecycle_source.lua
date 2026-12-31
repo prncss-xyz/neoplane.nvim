@@ -18,10 +18,6 @@ local function file(path)
 	return stat and stat.type == "file", code
 end
 
-function M.directory_task(task)
-	return vim.fs.basename(task) == "task.md" and not not file(task)
-end
-
 local function inspection_failure(path, code)
 	if code and code ~= "ENOENT" and code ~= "ENOTDIR" then
 		return "cannot inspect " .. path .. ": " .. code
@@ -29,8 +25,8 @@ local function inspection_failure(path, code)
 end
 
 local function winner(task, names)
-	if not M.directory_task(task) then
-		local _, code = file(task)
+	local stat, _, code = uv.fs_lstat(task)
+	if vim.fs.basename(task) ~= "task.md" or not stat or stat.type ~= "file" then
 		return nil, "new lifecycle runs require a directory task", inspection_failure(task, code)
 	end
 	local folder = vim.fs.dirname(task)

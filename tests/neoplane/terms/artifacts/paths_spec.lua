@@ -25,7 +25,7 @@ T["is_task_file accepts task files"] = function()
 			paths.is_task_file("/a/.task.md"),
 			paths.is_task_file("/a/task.md.bak"),
 		}]]),
-		{ true, true, false, false, false }
+		{ true, false, false, false, false }
 	)
 end
 

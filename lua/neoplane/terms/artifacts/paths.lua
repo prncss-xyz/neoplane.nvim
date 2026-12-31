@@ -11,18 +11,6 @@ local function parts_under(root, path)
 	return relative and vim.split(relative, "/", { plain = true, trimempty = true }) or nil
 end
 
-local function unique(paths)
-	local seen, result = {}, {}
-	for _, path in ipairs(paths) do
-		if not seen[path] then
-			seen[path] = true
-			table.insert(result, path)
-		end
-	end
-	table.sort(result)
-	return result
-end
-
 local function location_key(path)
 	path = vim.fs.normalize(vim.fs.abspath(path))
 	return discovery.realpath(path) or path
@@ -215,26 +203,6 @@ function M.is_default(branch)
 	return branch == nil or vim.tbl_contains(config.default_branches, branch)
 end
 
-local function source_name(path)
-	local filename = vim.fs.basename(path)
-	local names = { "task.md", "plan.md", "design.md", "index.md" }
-	for _, step in ipairs(require("neoplane.terms.artifacts.steps").all()) do
-		vim.list_extend(names, type(step.source) == "table" and step.source or { step.source })
-		if step.target then
-			vim.list_extend(names, type(step.target) == "table" and step.target or { step.target })
-		end
-	end
-	table.sort(names, function(a, b)
-		return #a > #b
-	end)
-	for _, name in ipairs(names) do
-		if filename == name or vim.endswith(filename, "." .. name) then
-			return name
-		end
-	end
-	return filename
-end
-
 function M.default_branch(project)
 	for _, branch in ipairs(config.default_branches) do
 		if M.is_directory(M.checkout(project, branch)) then
@@ -254,56 +222,63 @@ local function task_branch(steps)
 		.. require("neoplane.helpers.slug")(last)
 end
 
-local function owner_steps(project, steps, prefixed)
-	if not prefixed then
-		return steps
+function M.is_task_file(path)
+	return vim.fs.basename(path) == "task.md"
+end
+
+---Whether the specific task file still exists, without falling back to an ancestor.
+---@param path string?
+---@return boolean
+function M.task_exists(path)
+	if not path or not M.is_task_file(path) then
+		return false
 	end
-	local root = M.project_artifacts(project)
-	for count = #steps, 0, -1 do
-		local folder = vim.fs.joinpath(root, unpack(steps, 1, count))
-		if discovery.readable(vim.fs.joinpath(folder, "task.md")) then
-			return vim.list_slice(steps, 1, count)
+	local stat = discovery.lstat(path)
+	return stat ~= nil and stat.type == "file"
+end
+
+---The nearest existing task.md enclosing an artifact, without resolving its spelling through symlinks.
+---@param path string
+---@return string?
+function M.task_owner(path)
+	local parts = parts_under(dirs.artifacts, path)
+	if not parts or #parts < 2 then
+		return nil
+	end
+	local last = #parts - 1
+	for index = 1, last do
+		if vim.startswith(parts[index], ".") then
+			last = index - 1
+			break
+		end
+	end
+	for count = last, 1, -1 do
+		local task = vim.fs.joinpath(dirs.artifacts, vim.fs.joinpath(unpack(parts, 1, count)), "task.md")
+		if M.task_exists(task) then
+			return task
 		end
 	end
 end
 
---- Describe an artifact source and the branch of the task that owns it.
---- `steps` are the owner task's directories below the project, `task` its task.md (nil when there is none).
-function M.source(path, name)
+---Describe an artifact source and the branch of the task that owns it.
+---`steps` are the owner task's directories below the project, `task` its task.md (nil when there is none).
+function M.source(path)
 	path = vim.fs.abspath(path)
 	local parts = assert(parts_under(dirs.artifacts, path), "Source is outside artifacts directory")
 	assert(#parts >= 2, "Artifact source must be inside a project")
-	name = name or source_name(path)
-	local filename = table.remove(parts)
-	local project = table.remove(parts, 1)
-	local prefix = filename ~= name
-			and assert(filename:match("^(.*)%." .. vim.pesc(name) .. "$"), "Source name does not match artifact")
-		or nil
-	local steps = owner_steps(project, parts, prefix ~= nil)
-	local branch = steps and task_branch(steps)
+	local project = parts[1]
+	local task = M.task_owner(path)
+	local steps = task and parts_under(M.project_artifacts(project), vim.fs.dirname(task)) or {}
+	local branch = task_branch(steps)
 	return {
 		project = project,
 		branch = branch or M.default_branch(project),
 		default = branch == nil,
-		steps = steps or {},
-		task = steps and vim.fs.joinpath(
-			M.project_artifacts(project),
-			unpack(vim.list_extend(vim.list_slice(steps), { "task.md" }))
-		) or nil,
+		steps = steps,
+		task = task,
 		folder = vim.fs.dirname(path),
 		file = path,
-		source = name,
-		identifier = prefix or vim.fs.basename(vim.fs.dirname(path)),
 	}
-end
-
----Task file that the artifact described by `identity` (see `source`) belongs to, whether or not it exists: the
----`task.md` beside it, or `<name>.task.md` for a `<name>.<source>` artifact.
-function M.task_file(identity)
-	if vim.fs.basename(identity.file) == identity.source then
-		return vim.fs.joinpath(identity.folder, "task.md")
-	end
-	return vim.fs.joinpath(identity.folder, identity.identifier .. ".task.md")
 end
 
 local commit_types = { "feat", "fix", "build", "chore", "ci", "docs", "style", "refactor", "perf", "test", "revert" }
@@ -347,37 +322,23 @@ function M.commit_message(path)
 	return subject
 end
 
-function M.branch(source)
-	return source.branch
-end
-
 function M.step_name(source, step, variant)
 	local parts = { step.name }
 	if variant then
 		table.insert(parts, variant)
 	end
 	table.insert(parts, source.branch)
-	local sources = type(step.source) == "table" and step.source or { step.source }
-	if vim.tbl_contains(sources, vim.fs.basename(source.file)) or source.identifier ~= source.branch then
-		table.insert(parts, source.identifier)
+	local filename = vim.fs.basename(source.file)
+	local exact = vim.tbl_contains(type(step.source) == "table" and step.source or { step.source }, filename)
+	local identifier = step.source and not exact and filename or vim.fs.basename(source.folder)
+	if exact or identifier ~= source.branch then
+		table.insert(parts, identifier)
 	end
 	return table.concat(parts, ":")
 end
 
 function M.branches(source)
-	return require("neoplane.terms.artifacts.tasks").fork(source.file) and { source.branch } or {}
-end
-
-function M.folder_branches(folder)
-	local branches = { M.source(vim.fs.joinpath(folder, "task.md")).branch }
-	if M.is_directory(folder) then
-		for name, kind in discovery.dir(folder) do
-			if kind == "file" then
-				vim.list_extend(branches, M.branches(M.source(vim.fs.joinpath(folder, name))))
-			end
-		end
-	end
-	return unique(branches)
+	return source.task and require("neoplane.terms.artifacts.tasks").fork(source.file) and { source.branch } or {}
 end
 
 ---Project of `checkout`: the one it is lexically in, or else the one its real path is in below the real projects
@@ -516,12 +477,10 @@ function M.folders(project, branch)
 	local folders = {}
 	if M.is_directory(root) then
 		for path, kind in vim.fs.dir(root, { depth = math.huge }) do
-			local full = vim.fs.joinpath(root, path)
-			if kind == "directory" and M.source(vim.fs.joinpath(full, "task.md")).branch == branch then
-				table.insert(folders, full)
-			elseif kind == "file" then
+			if kind == "file" and M.is_task_file(path) then
+				local full = vim.fs.joinpath(root, path)
 				local source = M.source(full)
-				if vim.tbl_contains(M.branches(source), branch) then
+				if source.task == full and source.branch == branch then
 					table.insert(folders, source.folder)
 				end
 			end
@@ -537,7 +496,7 @@ function M.artifact_folders(checkout)
 	end
 	local sources, folders = links(checkout)
 	for _, source in ipairs(sources) do
-		table.insert(folders, vim.fs.dirname(source))
+		table.insert(folders, vim.fs.dirname(M.task_owner(source) or source))
 	end
 	if #folders > 0 then
 		return unique_locations(folders)
@@ -545,9 +504,12 @@ function M.artifact_folders(checkout)
 	return M.folders(project, M.current_branch(checkout))
 end
 
-local function same_task(left, right)
-	local a, b = M.source(left), M.source(right)
-	return a.folder == b.folder and a.branch == b.branch and a.identifier == b.identifier
+local function matches_source_link(left, right)
+	if vim.fs.abspath(left) == vim.fs.abspath(right) then
+		return true
+	end
+	local owner = M.task_owner(left)
+	return owner ~= nil and owner == M.task_owner(right)
 end
 
 function M.preferred_folder(checkout)
@@ -582,7 +544,7 @@ function M.artifact_files(checkout)
 						and #linked_folders == 0
 						and (M.is_default(branch) or vim.tbl_contains(M.branches(M.source(file)), branch))
 					for _, source in ipairs(sources) do
-						matches = matches or same_task(source, file)
+						matches = matches or matches_source_link(source, file)
 					end
 					for _, linked in ipairs(linked_folders) do
 						matches = matches or vim.fs.relpath(linked, file) ~= nil
@@ -597,13 +559,6 @@ function M.artifact_files(checkout)
 	return unique_locations(files)
 end
 
----@param path string
----@return boolean
-function M.is_task_file(path)
-	local name = vim.fs.basename(path)
-	return name == "task.md" or name:match("^.+%.task%.md$") ~= nil
-end
-
 ---The only task file linked to the non-default branch of `checkout`, a checkout under the projects directory; nil when there is none or several.
 ---@param checkout string
 ---@return string?
@@ -611,7 +566,9 @@ function M.checkout_task(checkout)
 	if not vim.fs.relpath(dirs.projects, checkout) or M.is_default(M.current_branch(checkout)) then
 		return nil
 	end
-	local matches = vim.tbl_filter(M.is_task_file, M.artifact_files(checkout))
+	local matches = vim.tbl_filter(function(file)
+		return M.is_task_file(file) and M.task_owner(file) == file
+	end, M.artifact_files(checkout))
 	return #matches == 1 and matches[1] or nil
 end
 
@@ -702,12 +659,8 @@ local function checkouts(path, get_links)
 	local project = parts[1]
 	local root = vim.fs.joinpath(dirs.projects, project)
 	local directory = M.is_directory(path)
-	local names = {}
-	if directory then
-		names = M.folder_branches(path)
-	else
-		names = M.branches(M.source(path))
-	end
+	local source_path = (directory or #parts == 1) and vim.fs.joinpath(path, "task.md") or path
+	local names = M.branches(M.source(source_path))
 	local candidates = {}
 	if M.is_directory(root) then
 		for name, kind in discovery.dir(root) do
@@ -718,7 +671,7 @@ local function checkouts(path, get_links)
 				for _, source in ipairs(sources) do
 					matches = matches
 						or (directory and vim.fs.relpath(path, source) ~= nil)
-						or (not directory and same_task(source, path))
+						or matches_source_link(source, source_path)
 				end
 				for _, folder in ipairs(folders) do
 					matches = matches or vim.fs.relpath(folder, path) ~= nil
@@ -731,18 +684,6 @@ local function checkouts(path, get_links)
 	end
 	if #candidates > 0 then
 		return unique_locations(candidates)
-	end
-	for count = directory and #parts or #parts - 1, 3, -1 do
-		local folder = vim.fs.joinpath(dirs.artifacts, unpack(parts, 1, count))
-		for _, branch in ipairs(M.branches(M.source(vim.fs.joinpath(folder, "task.md")))) do
-			local checkout = M.checkout(project, branch)
-			if M.is_directory(checkout) then
-				local sources, folders = get_links(checkout)
-				if #sources == 0 and #folders == 0 then
-					return { checkout }
-				end
-			end
-		end
 	end
 	local fallback = M.default_checkout(project)
 	return fallback and { fallback } or {}

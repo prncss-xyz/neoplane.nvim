@@ -4,9 +4,21 @@ local T = MiniTest.new_set({
 	hooks = {
 		pre_case = function()
 			child.restart({ "-u", "NONE" })
-			child.lua(
-				[[package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path]]
-			)
+			child.lua([[
+				package.path = vim.fn.getcwd() .. "/lua/?.lua;" .. vim.fn.getcwd() .. "/lua/?/init.lua;" .. package.path
+				artifacts = vim.fn.tempname()
+				require("neoplane.config").dirs = { artifacts = artifacts }
+				function task_file(directory)
+					local folder = vim.fs.joinpath(artifacts, directory)
+					vim.fn.mkdir(folder, "p")
+					local path = vim.fs.joinpath(folder, "task.md")
+					assert(vim.fn.writefile({}, path) == 0)
+					return path
+				end
+			]])
+		end,
+		post_case = function()
+			child.lua([[vim.fn.delete(artifacts, "rf")]])
 		end,
 		post_once = child.stop,
 	},
@@ -14,7 +26,6 @@ local T = MiniTest.new_set({
 
 T["a task stays active while any owner remains, busy or not, and its scope is qualified by its project"] = function()
 	child.lua([[
-		require("neoplane.config").dirs = { artifacts = "/artifacts" }
 		local active = require("neoplane.terms.artifacts.active")
 		local changes = 0
 		active.subscribe(function() changes = changes + 1 end)
@@ -29,7 +40,7 @@ T["a task stays active while any owner remains, busy or not, and its scope is qu
 			assert(vim.deep_equal(actual, { count, projects, scopes, expected_changes }), vim.inspect(actual))
 		end
 		local first, second, other, third = {}, {}, {}, {}
-		local task, unscoped, misc = "/artifacts/alpha/one/a/task.md", "/artifacts/alpha/one.task.md", "/artifacts/beta/misc/b.task.md"
+		local task, unscoped, misc = task_file("alpha/one/a"), task_file("alpha"), task_file("beta/misc/b")
 		active.add(task, "alpha", first)
 		active.add(task, "alpha", second)
 		active.add(unscoped, "alpha", other)
@@ -53,9 +64,8 @@ end
 
 T["discounted terms preserve busy state and reservations occupy until released"] = function()
 	child.lua([[
-		require("neoplane.config").dirs = { artifacts = "/artifacts" }
 		local active = require("neoplane.terms.artifacts.active")
-		local path = "/artifacts/alpha/one/a/task.md"
+		local path = task_file("alpha/one/a")
 		local first, second, reservation = {}, {}, {}
 		active.add(path, "alpha", first, true)
 		active.add(path, "alpha", second, true)

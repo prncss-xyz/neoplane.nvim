@@ -152,6 +152,37 @@ T["refresh calls back with everything written before the call, also during a reb
 	]])
 end
 
+T["overlapping refreshes converge after a task becomes an ordinary artifact"] = function()
+	child.lua([[
+		local task = write("task.md", { "---", "status: ready", "---" })
+		local discovery = require("neoplane.helpers.discovery")
+		local read = discovery.read_file
+		local release
+		discovery.read_file = function(path, callback)
+			return read(path, function(...)
+				local args = table.pack(...)
+				if path == task and not release then
+					release = function() callback(unpack(args, 1, args.n)) end
+				else
+					callback(...)
+				end
+			end)
+		end
+		tasks.start()
+		assert(vim.wait(3000, function() return release ~= nil end))
+		local old = folder .. "/../feature.task.md"
+		assert(vim.uv.fs_rename(task, old))
+		local replacement = write("../replacement/task.md", { "---", "status: ready", "---" })
+		local refreshed = false
+		tasks.refresh(function() refreshed = true end)
+		release()
+		assert(vim.wait(3000, function() return refreshed end))
+		assert(#tasks.get() == 1 and tasks.get()[1].path == vim.fs.normalize(replacement), vim.inspect(tasks.get()))
+		assert(not tasks.status(task) and not tasks.status(old))
+		assert(vim.tbl_contains(tasks.files(folder .. "/.."), vim.fs.normalize(old)))
+	]])
+end
+
 T["task files directly in the artifacts root are not indexed"] = function()
 	child.lua([[
 		for _, name in ipairs({ "task.md", "stray.task.md", "loose.task.md" }) do
@@ -159,7 +190,6 @@ T["task files directly in the artifacts root are not indexed"] = function()
 		end
 		vim.fn.mkdir(vim.fs.joinpath(package.loaded["neoplane.config"].dirs.projects, "stray"), "p")
 		local expected = {
-			write("../../flat.task.md", { "task" }),
 			write("task.md", { "task" }),
 			write("../../task.md", { "task" }),
 		}
@@ -192,96 +222,36 @@ T["listener errors are reported without preventing other listeners"] = function(
 	]])
 end
 
-T["block markers are owned by tasks and update their status"] = function()
+T["block markers use their entire reason in the task directory"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"].tasks
 		config.status = { { name = "ready" }, { name = "blocked" }, { name = "done" } }
 		config.blocking = { status = "blocked", unblock = { "done" } }
 		write("task.md", { "task" })
-		write("flat.task.md", { "flat" })
-		assert(vim.wait(3000, function() return #tasks.get() == 2 end, 20))
-		local function find(flat)
-			for _, task in ipairs(tasks.get()) do if task.flat == flat then return task end end
-		end
+		local artifact = write("x.task.md", { "ordinary artifact" })
+		local marker = write("x.need-access.blocked.md", { "record" })
+		local function task() return tasks.get()[1] end
+		assert(vim.wait(3000, function() return task() and task().logical_status == "blocked" end))
+		assert(#tasks.get() == 1 and vim.deep_equal(task().block_reasons, { "x.need-access" }))
 		local blocks = require("neoplane.terms.artifacts.blocks")
-		blocks.block(find(true), "Need access\nDetails")
-		assert(vim.wait(3000, function() return find(true).blocked end, 20))
-		assert(not find(false).blocked)
-		assert(find(true).logical_status == "blocked")
-		local lines = vim.fn.readfile(folder .. "/flat.need-access.blocked.md")
+		blocks.block(task(), "Other reason\nDetails")
+		assert(vim.wait(3000, function() return #task().block_reasons == 2 end))
+		local lines = vim.fn.readfile(folder .. "/other-reason.blocked.md")
 		assert(lines[2]:match("^created: %d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$"))
 		assert(lines[3] == lines[2]:gsub("created:", "checked:"))
-		assert(lines[6] == "Need access" and lines[7] == "Details")
-		blocks.block(find(true), "Other reason")
-		assert(vim.wait(3000, function() return #find(true).block_reasons == 2 end, 20))
-		blocks.unblock(find(true), "need-access", "Granted")
-		local unblocked = vim.fn.readfile(folder .. "/flat.need-access.unblocked.md")
+		assert(lines[6] == "Other reason" and lines[7] == "Details")
+		blocks.unblock(task(), "x.need-access", "Granted")
+		local unblocked = vim.fn.readfile(folder .. "/x.need-access.unblocked.md")
 		assert(unblocked[2]:match("^created: %d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$"))
 		assert(unblocked[3] == "---" and unblocked[5] == "Granted")
-		assert(vim.wait(3000, function() return #find(true).block_reasons == 1 end, 20))
-		blocks.unblock(find(true), "other-reason", "Resolved")
-		assert(vim.wait(3000, function() return not find(true).blocked end, 20))
-		assert(find(true).logical_status == "ready")
-		blocks.block(find(true), "Need access")
-		assert(vim.wait(3000, function() return find(true).blocked end, 20))
-		assert(vim.uv.fs_stat(folder .. "/flat.need-access.unblocked.md") == nil)
-	]])
-end
-
-T["overlapping flat task prefixes own only their matching markers"] = function()
-	child.lua([[
-		write("task.md", { "directory" })
-		write("a.task.md", { "first" })
-		write("a.b.task.md", { "second" })
-		assert(vim.wait(3000, function() return #tasks.get() == 3 end, 20))
-		local function find(branch, flat)
-			for _, task in ipairs(tasks.get()) do
-				if task.flat == flat and (not flat or task.branch == branch) then return task end
-			end
-		end
-		local blocks = require("neoplane.terms.artifacts.blocks")
-		blocks.block(find("a.b", true), "Access")
-		assert(vim.wait(3000, function() return find("a.b", true).blocked end, 20))
-		assert(not find("a", true).blocked and not find(nil, false).blocked)
-		blocks.block(find("a", true), "Other")
-		assert(vim.wait(3000, function() return find("a", true).blocked end, 20))
-		assert(vim.deep_equal(find("a", true).block_reasons, { "other" }))
-		blocks.unblock(find("a.b", true), "access", "Granted")
-		assert(vim.wait(3000, function() return not find("a.b", true).blocked end, 20))
-		assert(find("a", true).blocked and not find(nil, false).blocked)
-		blocks.block(find("a.b", true), "Access")
-		assert(vim.wait(3000, function() return find("a.b", true).blocked end, 20))
-		assert(vim.deep_equal(find("a", true).block_reasons, { "other" }))
-		assert(not find(nil, false).blocked)
-	]])
-end
-
-T["markers with a reason matching a task name keep their owner"] = function()
-	child.lua([[
-		write("task.md", { "directory" })
-		write("access.task.md", { "access" })
-		write("a.task.md", { "a" })
-		write("a.b.task.md", { "a.b" })
-		assert(vim.wait(3000, function() return #tasks.get() == 4 end, 20))
-		local function find(branch, flat)
-			for _, task in ipairs(tasks.get()) do
-				if task.flat == flat and (not flat or task.branch == branch) then return task end
-			end
-		end
-		local blocks = require("neoplane.terms.artifacts.blocks")
-		blocks.block(find(nil, false), "Access")
-		blocks.block(find("a", true), "B")
-		assert(vim.wait(3000, function() return find(nil, false).blocked and find("a", true).blocked end, 20))
-		assert(not find("access", true).blocked and not find("a.b", true).blocked)
-		assert(vim.deep_equal(find(nil, false).block_reasons, { "access" }))
-		assert(vim.deep_equal(find("a", true).block_reasons, { "b" }))
-		blocks.unblock(find(nil, false), "access", "Resolved")
-		blocks.unblock(find("a", true), "b", "Resolved")
-		assert(vim.wait(3000, function() return not find(nil, false).blocked and not find("a", true).blocked end, 20))
-		blocks.block(find(nil, false), "Access")
-		blocks.block(find("a", true), "B")
-		assert(vim.wait(3000, function() return find(nil, false).blocked and find("a", true).blocked end, 20))
-		assert(not find("access", true).blocked and not find("a.b", true).blocked)
+		assert(vim.wait(3000, function() return vim.deep_equal(task().block_reasons, { "other-reason" }) end))
+		blocks.unblock(task(), "other-reason", "Resolved")
+		assert(vim.wait(3000, function() return task().logical_status == "ready" end))
+		blocks.block(task(), "Other reason")
+		assert(vim.wait(3000, function() return task().logical_status == "blocked" end))
+		assert(not vim.uv.fs_stat(folder .. "/other-reason.unblocked.md"))
+		assert(vim.deep_equal(vim.fn.readfile(artifact), { "ordinary artifact" }))
+		assert(vim.deep_equal(vim.fn.readfile(marker), { "record" }))
 	]])
 end
 

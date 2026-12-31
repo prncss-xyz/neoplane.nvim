@@ -1,6 +1,15 @@
 local M = {}
 
+-- Neovim can name a buffer below the resolved root rather than the configured artifacts directory.
+local function artifact_roots()
+	local dirs = require("neoplane.config").dirs
+	local configured = dirs and dirs.artifacts
+	local resolved = configured and vim.uv.fs_realpath(configured)
+	return configured, resolved ~= configured and resolved or nil
+end
+
 local function task_file(path)
+	local explicit = path ~= nil
 	path = path or vim.api.nvim_buf_get_name(0)
 	if path == "" then
 		vim.notify("Buffer has no file", vim.log.levels.ERROR)
@@ -8,13 +17,20 @@ local function task_file(path)
 	end
 	path = vim.fs.abspath(path)
 	local paths = require("neoplane.terms.artifacts.paths")
-	if paths.is_task_file(path) then
-		return path
-	end
 	local task
-	if vim.fs.relpath(require("neoplane.config").dirs.artifacts, path) then
-		task = vim.fs.joinpath(vim.fs.dirname(path), "task.md")
-		task = vim.fn.filereadable(task) == 1 and task or nil
+	local project = paths.artifact_project(path)
+	if not explicit and not project then
+		local configured, resolved = artifact_roots()
+		local relative = resolved and vim.fs.relpath(resolved, path)
+		if relative then
+			path = vim.fs.joinpath(configured, relative)
+			project = paths.artifact_project(path)
+		end
+	end
+	if explicit then
+		task = paths.is_task_file(path) and paths.task_owner(path) == path and path or nil
+	elseif project and path ~= paths.project_artifacts(project) then
+		task = paths.task_owner(path)
 	else
 		local checkout = vim.fs.root(path, ".git")
 		task = checkout and paths.checkout_task(checkout)
@@ -32,10 +48,19 @@ end
 function M.update(path, change, opts)
 	local yaml = require("neoplane.yaml")
 	path = vim.fs.abspath(path)
+	local configured, resolved = artifact_roots()
+	local relative = resolved and vim.fs.relpath(configured, path)
+	local resolved_name = relative and vim.fs.joinpath(resolved, relative)
 	local bufnr
 	for _, candidate in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_loaded(candidate) and vim.api.nvim_buf_get_name(candidate) == path then
-			bufnr = candidate
+		if vim.api.nvim_buf_is_loaded(candidate) then
+			local name = vim.api.nvim_buf_get_name(candidate)
+			if name == path then
+				bufnr = candidate
+				break
+			elseif name == resolved_name then
+				bufnr = candidate
+			end
 		end
 	end
 	if bufnr and (vim.bo[bufnr].modified or (opts and opts.edit_current and bufnr == vim.api.nvim_get_current_buf())) then
@@ -69,7 +94,8 @@ function M.add_dependency(task_path)
 		prompt = "Select dependency",
 		format_item = dependency_name,
 	}, function(task)
-		if task == nil then
+		local paths = require("neoplane.terms.artifacts.paths")
+		if not task or not paths.task_exists(source) or not paths.task_exists(task.path) then
 			return
 		end
 
@@ -114,7 +140,7 @@ function M.update_status(task_path)
 	local statuses = M.statuses()
 	table.insert(statuses, remove)
 	vim.ui.select(statuses, { prompt = "Select status" }, function(choice)
-		if choice == nil then
+		if choice == nil or not require("neoplane.terms.artifacts.paths").task_exists(task) then
 			return
 		end
 		M.update(task, function(frontmatter)

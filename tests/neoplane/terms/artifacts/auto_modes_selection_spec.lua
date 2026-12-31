@@ -253,4 +253,169 @@ T["nothing starts once Neovim exits"] = function()
 	assert.same({ "launched:" }, vim.fn.readfile(evidence))
 end
 
+T["former flat artifacts use the manual menu without occupying task capacity"] = function()
+	child.lua([[
+		init("alpha")
+		local outside = "alpha/ungrouped/former.task.md"
+		local inside = "alpha/one/real/nested/former.task.md"
+		local task = "alpha/one/real/task.md"
+		write(outside, { "---", "status: ready", "step: agent", "---", "ordinary" })
+		write(inside, { "---", "status: done", "---", "ordinary" })
+		write(task)
+		config.steps = {
+			{ name = "unsourced", command = "true" },
+			{ name = "agent", source = "task.md", command = { tag = "agent" } },
+		}
+		config.task_commands = {
+			{ name = "manual", source = "task.md", command = { cmd = 'read -r code; exit "$code" # {source}', exit_policy = "keep" } },
+			{ name = "gated", source = "task.md", status = "ready", command = "true" },
+		}
+		refresh()
+		local active = require("neoplane.terms.artifacts.active")
+		local function edit(path) vim.cmd.edit(vim.fs.joinpath(artifacts, path)) end
+		local function names(items)
+			return vim.tbl_map(function(item) return item.name:match("^[^:]+") end, items)
+		end
+		edit(inside)
+		vim.ui.select = function(items)
+			assert(vim.deep_equal(names(items), { "unsourced", "manual", "gated" }), vim.inspect(items))
+			assert(items[1].step_label == "unsourced")
+			assert(items[2].task_path == artifacts .. "/" .. task and not items[2].step_label)
+		end
+		commands.select_for_current_file()
+		edit(outside)
+		commands.resume_current_file()
+		assert(notifications[#notifications].message:find("is not available", 1, true))
+		vim.ui.select = function(items, _, pick)
+			assert(vim.deep_equal(names(items), { "manual" }), vim.inspect(items))
+			assert(items[1].cwd == checkout("alpha") and items[1].task_path == nil and items[1].task_project == nil)
+			assert(not items[1].checkout_branch and not items[1].step_label and not items[1].source_selection)
+			assert(items[1].name == "manual:main:former.task.md", items[1].name)
+			pick(items[1])
+		end
+		commands.select_for_current_file()
+		expect_running(outside)
+		assert(occupied() == 0 and active.auto_step_count() == 0)
+		answer(outside, 0)
+		assert(vim.wait(3000, function() return #running() == 0 end))
+		assert(#term_buffers() == 1 and occupied() == 0 and not active.any_busy())
+		local data = require("neoplane.yaml").read_file(artifacts .. "/" .. outside)
+		assert(data.status == "ready" and data.step == "agent" and not data.time, vim.inspect(data))
+	]])
+end
+
+T["presence uses an exact filename in an eligible directory task across overlapping checks and term end"] = function()
+	child.lua([[
+		init("alpha")
+		local task = "alpha/one/real/task.md"
+		local exact = "alpha/one/real/former.task.md"
+		local suffix = "alpha/one/suffix/prefix.former.task.md"
+		local outside = "alpha/orphan/former.task.md"
+		config.steps = {}
+		config.task_commands = {{
+			name = "watch", source = "former.task.md", status = "ready", auto = { "go.txt" },
+			command = { cmd = 'read -r code; exit "$code" # {source}', exit_policy = "close" },
+		}}
+		for _, file in ipairs({ exact, suffix, outside }) do
+			write(file, { "---", "status: done", "---", "ordinary" })
+			write(vim.fs.dirname(file) .. "/go.txt")
+		end
+		write(task)
+		write("alpha/one/suffix/task.md")
+		local active = require("neoplane.terms.artifacts.active")
+		auto.start()
+		refresh()
+		auto.check(tasks.get())
+		auto.check(tasks.get())
+		expect_running(exact)
+		assert(occupied() == 1 and active.auto_step_count() == 1 and is_busy(task))
+		expect_launched(task)
+		answer(exact, 0)
+		assert(vim.wait(3000, function() return active.auto_step_count() == 0 and occupied() == 0 end))
+		expect_running()
+		expect_launched(task)
+		delete("alpha/one/real/go.txt")
+		refresh()
+		auto.check(tasks.get())
+		write("alpha/one/real/go.txt")
+		refresh()
+		auto.check(tasks.get())
+		expect_running(exact)
+		kill(exact)
+		assert(vim.wait(3000, function() return active.auto_step_count() == 0 and occupied() == 0 end))
+		expect_running()
+		expect_launched(task, task)
+		assert(vim.deep_equal(vim.fn.readfile(artifacts .. "/" .. exact), { "---", "status: done", "---", "ordinary" }))
+	]])
+end
+
+T["presence refuses a task removed during checkout preparation and releases its slot"] = function()
+	child.lua([[
+		init("alpha")
+		local task = "alpha/one/leaf/task.md"
+		local source = "alpha/one/leaf/former.task.md"
+		local active = require("neoplane.terms.artifacts.active")
+		config.steps = {}
+		config.max_parallel_auto_steps = 1
+		config.task_commands = {{ name = "watch", source = "former.task.md", auto = {},
+			command = { cmd = "read -r code # {source}", exit_policy = "close" },
+		}}
+		write(task)
+		write(source)
+		local git = require("neoplane.git")
+		local real = git.ensure_project
+		local release
+		git.ensure_project = function(project, callback)
+			assert(not release, "presence dispatched twice while checkout was pending")
+			release = function() real(project, callback) end
+		end
+		auto.start()
+		assert(vim.wait(3000, function() return release ~= nil end))
+		assert(occupied() == 1 and active.auto_step_count() == 1)
+		auto.check(tasks.get())
+		delete(task)
+		refresh()
+		assert(#tasks.get() == 0)
+		git.ensure_project = real
+		release()
+		assert(vim.wait(3000, function() return active.auto_step_count() == 0 and occupied() == 0 end))
+		expect_running()
+		expect_launched(task)
+		write(task)
+		refresh()
+		auto.check(tasks.get())
+		expect_running(source)
+		expect_launched(task, task)
+	]])
+end
+
+T["unresolved flat dependencies do not block auto mode or fall back to their namesake"] = function()
+	child.lua([[
+		config.steps[1].target = "plan.md"
+		local first, blocked, dependency = "alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/dependency/task.md"
+		write("alpha/one/dependency.task.md", { "---", "status: ready", "---" })
+		write("alpha/one/dependency.mergeable.txt", { "not a queued marker" })
+		write("alpha/one/a/task.md", { "---", "dependencies: alpha/one/dependency.task.md", "---" })
+		write("alpha/one/b/task.md", { "---", "dependencies: alpha/one/dependency/task.md", "---" })
+		write("alpha/one/dependency/x.access.blocked.md")
+		add(dependency)
+		assert(tasks.status(artifacts .. "/" .. first) == "ready")
+		assert(tasks.status(artifacts .. "/" .. blocked) == "blocked")
+		local by_path = {}
+		for _, task in ipairs(tasks.get()) do by_path[vim.fs.relpath(artifacts, task.path)] = task end
+		assert(vim.deep_equal(by_path[dependency].dependents, { "alpha/one/b" }))
+		assert(vim.deep_equal(by_path[dependency].block_reasons, { "x.access" }))
+		local queued = require("neoplane.terms.artifacts.merge_queue")
+		assert(#queued.entries(tasks.get()) == 0 and not queued.blocks_writable("alpha"))
+		select_mode("max")
+		expect_running(first)
+		finish(first)
+		expect_running()
+		expect_launched(first)
+		set_status(dependency, "done")
+		refresh()
+		expect_running(blocked)
+	]])
+end
+
 return T

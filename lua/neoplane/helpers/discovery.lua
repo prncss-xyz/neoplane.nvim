@@ -81,6 +81,10 @@ function M.stat(path)
 	return fs("fs_stat", path)
 end
 
+function M.lstat(path)
+	return fs("fs_lstat", path)
+end
+
 function M.realpath(path)
 	return fs("fs_realpath", path)
 end

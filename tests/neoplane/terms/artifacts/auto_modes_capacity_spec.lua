@@ -108,7 +108,12 @@ T["misc and tasks stored without a scope count as one scope of their project"] =
 	child.lua([[
 		config.steps[1].target = nil
 		config.max_parallel_flows = 8
-		add("alpha/one.task.md", "alpha/three.task.md", "alpha/misc/a/task.md", "alpha/misc/b.task.md", "alpha/task.md", "alpha/one/c/task.md", "alpha/one/d.task.md", "beta/misc/a/task.md")
+		local candidates = { "alpha/task.md", "alpha/misc/a/task.md", "alpha/one/c/task.md", "beta/misc/a/task.md" }
+		add(unpack(candidates))
+		local upcoming = vim.tbl_map(function(item) return vim.fs.relpath(artifacts, item.task.path) end, auto.upcoming())
+		table.sort(candidates)
+		table.sort(upcoming)
+		assert(vim.deep_equal(upcoming, candidates), vim.inspect(upcoming))
 		select_mode("scope")
 		assert(vim.wait(3000, function() return #running() == 3 end, 10), vim.inspect(running()))
 		refresh()

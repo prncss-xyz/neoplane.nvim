@@ -82,36 +82,29 @@ T["the latest listed status wins between files and the given status"] = function
 	MiniTest.expect.equality(child.lua_get("results"), { "ready", "review", "done", "aborted", "draft" })
 end
 
-T["directory and flat tasks only match their own files"] = function()
+T["only directory tasks and exact status files count at startup and after watched changes"] = function()
 	child.lua([[
-		write("project/implemented/task.md", { "---", "status: ready", "---" })
-		write("project/implemented/implementation.md", {})
-		write("project/merged/task.md", {})
-		write("project/merged/merge.txt", { "abc" })
-		write("project/flat.task.md", {})
-		write("project/flat.merge.txt", { "abc" })
-		write("project/other.task.md", { "---", "status: ready", "---" })
-		settled = wait_for("project/other", "ready")
-			and wait_for("project/flat", "done")
-			and wait_for("project/merged", "done")
-			and wait_for("project/implemented", "review")
-	]])
-	MiniTest.expect.equality(child.lua_get("settled"), true)
-end
-
-T["status follows files created and deleted after startup"] = function()
-	child.lua([[
+		local tasks = require("neoplane.terms.artifacts.tasks")
 		write("project/live/task.md", { "---", "status: ready", "---" })
-		write("project/flat.task.md", { "---", "status: ready", "---" })
-		started = wait_for("project/live", "ready") and wait_for("project/flat", "ready")
+		write("project/live.task.md", { "---", "status: aborted", "---" })
+		write("project/live.merge.txt", { "abc" })
+		write("project/live/other.implementation.md", {})
+		assert(wait_for("project/live", "ready"))
+		assert(#tasks.get() == 1 and tasks.status(root .. "/project/live.task.md") == nil)
 		write("project/live/merge.txt", { "abc" })
-		created = wait_for("project/live", "done")
+		assert(wait_for("project/live", "done"))
 		vim.fn.delete(root .. "/project/live/merge.txt")
-		deleted = wait_for("project/live", "ready")
-		write("project/flat.implementation.md", {})
-		flat = wait_for("project/flat", "review")
+		assert(wait_for("project/live", "ready"))
+		write("project/new.task.md", { "---", "status: ready", "---" })
+		write("project/new/task.md", {})
+		assert(wait_for("project/new", "inbox") and #tasks.get() == 2)
+		vim.fn.delete(root .. "/project/live/task.md")
+		assert(wait_for("project/live", nil))
+		assert(vim.deep_equal(tasks.files(root .. "/project"), {
+			root .. "/project/live.merge.txt", root .. "/project/live.task.md", root .. "/project/live/other.implementation.md",
+			root .. "/project/new.task.md", root .. "/project/new/task.md",
+		}))
 	]])
-	MiniTest.expect.equality(child.lua_get("{ started, created, deleted, flat }"), { true, true, true, true })
 end
 
 T["branch directories promote tasks and follow project entries"] = function()
@@ -122,27 +115,19 @@ T["branch directories promote tasks and follow project entries"] = function()
 		tasks_config.forked = "ready"
 		vim.fn.mkdir(config.dirs.projects, "p")
 		write("project/nested/live/task.md", {})
-		write("project/flat.task.md", {})
-		started = wait_for("project/nested/live", "inbox") and wait_for("project/flat", "inbox")
+		write("project/nested/live.task.md", { "---", "status: review", "---" })
+		assert(wait_for("project/nested/live", "inbox"))
 		local paths = require("neoplane.terms.artifacts.paths")
 		local checkout = paths.checkout("project", paths.source(root .. "/project/nested/live/task.md").branch)
 		vim.fn.mkdir(checkout, "p")
-		created = wait_for("project/nested/live", "ready")
-		local flat_checkout = paths.checkout("project", paths.source(root .. "/project/flat.task.md").branch)
-		vim.fn.mkdir(flat_checkout, "p")
-		flat = wait_for("project/flat", "inbox")
-		write("project/flat.task.md", { "---", "status: review", "---" })
+		assert(wait_for("project/nested/live", "ready"))
 		write("project/nested/live/implementation.md", {})
-		later = wait_for("project/nested/live", "review") and wait_for("project/flat", "review")
+		assert(wait_for("project/nested/live", "review"))
 		vim.fn.delete(root .. "/project/nested/live/implementation.md")
-		restored = wait_for("project/nested/live", "ready")
+		assert(wait_for("project/nested/live", "ready"))
 		vim.fn.delete(checkout, "rf")
-		deleted = wait_for("project/nested/live", "inbox")
+		assert(wait_for("project/nested/live", "inbox"))
 	]])
-	MiniTest.expect.equality(
-		child.lua_get("{ started, created, flat, later, restored, deleted }"),
-		{ true, true, true, true, true, true }
-	)
 end
 
 T["default branch checkouts do not promote tasks to the forked status"] = function()
@@ -182,7 +167,7 @@ T["dependency blocking competes with task statuses by configuration order"] = fu
 			local names = {}
 			for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
 				if task.dependency_blocked then
-					table.insert(names, task.branch)
+					table.insert(names, task.parts[#task.parts])
 				end
 			end
 			table.sort(names)

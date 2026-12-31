@@ -668,9 +668,6 @@ T["steps match only the configured task statuses"] = function()
 		step.status = nil
 		assert(count(plan) == 1)
 		local flat_step = { name = "flat", source = "task.md", status = "ready", command = { cmd = "echo" } }
-		statuses[flat] = "inbox"
-		assert(#commands.for_file({ cwd = cwd, file = flat, steps = { flat_step } }) == 0)
-		statuses[flat] = "ready"
 		assert(#commands.for_file({ cwd = cwd, file = flat, steps = { flat_step } }) == 0)
 		local ok = pcall(commands.for_file, {
 			cwd = cwd,
@@ -705,7 +702,7 @@ T["required fork steps are offered only when the task worktree exists"] = functi
 			return #commands.for_file({ cwd = cwd, file = cancellation, steps = { step } })
 		end
 		assert(count() == 0)
-		local identity = require("neoplane.terms.artifacts.paths").source(cancellation, "cancellation.md")
+		local identity = require("neoplane.terms.artifacts.paths").source(cancellation)
 		vim.fn.mkdir(vim.fs.joinpath(projects, "sample", identity.branch), "p")
 		assert(count() == 1)
 	]])
@@ -1016,6 +1013,9 @@ T["artifact preparation reports a step recording error after checkout"]["before 
 		local projects, artifacts = root .. "/projects", root .. "/artifacts"
 		local checkout = projects .. "/sample/feature"
 		local task = artifacts .. "/sample/feature/task.md"
+		local source = vim.fs.joinpath(vim.fs.dirname(task), "missing.md")
+		vim.fn.mkdir(vim.fs.dirname(task), "p")
+		vim.fn.writefile({}, task)
 		vim.fn.mkdir(checkout, "p")
 		require("neoplane").setup({ dirs = { projects = projects, artifacts = artifacts }, templates = {}, middlewares = {} })
 		local active = require("neoplane.terms.artifacts.active")
@@ -1033,12 +1033,12 @@ T["artifact preparation reports a step recording error after checkout"]["before 
 		end)
 		require("neoplane.terms.artifacts.commands").run({ name = "manual", cmd = "cat", cwd = checkout, hidden = true,
 			checkout_project = "sample", checkout_branch = "feature", task_path = task, task_project = "sample",
-			step_source = task, step_label = "Record me",
+			step_source = source, step_label = "Record me",
 			on_failure = reporting ~= "unhandled" and function(code, reason)
 				table.insert(calls, { code = code, reason = reason, released = #listed() == 0 and not active.has(task) })
 				if reporting == "handler raises" then error("recording failure handler raised", 0) end
 			end or nil })
-		assert(ready and #listed() == 1 and active.is_busy(task) and not vim.uv.fs_stat(task))
+		assert(ready and #listed() == 1 and active.is_busy(task) and not vim.uv.fs_stat(source))
 		local ok, err = pcall(ready)
 		assert(ok == (reporting == "handled"), tostring(err))
 		if reporting == "unhandled" then
@@ -1185,7 +1185,7 @@ T["a presence-based step refused while queued fires once the task leaves the que
 			for name in vim.fs.dir(folder) do
 				present[name] = true
 			end
-			return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), present = present, flat = false }
+			return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), present = present }
 		end
 		local auto = require("neoplane.terms.artifacts.auto")
 		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "mergeable.txt"))
@@ -1240,7 +1240,7 @@ T["a step that fired before the task was queued does not fire again when it leav
 			for name in vim.fs.dir(folder) do
 				present[name] = true
 			end
-			return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), present = present, flat = false }
+			return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), present = present }
 		end
 		local auto = require("neoplane.terms.artifacts.auto")
 		vim.fn.writefile({ "" }, vim.fs.joinpath(folder, "go.txt"))

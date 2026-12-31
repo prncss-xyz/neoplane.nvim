@@ -59,8 +59,10 @@ local T = MiniTest.new_set({
 				launched = {}
 				local run = commands.run
 				commands.run = function(definition)
-					table.insert(launched, vim.fs.relpath(artifacts, definition.task_path))
-					run(definition)
+					if definition.task_path then
+						table.insert(launched, vim.fs.relpath(artifacts, definition.task_path))
+					end
+					return run(definition)
 				end
 				function write(path, lines)
 					local file = vim.fs.joinpath(artifacts, path)
@@ -182,6 +184,7 @@ local T = MiniTest.new_set({
 				end
 				---Queue the task, which has no step left to run, for a merge from its own worktree.
 				function mergeable(path)
+					if not vim.uv.fs_stat(vim.fs.joinpath(artifacts, path)) then write(path) end
 					local folder, main = vim.fs.dirname(path), checkout(vim.split(path, "/")[1])
 					if vim.fn.isdirectory(worktree(path)) == 0 then
 						git(main, "worktree", "add", "-q", "-b", vim.fs.basename(worktree(path)), worktree(path))

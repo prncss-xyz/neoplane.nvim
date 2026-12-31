@@ -121,12 +121,11 @@ function M.forks(step, source)
 	return (step.fork == "fork" or step.fork == "required") and task_forks
 end
 
-local function build_step(step, source, target, current_cwd, name, variant)
-	source = vim.fs.abspath(source)
+local function build_step(step, identity, target, current_cwd, name, variant)
+	local source = identity.file
 	target = target and vim.fs.abspath(target) or nil
-	local identity = paths.source(source, step.source)
-	local fork = M.forks(step, source)
-	local branch = fork and paths.branch(identity) or paths.default_branch(identity.project)
+	local fork = identity.task ~= nil and M.forks(step, source)
+	local branch = fork and identity.branch or paths.default_branch(identity.project)
 	local cwd
 	if not fork and paths.is_direct_repo(identity.project) then
 		cwd = assert(paths.default_checkout(identity.project))
@@ -161,8 +160,8 @@ local function build_step(step, source, target, current_cwd, name, variant)
 	end
 	result.cwd = result.cwd or cwd
 	result.checkout_project = identity.project
-	result.task_path = paths.task_file(identity)
-	result.task_project = identity.project
+	result.task_path = identity.task
+	result.task_project = identity.task and identity.project or nil
 	result.checkout_branch = fork and identity.branch or nil
 	if step.on_success then
 		result.on_success = function(output)
@@ -232,10 +231,10 @@ local function validate_step(step)
 end
 
 local function definition(step, source, cwd, variant)
-	local identity = paths.source(source, step.source)
+	local identity = paths.source(source)
 	local target = step.target and vim.fs.joinpath(identity.folder, step.target) or nil
 	local name = paths.step_name(identity, step, variant)
-	local task = build_step(step, source, target, cwd, name, variant)
+	local task = build_step(step, identity, target, cwd, name, variant)
 	task.name = name
 	task.step_source = source
 	steps.all()
@@ -252,13 +251,13 @@ local function executable_definition(path, cwd)
 end
 
 local function add_task_executables(definitions, task_source, cwd, checkout_branch, related, executables)
-	if vim.fs.basename(task_source) ~= "task.md" then
+	if not paths.is_task_file(task_source) or paths.task_owner(task_source) ~= task_source then
 		return
 	end
 	if
 		not related
 		and not paths.is_default(checkout_branch)
-		and not vim.tbl_contains(paths.branches(paths.source(task_source, "task.md")), checkout_branch)
+		and not vim.tbl_contains(paths.branches(paths.source(task_source)), checkout_branch)
 	then
 		return
 	end
@@ -279,7 +278,7 @@ function M.has_step_source(path)
 	for _, step in ipairs(config.steps or {}) do
 		local sources = type(step.source) == "table" and step.source or { step.source }
 		for _, name in ipairs(sources) do
-			if step_matches_source({ source = name, target = step.target }, path) then
+			if vim.fs.basename(path) == name then
 				return true
 			end
 		end
@@ -292,7 +291,7 @@ local function status_matches(step, identity)
 		return true
 	end
 	local statuses = type(step.status) == "table" and step.status or { step.status }
-	local status = require("neoplane.terms.artifacts.tasks").status(paths.task_file(identity))
+	local status = identity.task and require("neoplane.terms.artifacts.tasks").status(identity.task)
 	return vim.tbl_contains(statuses, status)
 end
 
@@ -306,7 +305,7 @@ local function has_target(step, source)
 end
 
 local function is_available(step, source, checkout_branch, related, blocks_writable)
-	local identity = paths.source(source, step.source)
+	local identity = paths.source(source)
 	if not status_matches(step, identity) then
 		return false
 	end
@@ -379,8 +378,8 @@ local function available_step(configured_step, ctx, selected, resume)
 	if resume or not steps.is_lifecycle(step) then
 		source = ctx.readable and exempt_source(step, ctx.source)
 	else
-		task = selected and selected.task or paths.task_file(paths.source(ctx.source))
-		if not lifecycle_source.directory_task(task) then
+		task = selected and selected.task or paths.task_owner(ctx.source)
+		if not task then
 			return nil
 		end
 		if step.source == nil then
@@ -493,7 +492,7 @@ local function is_eligible(step, task, lookup)
 		return false, failure
 	end
 	local file = selection.path
-	if has_target(step, file) or not status_matches(step, paths.source(file, vim.fs.basename(file))) then
+	if has_target(step, file) or not status_matches(step, paths.source(file)) then
 		return false
 	end
 	local refusal, check_failure = lookup.check(selection)
@@ -598,8 +597,11 @@ local function source_refusal(definition, claim)
 	if definition.source_selection then
 		return lifecycle_source.check(definition.source_selection, definition.presence_lock, claim)
 	end
-	if definition.lifecycle_task and not lifecycle_source.directory_task(definition.lifecycle_task) then
+	if definition.lifecycle_task and not paths.task_exists(definition.lifecycle_task) then
 		return "new lifecycle runs require a directory task"
+	end
+	if definition.task_path and definition.step_source and paths.task_owner(definition.step_source) ~= definition.task_path then
+		return "the owning task changed"
 	end
 end
 
@@ -852,7 +854,7 @@ local function step_for_file(configured, file)
 		return step
 	end
 	for _, name in ipairs(type(step.source) == "table" and step.source or { step.source }) do
-		if step_matches_source({ source = name, target = step.target }, file) then
+		if vim.fs.basename(file) == name then
 			step.source = name
 			return step
 		end
@@ -877,7 +879,8 @@ function M.resume_current_file()
 	end
 	local ctx = context({ cwd = current_cwd(file), file = file })
 	local step = step_for_file(configured, file)
-	local available = ctx and step and has_variant(step, variant) and available_step(step, ctx, nil, true)
+	local task = paths.task_owner(file)
+	local available = ctx and task and step and has_variant(step, variant) and available_step(step, ctx, nil, true)
 	if not available then
 		return vim.notify("Step " .. label .. " is not available for " .. file, vim.log.levels.ERROR)
 	end
@@ -899,6 +902,7 @@ function M.resume_current_file()
 		artifact_source = item.artifact_source,
 		task_path = item.task_path,
 		task_project = item.task_project,
+		step_source = item.step_source,
 	})
 end
 

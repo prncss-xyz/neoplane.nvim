@@ -1,12 +1,29 @@
 local M = {}
 
+---Refuse a captured task that disappeared, rather than resolving another task from its old directory.
+---@param path string
+---@return boolean
+function M.available(path)
+	if require("neoplane.terms.artifacts.paths").task_exists(path) then
+		return true
+	end
+	vim.notify("Task no longer exists: " .. path, vim.log.levels.WARN)
+	return false
+end
+
 ---Open the most recently used file of the `candidates` matching `predicate`, else the `index.md` of `task`; with
 ---neither, do nothing.
 ---@param candidates table[] indexed tasks
 ---@param predicate fun(task: table): boolean?
 ---@param task table?
 function M.open(candidates, predicate, task)
-	local latest = require("neoplane.terms.artifacts.tasks").latest(candidates, predicate)
+	if task and not M.available(task.path) then
+		return
+	end
+	local paths = require("neoplane.terms.artifacts.paths")
+	local latest = require("neoplane.terms.artifacts.tasks").latest(candidates, function(candidate)
+		return predicate(candidate) and paths.task_exists(candidate.path)
+	end)
 	local file_windows = require("neoplane.helpers.file_windows")
 	if latest then
 		file_windows.open(latest.path, latest.bufnr)
@@ -22,7 +39,9 @@ function M.on_task(row, action)
 	if not (row and row.task) then
 		return vim.notify("No task under cursor", vim.log.levels.WARN)
 	end
-	action(row.task)
+	if M.available(row.task.path) then
+		action(row.task)
+	end
 end
 
 local function delete_task_buffers(task)
@@ -30,7 +49,7 @@ local function delete_task_buffers(task)
 	local task_dir = vim.fs.normalize(task.cwd) .. "/"
 	for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
 		local path = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
-		local belongs_to_task = task.flat and task.files[path] or (path ~= "" and vim.startswith(path .. "/", task_dir))
+		local belongs_to_task = path ~= "" and vim.startswith(path .. "/", task_dir)
 		if belongs_to_task then
 			delete_buffer(bufnr)
 		end
@@ -44,7 +63,7 @@ local function has_subtasks(task)
 end
 
 local function delete_task(task, deleted)
-	if not task.flat and has_subtasks(task) then
+	if has_subtasks(task) then
 		return vim.notify(
 			string.format("Cannot delete task %s: it has subtasks", table.concat(task.parts, "/")),
 			vim.log.levels.WARN
@@ -53,13 +72,14 @@ local function delete_task(task, deleted)
 	require("neoplane.helpers.confirm")(
 		string.format("Delete task %s?", table.concat(task.parts, "/")),
 		function(confirmed)
-			if not confirmed then
+			if not confirmed or not M.available(task.path) then
 				return
 			end
 			delete_task_buffers(task)
-			local target = task.flat and task.path or task.cwd
-			local flags = task.flat and nil or "rf"
-			assert(vim.fn.delete(target, flags) == 0, "Failed to delete artifact task: " .. target)
+			if not M.available(task.path) then
+				return
+			end
+			assert(vim.fn.delete(task.cwd, "rf") == 0, "Failed to delete artifact task: " .. task.cwd)
 			deleted()
 		end
 	)
@@ -69,7 +89,7 @@ local function create_task(row)
 	local artifacts = require("neoplane.config").dirs.artifacts
 	local directory = row.folder
 	if row.task then
-		directory = row.task.flat and vim.fs.dirname(row.task.path) or row.task.cwd
+		directory = row.task.cwd
 	elseif row.parts and #row.parts > 0 then
 		directory = vim.fs.joinpath(artifacts, unpack(row.parts))
 	end
@@ -126,13 +146,13 @@ function M.operations(cursor_row, deleted)
 		end,
 		create = function()
 			local row = cursor_row()
-			if row then
+			if row and (not row.task or M.available(row.task.path)) then
 				create_task(row)
 			end
 		end,
 		delete = function()
 			local row = cursor_row()
-			if row and row.task then
+			if row and row.task and M.available(row.task.path) then
 				delete_task(row.task, deleted)
 			end
 		end,

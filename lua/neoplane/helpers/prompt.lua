@@ -1,5 +1,9 @@
 local M = {}
 
+local function task_available(path)
+	return require("neoplane.helpers.task_actions").available(path)
+end
+
 ---A `read` for `prompts.run` inputs that opens an input term scoped to `cwd`.
 ---@param cwd string
 ---@return fun(prompt: string?, callback: fun(contents: string))
@@ -124,11 +128,13 @@ end
 function M.block_task(task)
 	return function(input, prompt)
 		select_task(task, function(selected)
-			if not selected then
+			if not selected or not task_available(selected.path) then
 				return
 			end
 			input(prompt, function(contents)
-				require("neoplane.terms.artifacts.blocks").block(selected, contents)
+				if task_available(selected.path) then
+					require("neoplane.terms.artifacts.blocks").block(selected, contents)
+				end
 			end, input_term(selected.cwd))
 		end)
 	end
@@ -137,30 +143,31 @@ end
 function M.unblock_task(task)
 	return function(input, prompt)
 		select_task(task, function(selected)
-			if not selected then
+			if not selected or not task_available(selected.path) then
 				return
 			end
 			vim.ui.select(selected.block_reasons, { prompt = "Select block reason" }, function(reason)
-				if not reason then
+				if not reason or not task_available(selected.path) then
 					return
 				end
 				input(prompt, function(contents)
-					require("neoplane.terms.artifacts.blocks").unblock(selected, reason, contents)
+					if task_available(selected.path) then
+						require("neoplane.terms.artifacts.blocks").unblock(selected, reason, contents)
+					end
 				end, input_term(selected.cwd))
 			end)
 		end)
 	end
 end
 
----Checkout and artifact directory of `task`, or of the current checkout when `task` is absent. Returns both, or
----neither for a flat task, a refused current checkout, or a task for which `task_checkout` returns none.
----@param task table? Folder task of the task panel; a flat task is refused.
----@param flat_refusal string Error notified for a flat task.
+---Checkout and artifact directory of `task`, or of the current checkout when `task` is absent. Returns neither if
+---the task has vanished or `task_checkout` returns none, or if the current checkout is refused or has no artifact directory.
+---@param task table? Task of the task panel.
 ---@param task_checkout fun(task: table): string? Checkout of `task`.
 ---@param refuse_current (fun(checkout: string): boolean)? Whether to refuse the current checkout.
 ---@return string? checkout
 ---@return string? directory
-local function resolve_target(task, flat_refusal, task_checkout, refuse_current)
+local function resolve_target(task, task_checkout, refuse_current)
 	if not task then
 		local cwd = require("neoplane.terms.artifacts.cwd")
 		local checkout = cwd.context_dir() or vim.fs.root(0, ".git") or vim.uv.cwd()
@@ -173,8 +180,7 @@ local function resolve_target(task, flat_refusal, task_checkout, refuse_current)
 		end
 		return
 	end
-	if task.flat then
-		vim.notify(flat_refusal, vim.log.levels.ERROR)
+	if not task_available(task.path) then
 		return
 	end
 	local checkout = task_checkout(task)
@@ -187,13 +193,13 @@ end
 ---Prompt for text, then save it as `filename` in the artifact directory of `task`, or of the current checkout when
 ---`task` is absent.
 ---@param filename string A single file name; it must not already exist in the directory.
----@param task table? Folder task of the task panel; a flat task is refused.
+---@param task table? Task of the task panel.
 function M.create_artifact_file(filename, task)
 	assert(
 		filename ~= "" and filename ~= "." and filename ~= ".." and not filename:find("/"),
 		"filename must be a single file name"
 	)
-	local checkout, directory = resolve_target(task, "Flat tasks cannot have " .. filename, function(selected)
+	local checkout, directory = resolve_target(task, function(selected)
 		return require("neoplane.terms.artifacts.cwd").resolve(selected.cwd)
 			or assert(vim.uv.cwd(), "A working directory must exist")
 	end)
@@ -203,6 +209,9 @@ function M.create_artifact_file(filename, task)
 	local path = vim.fs.joinpath(directory, filename)
 	require("neoplane.prompts").run(function(input, prompt)
 		input(prompt, function(contents)
+			if task and not task_available(task.path) then
+				return
+			end
 			assert(vim.uv.fs_stat(path) == nil, path .. " already exists")
 			vim.fn.mkdir(directory, "p")
 			assert(vim.fn.writefile(vim.split(contents, "\n", { plain = true }), path) == 0, "Failed to write " .. path)
@@ -217,7 +226,7 @@ end
 ---@param task table? Folder task of the task panel; the task of the current checkout when absent.
 function M.mark_mergeable(task)
 	local paths = require("neoplane.terms.artifacts.paths")
-	local checkout, directory = resolve_target(task, "Flat tasks cannot be mergeable", function(selected)
+	local checkout, directory = resolve_target(task, function(selected)
 		local worktree = paths.checkout(selected.project, paths.source(selected.path).branch)
 		if paths.is_directory(worktree) then
 			return worktree
@@ -229,6 +238,12 @@ function M.mark_mergeable(task)
 	if not checkout then
 		return
 	end
+	local task_path = task and task.path or paths.task_owner(vim.fs.joinpath(directory, "task.md"))
+	if not task_path then
+		vim.notify("No task file found for " .. directory, vim.log.levels.ERROR)
+		return
+	end
+	directory = vim.fs.dirname(task_path)
 	if paths.in_rebase(checkout) then
 		vim.notify("Cannot mark mergeable during a rebase of " .. checkout, vim.log.levels.ERROR)
 		return
@@ -236,7 +251,6 @@ function M.mark_mergeable(task)
 	local path = vim.fs.joinpath(directory, "mergeable.txt")
 	local hash = require("neoplane.git").head(checkout)
 	if vim.uv.fs_stat(path) and vim.trim(vim.fn.readfile(path)[1] or "") == hash then
-		local task_path = vim.fs.joinpath(directory, "task.md")
 		local state = require("neoplane.terms.artifacts.merge_queue").state({ path = task_path })
 		if not state or state.state ~= "skipped" then
 			vim.notify(path .. " already holds " .. hash, vim.log.levels.WARN)
@@ -246,7 +260,7 @@ function M.mark_mergeable(task)
 	require("neoplane.helpers.confirm")(
 		"Mark current task as mergeable at " .. hash:sub(1, 7) .. "?",
 		function(confirmed)
-			if not confirmed then
+			if not confirmed or not task_available(task_path) then
 				return
 			end
 			vim.fn.mkdir(directory, "p")

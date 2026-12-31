@@ -24,14 +24,14 @@ local T = MiniTest.new_set({
 					for name in vim.fs.dir(folder) do
 						present[name] = true
 					end
-					return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), parts = { "sample", "feature" }, present = present, flat = false }
+					return { project = "sample", cwd = folder, path = vim.fs.joinpath(folder, "task.md"), parts = { "sample", "feature" }, present = present }
 				end
 				function make_task(name)
 					local cwd = vim.fs.joinpath(artifacts, "sample", name)
 					vim.fn.mkdir(cwd, "p")
 					local path = vim.fs.joinpath(cwd, "task.md")
 					vim.fn.writefile({ "---", "approved: true", "---" }, path)
-					return { project = "sample", cwd = cwd, path = path, parts = { "sample", name }, present = { ["task.md"] = true }, flat = false }
+					return { project = "sample", cwd = cwd, path = path, parts = { "sample", name }, present = { ["task.md"] = true } }
 				end
 				notifications = {}
 				vim.notify = function(message, level)
@@ -590,6 +590,32 @@ T["a superseded not-ready startup snapshot still rearms a presence trigger"] = f
 				write("done.txt")
 				publish({ task() })
 				assert(vim.fn.delete(vim.fs.joinpath(folder, "done.txt")) == 0)
+				publish({ task() })
+			end
+		end
+		wait_for_advance()
+		assert(vim.deep_equal(started, { name("read"), name("read") }), vim.inspect(started))
+		auto.check({ task() })
+		assert(#started == 2, vim.inspect(started))
+	]])
+end
+
+T["a superseded missing lifecycle source at startup still rearms its presence trigger"] = function()
+	child.lua([[
+		local config = package.loaded["neoplane.config"]
+		config.steps = {{ name = "read", source = "input.txt", auto = {}, command = "read" }}
+		config.task_commands = {}
+		write("input.txt")
+		local commands = require("neoplane.terms.artifacts.commands")
+		local run = commands.run
+		local wait_for_advance = watch_startup_advance()
+		local auto, publish = start_indexed_tasks({ task() })
+		commands.run = function(definition)
+			run(definition)
+			if #started == 1 then
+				assert(vim.fn.delete(vim.fs.joinpath(folder, "input.txt")) == 0)
+				publish({ task() })
+				write("input.txt")
 				publish({ task() })
 			end
 		end
@@ -1298,7 +1324,6 @@ T["queued merges block writable auto steps across the project until cleared"] = 
 			{ name = "write", fork = "fork", auto = { "task.md" }, command = { cmd = "write" } },
 		}
 		local queued = make_task("other")
-		queued.flat = true
 		local other = queued.cwd
 		vim.fn.writefile({ "hash" }, vim.fs.joinpath(other, "mergeable.txt"))
 		auto.check({ task(), queued })

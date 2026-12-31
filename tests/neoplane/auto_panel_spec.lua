@@ -61,6 +61,13 @@ local T = MiniTest.new_set({
 				function lines()
 					return vim.api.nvim_buf_get_lines(0, 0, -1, false)
 				end
+				function artifact_task(parts)
+					local cwd = state_dir .. "/artifacts/" .. table.concat(parts, "/")
+					local path = cwd .. "/task.md"
+					vim.fn.mkdir(cwd, "p")
+					vim.fn.writefile({}, path)
+					return { project = parts[1], parts = parts, cwd = cwd, path = path, files = {} }
+				end
 			]])
 		end,
 		post_case = function()
@@ -72,15 +79,15 @@ local T = MiniTest.new_set({
 
 T["lists upcoming auto steps in order and opens the latest file of the task"] = function()
 	child.lua([[
-		local root = vim.fn.tempname()
-		vim.fn.mkdir(root, "p")
-		local older, newer = root .. "/implementation.md", root .. "/notes.md"
+		local task = artifact_task({ "sample", "b" })
+		local older, newer = task.cwd .. "/implementation.md", task.cwd .. "/notes.md"
 		vim.fn.writefile({}, older)
 		vim.fn.writefile({}, newer)
 		assert(vim.uv.fs_utime(older, 1000, 1000))
+		task.files = { [older] = true, [newer] = true }
 		upcoming = {
 			{ task = { parts = { "sample", "a" }, files = {} }, step = { name = "plan" }, variant = "fast", file = "/a/task.md", checkouts = {}, cwd = "/p/main" },
-			{ task = { parts = { "sample", "b" }, files = { [older] = true, [newer] = true } }, step = { name = "merge" }, file = older, checkouts = { "/p/x-b", "/p/y-b" } },
+			{ task = task, step = { name = "merge" }, file = older, checkouts = { "/p/x-b", "/p/y-b" } },
 		}
 		require("neoplane.auto_panel").toggle()
 		assert(vim.deep_equal(lines(), { "auto mode: off", "stalled term: keep", "sample/", "  a  plan:fast  → main", "  b  merge  → ambiguous: x-b, y-b", "count: 2" }), vim.inspect(lines()))
@@ -189,8 +196,7 @@ end
 T["lists running and waiting merges by target and refreshes on merge queue changes"] = function()
 	child.lua([[
 		local function merge(parts, state, target, reason)
-			local path = "/" .. table.concat(parts, "/")
-			return { task = { project = parts[1], parts = parts, path = path .. "/task.md", cwd = path, files = {} }, state = state, target = target, reason = reason }
+			return { task = artifact_task(parts), state = state, target = target, reason = reason }
 		end
 		merges = {
 			merge({ "sample", "b" }, "waiting", "main", "held: dirty /p/main"),
@@ -219,7 +225,7 @@ T["lists running and waiting merges by target and refreshes on merge queue chang
 		assert(vim.api.nvim_win_get_cursor(0)[1] == 5)
 		vim.api.nvim_win_set_cursor(0, { 11, 0 })
 		vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
-		assert(vim.deep_equal(opened, { "/sample/b/index.md" }), vim.inspect(opened))
+		assert(vim.deep_equal(opened, { state_dir .. "/artifacts/sample/b/index.md" }), vim.inspect(opened))
 		upcoming = {
 			{ task = { parts = { "sample", "z" } }, step = { name = "plan" }, file = "/z/task.md", checkouts = {}, cwd = "/p/main" },
 		}
@@ -287,8 +293,8 @@ T["filters full paths and opens matching tasks with duplicate leaf names"] = fun
 	child.lua([[
 		upcoming = {}
 		for _, parts in ipairs({ { "alpha", "a" }, { "beta", "a" }, { "beta", "b" } }) do
-			local dir = "/" .. table.concat(parts, "/")
-			table.insert(upcoming, { task = { parts = parts, path = dir .. "/task.md", cwd = dir, files = {} }, step = { name = "plan" }, file = dir .. "/task.md", cwd = "/p/main" })
+			local task = artifact_task(parts)
+			table.insert(upcoming, { task = task, step = { name = "plan" }, file = task.path, cwd = "/p/main" })
 		end
 		require("neoplane.auto_panel").toggle()
 		local panel_buf = vim.api.nvim_get_current_buf()
@@ -306,7 +312,7 @@ T["filters full paths and opens matching tasks with duplicate leaf names"] = fun
 			assert(vim.fn.maparg("<C-n>", "i", false, true).callback)()
 		end
 		assert(vim.fn.maparg("<CR>", "i", false, true).callback)()
-		assert(vim.deep_equal(opened, { "/beta/a/index.md" }), vim.inspect(opened))
+		assert(vim.deep_equal(opened, { state_dir .. "/artifacts/beta/a/index.md" }), vim.inspect(opened))
 		assert(lines()[#lines()] == "count: 3")
 	]])
 end
@@ -361,9 +367,7 @@ local task_actions_fixture = [[
 	package.loaded["neoplane.terms.artifacts.statuses"] = {
 		order = function() return { ready = 1 } end,
 	}
-	package.loaded["neoplane.terms.artifacts.paths"] = {
-		task_directory = function(directory) return directory end,
-	}
+	require("neoplane.terms.artifacts.paths").task_directory = function(directory) return directory end
 	package.loaded["neoplane.terms.artifacts.cwd"] = {
 		resolve = function() return "/checkout" end,
 		latest_file = function() end,
@@ -484,12 +488,12 @@ local function setup_filter()
 			computed.merges = computed.merges + 1
 			return entries()
 		end
-		function item(name)
-			local path = "/sample/" .. name .. "/task.md"
-			return { task = { parts = { "sample", name }, path = path, cwd = "/sample/" .. name, files = {} }, step = { name = "plan" }, file = path, cwd = "/p/main" }
+		function item(name, parts)
+			local task = artifact_task(parts or { "sample", name })
+			return { task = task, step = { name = "plan" }, file = task.path, cwd = "/p/main" }
 		end
 		function merge(name, target)
-			return { task = { project = "sample", parts = { "sample", name }, path = "/sample/" .. name .. "/task.md", cwd = "/sample/" .. name, files = {} }, state = "waiting", target = target }
+			return { task = artifact_task({ "sample", name }), state = "waiting", target = target }
 		end
 		function open_filter()
 			require("neoplane.auto_panel").toggle()
@@ -520,10 +524,8 @@ T["cancelling or accepting a filter finds the same row after rows and texts chan
 		local file = vim.fn.tempname()
 		vim.fn.writefile({}, file)
 		local function nested(project, name)
-			local result = item(name)
+			local result = item(name, { project, "misc", name })
 			result.task.files = { [file] = true }
-			result.task.parts = { project, "misc", name }
-			result.task.path = "/" .. project .. "/misc/" .. name .. "/task.md"
 			return result
 		end
 		local function reset()
@@ -534,7 +536,7 @@ T["cancelling or accepting a filter finds the same row after rows and texts chan
 		end
 		local function change()
 			mode, stalled_term = "max", "kill"
-			working = { ["/sample/misc/b/task.md"] = true }
+			working = { [state_dir .. "/artifacts/sample/misc/b/task.md"] = true }
 			upcoming = { nested("other", "a"), nested("other", "z"), nested("sample", "b") }
 			upcoming[3].step.name = "build"
 			merges[1].state = "running"
@@ -568,7 +570,7 @@ T["cancelling or accepting a filter finds the same row after rows and texts chan
 		for _ = 1, 7 do
 			press("<C-n>")
 		end
-		working = { ["/sample/misc/b/task.md"] = true }
+		working = { [state_dir .. "/artifacts/sample/misc/b/task.md"] = true }
 		upcoming[2].step.name = "build"
 		press("<CR>")
 		assert(vim.deep_equal(opened, { file }), vim.inspect(opened))
@@ -581,7 +583,7 @@ T["filtering reuses the computed rows from opening to leaving"] = function()
 	child.lua([[
 		upcoming = { item("a"), item("b") }
 		merges = { merge("n", "main"), merge("m", "main"), merge("k", "develop") }
-		working = { ["/sample/a/task.md"] = true }
+		working = { [upcoming[1].task.path] = true }
 		local all = {
 			"auto mode: off", "stalled term: keep", "sample/", "● a  plan  → main", "  b  plan  → main",
 			"merge queue:", "  sample → develop", "    k  waiting", "  sample → main", "    m  waiting", "    n  waiting", "count: 5",
@@ -600,7 +602,7 @@ T["filtering reuses the computed rows from opening to leaving"] = function()
 		end
 		shows(all)
 		press("<CR>")
-		assert(vim.deep_equal(opened, { "/sample/a/index.md" }), vim.inspect(opened))
+		assert(vim.deep_equal(opened, { upcoming[1].task.cwd .. "/index.md" }), vim.inspect(opened))
 		shows(all)
 		vim.fn.maparg("/", "n", false, true).callback()
 		press("<Esc>")
