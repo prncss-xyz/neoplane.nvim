@@ -39,14 +39,16 @@ function M.resolve_all(filename)
 	return paths.checkouts(filename)
 end
 
-function M.resolve(filename)
-	local checkouts = M.resolve_all(filename)
+---The only one of `checkouts`, else the one containing `path`, else the one with the most recently used file.
+---@param checkouts string[]
+---@param path string
+---@return string?
+local function prefer(checkouts, path)
 	if #checkouts == 1 then
 		return checkouts[1]
 	end
-	local current = vim.fn.getcwd()
 	for _, checkout in ipairs(checkouts) do
-		if vim.fs.relpath(checkout, current) ~= nil then
+		if vim.fs.relpath(checkout, path) ~= nil then
 			return checkout
 		end
 	end
@@ -60,6 +62,20 @@ function M.resolve(filename)
 		end
 	end
 	return selected
+end
+
+function M.resolve(filename)
+	return prefer(M.resolve_all(filename), vim.fn.getcwd())
+end
+
+---Checkout the step menu would use if the artifact `file` were the current buffer, without preferring the checkout of
+---the working directory when `checkouts`, those matching `file`, are several.
+---@param file string
+---@param checkouts string[]
+---@return string
+function M.artifact_checkout(file, checkouts)
+	local project = assert(paths.artifact_project(file), "File is outside the artifacts directory")
+	return prefer(checkouts, file) or paths.expected_checkout(project)
 end
 
 function M.select_checkout(filename, callback)

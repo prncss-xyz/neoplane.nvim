@@ -1,6 +1,9 @@
 local uv = vim.uv
 local M = {}
 local pending = {}
+---Last parsed text of each source, by resolved path, so that checking an unchanged source again runs no YAML command.
+---@type table<string, { text: string, bom: string, lines: string[], metadata: table }>
+local documents = {}
 local utf8_bom = "\239\187\191"
 
 ---@class neoplane.LifecycleSource
@@ -9,7 +12,6 @@ local utf8_bom = "\239\187\191"
 ---@field path string winning artifact path used to launch
 ---@field identity string resolved path used for claims and dirty buffers
 ---@field markdown boolean
----@field document? { text: string, bom: string, lines: string[], metadata: table }
 
 local function file(path)
 	local stat, _, code = uv.fs_stat(path)
@@ -20,9 +22,16 @@ function M.directory_task(task)
 	return vim.fs.basename(task) == "task.md" and not not file(task)
 end
 
+local function inspection_failure(path, code)
+	if code and code ~= "ENOENT" and code ~= "ENOTDIR" then
+		return "cannot inspect " .. path .. ": " .. code
+	end
+end
+
 local function winner(task, names)
 	if not M.directory_task(task) then
-		return nil, "new lifecycle runs require a directory task"
+		local _, code = file(task)
+		return nil, "new lifecycle runs require a directory task", inspection_failure(task, code)
 	end
 	local folder = vim.fs.dirname(task)
 	for index = #names, 1, -1 do
@@ -31,8 +40,9 @@ local function winner(task, names)
 		if exists then
 			return candidate
 		end
-		if code and code ~= "ENOENT" and code ~= "ENOTDIR" then
-			return nil, "cannot inspect source " .. candidate
+		local failure = inspection_failure(candidate, code)
+		if failure then
+			return nil, "cannot inspect source " .. candidate, failure
 		end
 	end
 	return nil, "no configured source file exists"
@@ -58,20 +68,20 @@ local function dirty(identity)
 end
 
 local function read(path)
-	local handle = io.open(path, "rb")
+	local handle, err = io.open(path, "rb")
 	if not handle then
-		return nil
+		return nil, err
 	end
-	local text = handle:read("*a")
+	local text, read_error = handle:read("*a")
 	handle:close()
-	return text
+	return text, read_error and path .. ": " .. read_error
 end
 
 -- This check performs no work that can yield or call user code.
 local function current(selection, claim, guard)
-	local path, reason = winner(selection.task, selection.names)
+	local path, reason, failure = winner(selection.task, selection.names)
 	if path == nil then
-		return reason
+		return reason, failure
 	end
 	if path ~= selection.path or uv.fs_realpath(path) ~= selection.identity then
 		return "the winning source changed"
@@ -91,58 +101,69 @@ local function current(selection, claim, guard)
 end
 
 local function approved(selection, claim, guard)
-	local reason = current(selection, claim, guard)
+	local reason, failure = current(selection, claim, guard)
 	if reason then
-		return nil, reason
+		return nil, reason, failure
 	end
-	local text = read(selection.identity)
+	local text, read_error = read(selection.identity)
 	if not text then
-		return nil, "cannot read the source frontmatter"
+		return nil, "cannot read the source frontmatter", "cannot read the source: " .. read_error
 	end
-	if selection.document and selection.document.text == text then
-		return selection.document
+	local document = documents[selection.identity]
+	local unchanged = document ~= nil and document.text == text
+	if not unchanged then
+		local bom = vim.startswith(text, utf8_bom) and utf8_bom or ""
+		local lines = vim.split(text:sub(#bom + 1), "\n", { plain = true })
+		local ok, metadata = pcall(require("neoplane.yaml").read_lines, lines)
+		if not ok or type(metadata) ~= "table" then
+			local problem = ok and "it is not a mapping" or vim.trim(tostring(metadata))
+			return nil, "the source has invalid frontmatter", "cannot parse the frontmatter of " .. selection.path .. ": " .. problem
+		end
+		document = { text = text, bom = bom, lines = lines, metadata = metadata }
+		documents[selection.identity] = document
 	end
-	local bom = vim.startswith(text, utf8_bom) and utf8_bom or ""
-	local lines = vim.split(text:sub(#bom + 1), "\n", { plain = true })
-	local ok, metadata = pcall(require("neoplane.yaml").read_lines, lines)
-	if not ok or type(metadata) ~= "table" then
-		return nil, "the source has invalid frontmatter"
-	end
-	if metadata.step ~= nil then
+	if document.metadata.step ~= nil then
 		return nil, "the source already has a saved step marker"
 	end
-	if metadata.approved ~= true then
+	if document.metadata.approved ~= true then
 		return nil, "the source requires saved approved: true"
 	end
+	if unchanged then
+		return document
+	end
 	-- The YAML backend can run the event loop. Do not trust an approval read before it returned.
-	reason = current(selection, claim, guard)
+	reason, failure = current(selection, claim, guard)
 	if reason then
-		return nil, reason
+		return nil, reason, failure
 	end
 	if read(selection.identity) ~= text then
 		return nil, "the source changed while reading approval"
 	end
-	selection.document = { text = text, bom = bom, lines = lines, metadata = metadata }
-	return selection.document
+	return document
 end
 
+---Why `selection` cannot start a run now, nil when it can.
+---@return string? refusal
+---@return string? failure what went wrong when the refusal comes from being unable to inspect, read or parse the source
 function M.check(selection, guard, claim)
 	if not selection.markdown then
 		return current(selection, nil, guard)
 	end
-	local _, reason = approved(selection, claim, guard)
-	return reason
+	local _, reason, failure = approved(selection, claim, guard)
+	return reason, failure
 end
 
 ---Resolve the winning source without reading frontmatter or yielding.
 ---@return neoplane.LifecycleSource?
+---@return string? failure what went wrong when the sources could not be inspected
 function M.resolve(step, task)
 	local names = type(step.source) == "table" and vim.list_slice(step.source) or { step.source }
-	local path = winner(task, names)
+	local path, _, failure = winner(task, names)
 	local identity = path and uv.fs_realpath(path)
 	if identity then
 		return { task = task, names = names, path = path, identity = identity, markdown = vim.endswith(path, ".md") }
 	end
+	return nil, failure
 end
 
 ---Select an eligible source. Carry it through checkout and dispatch without redirecting.

@@ -154,19 +154,31 @@ function M.read(path, bytes)
 	end)
 end
 
+---Run `command` like `vim.system(command, opts):wait()`, yielding during discovery, where a command that cannot start
+---gives the code -1 and its error as `stderr` instead of raising.
+---@param command string[]
+---@param opts vim.SystemOpts
+---@return { code: integer, signal: integer, stdout?: string, stderr?: string }
+function M.process(command, opts)
+	if not M.is_async() then
+		return vim.system(command, opts):wait()
+	end
+	return coroutine.yield(function(resume)
+		local ok, problem = pcall(vim.system, command, opts, vim.schedule_wrap(resume))
+		if not ok then
+			vim.schedule(function()
+				resume({ code = -1, signal = 0, stderr = problem })
+			end)
+		end
+	end)
+end
+
 function M.system(command)
 	if not M.is_async() then
 		local output = vim.fn.system(command)
 		return output, vim.v.shell_error
 	end
-	local result = coroutine.yield(function(resume)
-		local ok = pcall(vim.system, command, { text = true }, vim.schedule_wrap(resume))
-		if not ok then
-			vim.schedule(function()
-				resume({ code = -1 })
-			end)
-		end
-	end)
+	local result = M.process(command, { text = true })
 	-- system() substitutes SOH for NUL in its string result (Git config records use NUL).
 	return (result.stdout or ""):gsub("%z", "\1"), result.code
 end

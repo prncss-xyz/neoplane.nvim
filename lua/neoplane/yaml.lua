@@ -1,3 +1,4 @@
+local discovery = require("neoplane.helpers.discovery")
 local M = {}
 local has_lyaml, lyaml = pcall(require, "lyaml")
 local mike_farah_yq
@@ -5,16 +6,17 @@ local mike_farah_yq
 local function run_yq(args, input)
 	local command = { "yq" }
 	vim.list_extend(command, args)
-	local result = vim.system(command, { stdin = input, text = true }):wait()
-	assert(result.code == 0, result.stderr)
+	local result = discovery.process(command, { stdin = input, text = true })
+	if result.code ~= 0 or result.signal ~= 0 then
+		local outcome = string.format("yq failed with code %d and signal %d", result.code, result.signal)
+		error(result.stderr ~= "" and result.stderr or outcome, 0)
+	end
 	return result.stdout
 end
 
 local function is_mike_farah_yq()
 	if mike_farah_yq == nil then
-		local result = vim.system({ "yq", "--version" }, { text = true }):wait()
-		assert(result.code == 0, result.stderr)
-		mike_farah_yq = result.stdout:find("mikefarah", 1, true) ~= nil
+		mike_farah_yq = run_yq({ "--version" }):find("mikefarah", 1, true) ~= nil
 	end
 	return mike_farah_yq
 end

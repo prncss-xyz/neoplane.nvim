@@ -672,6 +672,13 @@ function M.default_checkout(project)
 	return M.is_directory(root) and root or nil
 end
 
+---The default checkout of `project`, or the directory it would be created in when it has none.
+---@param project string
+---@return string
+function M.expected_checkout(project)
+	return M.default_checkout(project) or M.checkout(project, M.default_branch(project))
+end
+
 ---Working tree of `project`: that of its first default branch that has one, else the project directory when it is one.
 ---@param project string
 ---@return string?
@@ -841,6 +848,36 @@ function M.checkout_resolver(current_branch, track_writes)
 	return function(path)
 		return checkouts(path, get_links)
 	end
+end
+
+---Branch and checkout lookups that read each checkout and each source once. With `track_writes`, a branch is read again
+---once an artifact link was written in its project, and `checkouts` again for another `revision`.
+---@param track_writes? boolean
+---@return { current_branch: (fun(checkout: string): string?), checkouts: fun(source: string, revision?: integer): string[] }
+function M.checkout_lookup(track_writes)
+	local branches, sources = {}, {}
+	local function current_branch(checkout)
+		-- A link written through an alias can follow a branch switch in any checkout of this project.
+		local revision = track_writes and M.link_revision(M.project(checkout)) or nil
+		local entry = branches[checkout]
+		if not entry or entry.revision ~= revision then
+			entry = { branch = M.current_branch(checkout), revision = revision }
+			branches[checkout] = entry
+		end
+		return entry.branch
+	end
+	local resolve = M.checkout_resolver(current_branch, track_writes)
+	return {
+		current_branch = current_branch,
+		checkouts = function(source, revision)
+			local entry = sources[source]
+			if not entry or entry.revision ~= revision then
+				entry = { checkouts = resolve(source), revision = revision }
+				sources[source] = entry
+			end
+			return entry.checkouts
+		end,
+	}
 end
 
 return M

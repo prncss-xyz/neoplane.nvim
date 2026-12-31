@@ -222,33 +222,6 @@ local function reconcile_fired(tasks, steps)
 	fired = retained
 end
 
-local function checkout_lookup(async)
-	local paths = require("neoplane.terms.artifacts.paths")
-	local branches, sources = {}, {}
-	local function current_branch(checkout)
-		-- A link written through an alias can follow a branch switch in any checkout of this project.
-		local revision = async and paths.link_revision(paths.project(checkout)) or nil
-		local entry = branches[checkout]
-		if not entry or entry.revision ~= revision then
-			entry = { branch = paths.current_branch(checkout), revision = revision }
-			branches[checkout] = entry
-		end
-		return entry.branch
-	end
-	local resolve = paths.checkout_resolver(current_branch, async)
-	return {
-		current_branch = current_branch,
-		checkouts = function(source, revision)
-			local entry = sources[source]
-			if not entry or entry.revision ~= revision then
-				entry = { checkouts = resolve(source), revision = revision }
-				sources[source] = entry
-			end
-			return entry.checkouts
-		end,
-	}
-end
-
 local function writable(step)
 	return step.fork == "fork" or step.fork == "required"
 end
@@ -546,7 +519,7 @@ local function check(tasks)
 							end
 							return "dispatched"
 						end
-						lookup = lookup or checkout_lookup(async)
+						lookup = lookup or require("neoplane.terms.artifacts.paths").checkout_lookup(async)
 						local ok, result, retried_variant, warning
 						while current() do
 							local undispatched_variant
@@ -720,14 +693,7 @@ end
 
 local function step_selector(attempted)
 	local commands = require("neoplane.terms.artifacts.commands")
-	local lookup = checkout_lookup()
-	local queued_projects = {}
-	local function blocks_writable(project)
-		if queued_projects[project] == nil then
-			queued_projects[project] = require("neoplane.terms.artifacts.merge_queue").blocks_writable(project)
-		end
-		return queued_projects[project]
-	end
+	local lookup = commands.lookup()
 	local validated = false
 	local function auto_step(task)
 		if task.flat or dismissed[task.path] or paused(task) or settled(task) then
@@ -750,7 +716,7 @@ local function step_selector(attempted)
 					selection = selection,
 					current_branch = lookup.current_branch,
 					checkouts = lookup.checkouts,
-					blocks_writable = blocks_writable,
+					blocks_writable = lookup.blocks_writable,
 				}) then
 					return { step = step, file = file, selection = selection }
 				end

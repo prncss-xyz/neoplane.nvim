@@ -296,6 +296,15 @@ local function status_matches(step, identity)
 	return vim.tbl_contains(statuses, status)
 end
 
+local function has_target(step, source)
+	for _, name in ipairs(type(step.target) == "table" and step.target or { step.target }) do
+		if discovery.readable(vim.fs.joinpath(vim.fs.dirname(source), name)) then
+			return true
+		end
+	end
+	return false
+end
+
 local function is_available(step, source, checkout_branch, related, blocks_writable)
 	local identity = paths.source(source, step.source)
 	if not status_matches(step, identity) then
@@ -384,14 +393,8 @@ local function available_step(configured_step, ctx, selected, resume)
 			source, step.source = selection.path, vim.fs.basename(selection.path)
 		end
 	end
-	local targets = type(step.target) == "table" and step.target or { step.target }
-	local blocked = false
-	if not resume then
-		for _, name in ipairs(targets) do
-			blocked = blocked or discovery.readable(vim.fs.joinpath(vim.fs.dirname(ctx.source), name))
-		end
-	end
-	step.target = targets[1]
+	local blocked = not resume and has_target(step, ctx.source)
+	step.target = type(step.target) == "table" and step.target[1] or step.target
 	if source and not blocked and is_available(step, source, ctx.checkout_branch, ctx.related, ctx.blocks_writable) then
 		return step, source, task, selection
 	end
@@ -462,6 +465,84 @@ end
 function M.is_enabled(opts)
 	local ctx = context(opts)
 	return ctx ~= nil and available_step(opts.step, ctx, opts.selection) ~= nil and has_variant(opts.step, opts.variant)
+end
+
+---Lookups for checking many steps in one go: Git and the merge queue are read once per checkout, source or project.
+function M.lookup()
+	local lookup = paths.checkout_lookup()
+	local blocked = {}
+	function lookup.blocks_writable(project)
+		if blocked[project] == nil then
+			blocked[project] = require("neoplane.terms.artifacts.merge_queue").blocks_writable(project)
+		end
+		return blocked[project]
+	end
+	return lookup
+end
+
+---Whether the step menu would offer `step` for `task` if its winning source were the current buffer. `is_enabled` decides,
+---after the rules that need neither YAML nor Git, then the approval, have ruled out most tasks.
+---@return boolean eligible
+---@return string? failure what went wrong when the source could not be inspected, read or parsed
+local function is_eligible(step, task, lookup)
+	if step.source == nil then
+		return false
+	end
+	local selection, failure = lifecycle_source.resolve(step, task.path)
+	if not selection then
+		return false, failure
+	end
+	local file = selection.path
+	if has_target(step, file) or not status_matches(step, paths.source(file, vim.fs.basename(file))) then
+		return false
+	end
+	local refusal, check_failure = lookup.check(selection)
+	if refusal then
+		return false, check_failure
+	end
+	return M.is_enabled({
+		cwd = require("neoplane.terms.artifacts.cwd").artifact_checkout(file, lookup.checkouts(file)),
+		file = file,
+		step = step,
+		variant = (step.variants or {})[1],
+		current_branch = lookup.current_branch,
+		checkouts = lookup.checkouts,
+		blocks_writable = lookup.blocks_writable,
+	})
+end
+
+---A function telling whether a task has an eligible lifecycle step: one with a `source` that the step menu would offer
+---from its winning source, whatever the working directory is. It builds no step definition, so it calls no step function.
+---Its lookups are shared between the tasks it is given and never refreshed, so each pass over the tasks takes a new one.
+---Raises on an invalid step, as the step menu does. The function checks every step, so that the result does not depend on
+---their order, and also returns what went wrong for steps that could not be checked: a source that cannot be inspected,
+---read or parsed, which the step menu treats as a refusal, or an unexpected error.
+---@return fun(task: table): boolean, string[]
+function M.eligibility()
+	for _, step in ipairs(steps.all()) do
+		validate_step(step)
+	end
+	local lookup = M.lookup()
+	local checks = {}
+	function lookup.check(selection)
+		checks[selection.path] = checks[selection.path] or { lifecycle_source.check(selection) }
+		return unpack(checks[selection.path], 1, 2)
+	end
+	return function(task)
+		local eligible, failures = false, {}
+		for _, step in ipairs(config.steps or {}) do
+			local ok, result, failure = pcall(is_eligible, step, task, lookup)
+			if ok then
+				eligible = eligible or result
+			else
+				failure = tostring(result)
+			end
+			if failure and not vim.list_contains(failures, failure) then
+				table.insert(failures, failure)
+			end
+		end
+		return eligible, failures
+	end
 end
 
 local function link(definition)
@@ -737,7 +818,7 @@ local function current_cwd(file)
 	local cwd = require("neoplane.terms.artifacts.cwd").context_dir()
 	if cwd == nil then
 		local project = paths.artifact_project(file)
-		cwd = project and paths.checkout(project, paths.default_branch(project)) or vim.fn.getcwd()
+		cwd = project and paths.expected_checkout(project) or vim.fn.getcwd()
 	end
 	return cwd
 end

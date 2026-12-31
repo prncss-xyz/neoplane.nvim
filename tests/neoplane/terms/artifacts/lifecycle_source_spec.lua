@@ -202,6 +202,22 @@ T["flat tasks never pair with flat or unrelated artifacts, even with no source c
 	]])
 end
 
+T["a source that opens but cannot be read is refused without raising"] = function()
+	child.lua([[
+		configure({ "early.md", "late.md" })
+		save("early.md")
+		local source = require("neoplane.terms.artifacts.lifecycle_source")
+		local selection = assert(source.resolve(config.steps[1], file("task.md")))
+		assert(#definitions("early.md") == 2 and upcoming())
+		assert(vim.uv.fs_symlink("/proc/self/mem", file("late.md")))
+		assert(#definitions("late.md") == 0 and #definitions("early.md") == 0 and not upcoming())
+		local reason, failure = source.check(assert(source.resolve(config.steps[1], file("task.md"))))
+		assert(reason == "cannot read the source frontmatter" and failure:find("/mem: ", 1, true), failure)
+		assert(source.check(selection) == "the winning source changed")
+		assert(#notices == 0 and #dispatches == 0)
+	]])
+end
+
 T["a stale picker or upcoming item explains the refusal without redirecting"] = function()
 	child.lua([[
 		configure({ "early.md", "late.md" })

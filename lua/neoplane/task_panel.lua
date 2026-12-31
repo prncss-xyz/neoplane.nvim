@@ -11,6 +11,9 @@ local state
 local last_mode
 local last_root
 local namespace = vim.api.nvim_create_namespace("neoplane-task-panel")
+local eligible_namespace = vim.api.nvim_create_namespace("neoplane-task-panel-eligible")
+local eligible_group = "NeoplaneEligibleTask"
+local eligible_priority = 4097
 local events = vim.api.nvim_create_augroup("neoplane-task-panel-focus", { clear = true })
 
 local function default_root(artifacts)
@@ -222,9 +225,10 @@ local function create_rows(tasks, statuses, status_names, root_parts, terms)
 					local has_children = not vim.tbl_isempty(child.children)
 					local function append_row(task)
 						local icon = task and task.flat and "󰈙" or "󰉋"
-						local label = string.rep("  ", depth) .. icon .. " " .. name
+						local decoration = string.rep("  ", depth) .. icon .. " "
 						table.insert(result, {
-							text = label .. merge_marker(task),
+							text = decoration .. name .. merge_marker(task),
+							title = { start_col = #decoration, end_col = #decoration + #name },
 							status = group.name,
 							broken = group.broken,
 							parts = child_parts,
@@ -317,8 +321,79 @@ local function leaf_tasks(tasks)
 	end, tasks)
 end
 
+local function is_open(panel)
+	return panel ~= nil and state == panel and vim.api.nvim_buf_is_valid(panel.buf)
+end
+
+---Color the titles of the listed tasks found eligible by the last finished check, above the highlight of their row.
+---The default color is set each time because a new color scheme can clear the group.
+local function highlight_eligible(panel)
+	vim.api.nvim_set_hl(0, eligible_group, { default = true, link = "DiagnosticOk" })
+	vim.api.nvim_buf_clear_namespace(panel.buf, eligible_namespace, 0, -1)
+	for index, row in ipairs(panel.rows) do
+		if row.task and panel.eligible[row.task.path] then
+			vim.api.nvim_buf_set_extmark(panel.buf, eligible_namespace, index - 1, row.title.start_col, {
+				end_col = row.title.end_col,
+				hl_group = eligible_group,
+				priority = eligible_priority,
+			})
+		end
+	end
+end
+
+---Notify the failures that the previous finished check did not have, so that refreshes do not repeat them.
+local function report_failures(panel, failures)
+	local added = vim.tbl_filter(function(failure)
+		return not vim.list_contains(panel.failures, failure)
+	end, failures)
+	panel.failures = failures
+	if #added > 0 then
+		text_lock.run(function()
+			vim.notify("Cannot check eligible lifecycle steps:\n" .. table.concat(added, "\n"), vim.log.levels.WARN)
+		end)
+	end
+end
+
+---Find in the background which listed tasks have an eligible lifecycle step, then update their titles. The panel keeps the
+---colors of the last finished check meanwhile. Only one check runs at a time, and it always finishes, so that frequent
+---requests cannot hold the colors back: those made during it lead to one more check.
+local function check_eligible(panel)
+	if panel.checking then
+		panel.outdated = true
+		return
+	end
+	panel.checking, panel.outdated = true, false
+	local listed = panel.listed
+	local eligible, failures = {}, {}
+	require("neoplane.helpers.discovery").run(function()
+		local is_eligible = require("neoplane.terms.artifacts.commands").eligibility()
+		for _, task in ipairs(listed) do
+			local result, problems = is_eligible(task)
+			if result then
+				eligible[task.path] = true
+			end
+			for _, problem in ipairs(problems) do
+				table.insert(failures, table.concat(task.parts, "/") .. ": " .. problem)
+			end
+		end
+	end, function()
+		return is_open(panel)
+	end, function(ok, problem)
+		panel.checking = false
+		if not is_open(panel) then
+			return
+		end
+		panel.eligible = eligible
+		highlight_eligible(panel)
+		report_failures(panel, ok and failures or { tostring(problem) })
+		if panel.outdated and is_open(panel) then
+			check_eligible(panel)
+		end
+	end)
+end
+
 local function draw()
-	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
+	if not is_open(state) then
 		return
 	end
 	local previous = state.filter == nil
@@ -348,6 +423,11 @@ local function draw()
 	if not has_tasks then
 		table.insert(state.rows, { text = "No artifact tasks" })
 	end
+	state.listed = vim.iter(state.rows)
+		:map(function(row)
+			return row.task
+		end)
+		:totable()
 	state.rows = panel_utils.filter_rows(state.rows, state.filter)
 	local count = #vim.tbl_filter(function(row)
 		return row.task ~= nil
@@ -370,6 +450,7 @@ local function draw()
 				or "NeoTreeDirectoryName",
 		})
 	end
+	highlight_eligible(state)
 	if previous then
 		keep_cursor(previous)
 	end
@@ -395,8 +476,18 @@ local function draw()
 	end
 end
 
-local function render()
+---Draw the panel from the last finished eligibility check.
+local function redraw()
 	text_lock.run(draw)
+end
+
+local function render()
+	text_lock.run(function()
+		draw()
+		if is_open(state) then
+			check_eligible(state)
+		end
+	end)
 end
 
 function M.list_tasks()
@@ -482,7 +573,7 @@ end
 local function filter_panel()
 	local panel = state
 	panel_utils.open_filter(panel, {
-		render = render,
+		render = redraw,
 		valid = function()
 			return state == panel
 		end,
@@ -510,6 +601,9 @@ function M.toggle()
 		buf = buf,
 		rows = {},
 		tasks = {},
+		listed = {},
+		eligible = {},
+		failures = {},
 		mode = (last_mode and mode_statuses[last_mode] and last_mode) or config.tasks.default_mode or modes[1],
 		modes = modes,
 		mode_statuses = mode_statuses,
