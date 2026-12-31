@@ -1,4 +1,5 @@
 local child = MiniTest.new_child_neovim()
+local other = MiniTest.new_child_neovim()
 local root
 local T = MiniTest.new_set({
 	hooks = {
@@ -255,6 +256,7 @@ local T = MiniTest.new_set({
 			)
 		end,
 		post_case = function()
+			other.stop()
 			vim.fn.delete(root, "rf")
 		end,
 		post_once = child.stop,
@@ -898,43 +900,81 @@ each("an update of the target that stops partway is undone, but not what others 
 	)
 end)
 
-T["quitting Neovim waits for the update of the target to be recorded"] = function()
-	child.lua([[
+each("quitting Neovim keeps the auto lock until the update of the target is recorded", {
+	{ "lock registered first" },
+	{ "wait registered first" },
+}, function(order)
+	child.lua(
+		[[
+		vim.api.nvim_create_autocmd("VimLeavePre", { callback = function() write(root .. "/leaving", "") end })
+		if ... == "wait registered first" then
+			require("neoplane.terms.artifacts.rebase_workflow")
+		end
 		write(main .. "/.gitattributes", "z.txt filter=slow")
 		git(main, "add", ".gitattributes")
 		git(main, "commit", "-qm", "attributes")
 		git(worktree, "merge", "-q", "main")
 		git(main, "config", "filter.slow.smudge", script(root .. "/smudge",
-			'[ "$PWD" != "' .. main .. '" ] || { touch "' .. root .. '/updating"; for i in $(seq 500); do [ ! -f "' .. root .. '/go" ] || break; sleep 0.01; done; }',
+			'[ "$PWD" != "' .. main .. '" ] || { touch "' .. root .. '/updating"; for i in $(seq 1000); do [ ! -f "' .. root .. '/go" ] || break; sleep 0.01; done; }',
 			"cat"))
 		git(main, "config", "filter.slow.clean", "cat")
 		commit(worktree, "shared.txt", "task")
 		commit(worktree, "z.txt", "z")
-		vim.api.nvim_create_autocmd("VimLeavePre", { callback = function() write(root .. "/leaving", "") end })
 		mark()
 		queue_tasks()
 		expect(function() return vim.uv.fs_stat(root .. "/updating") ~= nil end)
-	]])
+	]],
+		{ order }
+	)
+	other.restart({ "-u", "NONE" })
+	other.lua(
+		[[
+		vim.opt.rtp:prepend(vim.fn.getcwd())
+		local root = ...
+		vim.env.XDG_STATE_HOME = root .. "/state"
+		require("neoplane").setup({ dirs = { projects = root .. "/projects", artifacts = root .. "/artifacts" }, steps = {} })
+		require("neoplane.terms.artifacts.tasks").get = function() return {} end
+		auto = require("neoplane.terms.artifacts.auto")
+		vim.ui.select = function(_, _, done) done("merge") end
+		auto.auto_trigger_next()
+	]],
+		{ root }
+	)
+	local lock = other.lua_get([[vim.fn.stdpath("state") .. "/neoterm-auto.lock"]])
+	local other_pid = other.fn.getpid()
+	local function other_leads()
+		other.lua("auto.check({})")
+		local present, lines = pcall(vim.fn.readfile, lock)
+		return present and lines[1] == tostring(other_pid)
+	end
 	local main, merged = unpack(child.lua_get([[{ main, folder .. "/merged.txt" }]]))
+	assert.same({ tostring(child.fn.getpid()) }, vim.fn.readfile(lock))
 	child.api_notify.nvim_command("qall!")
 	local loop_waker = assert(vim.uv.new_timer())
 	loop_waker:start(0, 10, function() end)
 	local left = vim.wait(3000, function()
 		return vim.uv.fs_stat(root .. "/leaving") ~= nil
 	end, 10)
-	loop_waker:close()
-	vim.uv.sleep(100)
+	local taken = vim.wait(300, other_leads, 10)
 	vim.fn.writefile({}, root .. "/go")
-	assert(vim.fn.jobwait({ child.job.id }, 5000)[1] ~= -1)
+	local handed_over = vim.wait(5000, other_leads, 10)
+	loop_waker:close()
 	local recorded = vim.fn.filereadable(merged) == 1 and vim.fn.readfile(merged)[1]
+	local function exits(neovim)
+		return vim.fn.jobwait({ neovim.job.id }, 5000)[1] ~= -1
+	end
+	local exited = exits(child)
 	local function git(...)
 		return vim.trim(vim.fn.system({ "git", "-C", main, ... }))
 	end
 	local result, status = git("rev-parse", "main"), git("status", "--porcelain")
 	local locks = vim.fn.glob(main .. "/.git/index.*", false, true)
-	assert(left and recorded == result, vim.inspect({ left, recorded, result }))
+	assert.same({ true, false, true, true }, { left, taken, handed_over, exited })
+	assert.same(result, recorded)
 	assert.same({ "", {} }, { status, locks })
-end
+	other.api_notify.nvim_command("qall!")
+	assert(exits(other) and not vim.uv.fs_stat(lock))
+end)
 
 each("a task that only moves a submodule is merged, and leaves the checkout of the target submodule", {
 	{ "diff.ignoreSubmodules", "all" },

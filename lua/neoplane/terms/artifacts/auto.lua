@@ -649,9 +649,10 @@ function M.wake()
 end
 
 ---Follow the task index. Every subscription uses `M.wake`, so merges always precede the tasks they compete with.
+---The lock is released on `VimLeave`, once every `VimLeavePre` callback has returned, including the wait for a merge.
 local function watch()
 	require("neoplane.terms.artifacts.tasks").subscribe(M.wake)
-	vim.api.nvim_create_autocmd("VimLeavePre", {
+	vim.api.nvim_create_autocmd("VimLeave", {
 		group = vim.api.nvim_create_augroup("neoterm-auto-lock", { clear = true }),
 		callback = M.release,
 	})
