@@ -143,6 +143,15 @@ local function draw()
 		header = true,
 		select = auto.select_stalled_term,
 	})
+	local limit_label = "max tasks: "
+	local limit = tostring(auto.max_parallel_flows() or "unset")
+	table.insert(rows, 3, {
+		kind = "max_parallel_flows",
+		text = limit_label .. limit,
+		header = true,
+		select = auto.input_max_parallel_flows,
+		click = { after = #limit_label, last = #limit_label + #limit },
+	})
 	if count == 0 and merge_count == 0 then
 		table.insert(rows, { kind = "empty", text = "No upcoming auto steps" })
 	end
@@ -195,6 +204,20 @@ local function open_selected()
 		task_actions.open({ selected.task }, function()
 			return true
 		end, selected.task)
+	end
+end
+
+---Leave Insert mode, which a click from another window keeps, and select the row whose clickable text is under the
+---mouse.
+local function click_selected()
+	vim.cmd.stopinsert()
+	local mouse = vim.fn.getmousepos()
+	if mouse.winid ~= state.win then
+		return
+	end
+	local row = state.rows[mouse.line]
+	if row and row.click and mouse.column > row.click.after and mouse.column <= row.click.last then
+		vim.schedule(row.select)
 	end
 end
 
@@ -264,11 +287,17 @@ function M.toggle()
 		stalled_term = function()
 			require("neoplane.terms.artifacts.auto").select_stalled_term()
 		end,
+		max_parallel_flows = function()
+			require("neoplane.terms.artifacts.auto").input_max_parallel_flows()
+		end,
 		filter = filter_panel,
 		open = open_selected,
 		close = close,
 	})
 	panel_utils.bind(panel, config.auto_panel.keybindings, operations)
+	if vim.fn.maparg("<LeftRelease>", "n", false, true).buffer ~= 1 then
+		vim.keymap.set({ "n", "i" }, "<LeftRelease>", click_selected, { buffer = buf, silent = true })
+	end
 	vim.api.nvim_create_autocmd("BufWipeout", {
 		buffer = buf,
 		once = true,

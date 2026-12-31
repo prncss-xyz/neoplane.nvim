@@ -48,6 +48,7 @@ local T = MiniTest.new_set({
 					end,
 					mode = function() return mode or "off" end,
 					stalled_term = function() return stalled_term or "keep" end,
+					max_parallel_flows = function() return 4 end,
 					subscribe_auto = function()
 						return function() end
 					end,
@@ -90,19 +91,19 @@ T["lists upcoming auto steps in order and opens the latest file of the task"] = 
 			{ task = task, step = { name = "merge" }, file = older, checkouts = { "/p/x-b", "/p/y-b" } },
 		}
 		require("neoplane.auto_panel").toggle()
-		assert(vim.deep_equal(lines(), { "auto mode: off", "stalled term: keep", "sample/", "  a  plan:fast  → main", "  b  merge  → ambiguous: x-b, y-b", "count: 2" }), vim.inspect(lines()))
-		assert(vim.api.nvim_win_get_cursor(0)[1] == 4)
-		vim.api.nvim_win_set_cursor(0, { 5, 0 })
+		assert(vim.deep_equal(lines(), { "auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "  a  plan:fast  → main", "  b  merge  → ambiguous: x-b, y-b", "count: 2" }), vim.inspect(lines()))
+		assert(vim.api.nvim_win_get_cursor(0)[1] == 5)
+		vim.api.nvim_win_set_cursor(0, { 6, 0 })
 		vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
 		assert(vim.deep_equal(opened, { newer }), vim.inspect(opened))
-		for _, line in ipairs({ 1, 2, 3, 6 }) do
+		for _, line in ipairs({ 1, 2, 3, 4, 7 }) do
 			vim.api.nvim_win_set_cursor(0, { line, 0 })
 			vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
 		end
 		assert(#opened == 1, vim.inspect(opened))
 		upcoming = {}
 		tasks_listener()
-		assert(vim.deep_equal(lines(), { "auto mode: off", "stalled term: keep", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
+		assert(vim.deep_equal(lines(), { "auto mode: off", "stalled term: keep", "max tasks: 4", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
 		vim.api.nvim_feedkeys("q", "x", false)
 		assert(vim.bo.filetype ~= "neoplane-auto-panel" and tasks_listener == nil)
 	]])
@@ -169,7 +170,7 @@ T["shows the current default agent on the first line while open"] = function()
 		vim.api.nvim_exec_autocmds("TextChangedI", { buffer = input })
 		vim.fn.writefile({ "codex" }, state_dir .. "/neoplane/default-agent")
 		assert(vim.wait(1000, function()
-			return vim.deep_equal(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false), { "auto mode: max (codex)", "stalled term: keep", "No upcoming auto steps", "count: 0" })
+			return vim.deep_equal(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false), { "auto mode: max (codex)", "stalled term: keep", "max tasks: 4", "No upcoming auto steps", "count: 0" })
 		end), vim.inspect(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false)))
 		assert(vim.fn.maparg("<Esc>", "i", false, true).callback)()
 		assert(header() == "auto mode: max (codex)", header())
@@ -210,6 +211,7 @@ T["lists running and waiting merges by target and refreshes on merge queue chang
 		local expected = {
 			"auto mode: off",
 			"stalled term: keep",
+			"max tasks: 4",
 			"merge queue:",
 			"  other → main",
 			"    x  waiting",
@@ -222,8 +224,8 @@ T["lists running and waiting merges by target and refreshes on merge queue chang
 			"count: 5",
 		}
 		assert(vim.deep_equal(lines(), expected), vim.inspect(lines()))
-		assert(vim.api.nvim_win_get_cursor(0)[1] == 5)
-		vim.api.nvim_win_set_cursor(0, { 11, 0 })
+		assert(vim.api.nvim_win_get_cursor(0)[1] == 6)
+		vim.api.nvim_win_set_cursor(0, { 12, 0 })
 		vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
 		assert(vim.deep_equal(opened, { state_dir .. "/artifacts/sample/b/index.md" }), vim.inspect(opened))
 		upcoming = {
@@ -234,6 +236,7 @@ T["lists running and waiting merges by target and refreshes on merge queue chang
 		assert(vim.deep_equal(lines(), {
 			"auto mode: off",
 			"stalled term: keep",
+			"max tasks: 4",
 			"sample/",
 			"  z  plan  → main",
 			"merge queue:",
@@ -244,7 +247,7 @@ T["lists running and waiting merges by target and refreshes on merge queue chang
 		merges = { merge({ "sample", "d" }, "skipped", "main") }
 		upcoming = {}
 		merge_listener()
-		assert(vim.deep_equal(lines(), { "auto mode: off", "stalled term: keep", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
+		assert(vim.deep_equal(lines(), { "auto mode: off", "stalled term: keep", "max tasks: 4", "No upcoming auto steps", "count: 0" }), vim.inspect(lines()))
 		vim.api.nvim_feedkeys("q", "x", false)
 		assert(merge_listener == nil)
 	]])
@@ -269,6 +272,7 @@ T["groups nested directories without changing task order"] = function()
 		assert(vim.deep_equal(lines(), {
 			"auto mode: max",
 			"stalled term: keep",
+			"max tasks: 4",
 			"alpha/",
 			"  nested/",
 			"●   a  plan  → main",
@@ -306,9 +310,9 @@ T["filters full paths and opens matching tasks with duplicate leaf names"] = fun
 			return vim.api.nvim_buf_get_lines(panel_buf, -2, -1, false)[1] == "count: 1"
 		end))
 		assert(vim.deep_equal(vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false), {
-			"auto mode: off", "stalled term: keep", "beta/", "  a  plan  → main", "count: 1",
+			"auto mode: off", "stalled term: keep", "max tasks: 4", "beta/", "  a  plan  → main", "count: 1",
 		}))
-		for _ = 1, 3 do
+		for _ = 1, 4 do
 			assert(vim.fn.maparg("<C-n>", "i", false, true).callback)()
 		end
 		assert(vim.fn.maparg("<CR>", "i", false, true).callback)()
@@ -332,6 +336,7 @@ local task_actions_fixture = [[
 		t = "trigger",
 		a = "auto_mode",
 		k = "stalled_term",
+		n = "max_parallel_flows",
 	}
 	local function task(name, status)
 		local cwd = vim.fs.joinpath(artifacts, "sample", "scope", name)
@@ -376,6 +381,7 @@ local task_actions_fixture = [[
 	auto.trigger_task = function(path) record("trigger", vim.fs.relpath(artifacts, path)) end
 	auto.auto_trigger_next = function() record("auto_mode") end
 	auto.select_stalled_term = function() record("stalled_term") end
+	auto.input_max_parallel_flows = function() record("max_parallel_flows") end
 	messages = {}
 	vim.notify = function(message, level) table.insert(messages, { message, level }) end
 	require("neoplane.auto_panel").toggle()
@@ -395,7 +401,7 @@ local task_actions_fixture = [[
 
 T["task actions use the task of an upcoming step or of a queued merge"] = function()
 	child.lua(task_actions_fixture .. [[
-		press("  step  plan", { "C", "d", "s", "b", "B", "c", "t", "a", "k" })
+		press("  step  plan", { "C", "d", "s", "b", "B", "c", "t", "a", "k", "n" })
 		press("merged  waiting", { "C", "d", "s", "b", "B", "c", "t" })
 		assert(vim.deep_equal(calls, {
 			{ "cancel", "cancellation.md", "step" },
@@ -408,6 +414,7 @@ T["task actions use the task of an upcoming step or of a queued merge"] = functi
 			{ "trigger", "sample/scope/step/task.md" },
 			{ "auto_mode" },
 			{ "stalled_term" },
+			{ "max_parallel_flows" },
 			{ "cancel", "cancellation.md", "merged" },
 			{ "add_dependency", "sample/scope/merged/task.md" },
 			{ "update_status", "sample/scope/merged/task.md" },
@@ -421,17 +428,17 @@ T["task actions use the task of an upcoming step or of a queued merge"] = functi
 	]])
 end
 
-T["rows without a task only allow creating in a directory and selecting a mode or the stalled term policy"] = function()
+T["rows without a task only allow creating in a directory and selecting a mode, the stalled term policy or the task limit"] = function()
 	child.lua(task_actions_fixture .. [[
-		for _, row in ipairs({ "^auto mode", "^stalled term", "^merge queue:", "sample → main", "^count:", "^  scope/" }) do
+		for _, row in ipairs({ "^auto mode", "^stalled term", "^max tasks", "^merge queue:", "sample → main", "^count:", "^  scope/" }) do
 			press(row, { "C", "d", "s", "t", "x" })
 		end
 		assert(#calls == 0, vim.inspect(calls))
-		assert(#messages == 24 and messages[1][1] == "No task under cursor", vim.inspect(messages))
+		assert(#messages == 28 and messages[1][1] == "No task under cursor", vim.inspect(messages))
 		for _, row in ipairs({ "^auto mode", "^stalled term", "^merge queue:", "sample → main", "^count:", "^sample/", "^  scope/" }) do
 			press(row, { "c" })
 		end
-		press("^auto mode", { "a", "k" })
+		press("^auto mode", { "a", "k", "n" })
 		assert(vim.deep_equal(calls, {
 			{ "create", false, "sample", "/checkout", nil },
 			{ "run", nil, "task" },
@@ -439,6 +446,7 @@ T["rows without a task only allow creating in a directory and selecting a mode o
 			{ "run", nil, "task" },
 			{ "auto_mode" },
 			{ "stalled_term" },
+			{ "max_parallel_flows" },
 		}), vim.inspect(calls))
 	]])
 end
@@ -552,22 +560,22 @@ T["cancelling or accepting a filter finds the same row after rows and texts chan
 			input = vim.api.nvim_get_current_buf()
 		end
 		local found = {}
-		for line = 1, 12 do
+		for line = 1, 13 do
 			filter_from(line)
 			change()
 			press("<Esc>")
 			table.insert(found, vim.api.nvim_win_get_cursor(win)[1])
 		end
-		assert(vim.deep_equal(found, { 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 }), vim.inspect(found))
+		assert(vim.deep_equal(found, { 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14 }), vim.inspect(found))
 
-		filter_from(8)
+		filter_from(9)
 		upcoming = { nested("other", "z") }
 		tasks_listener()
 		press("<Esc>")
-		assert(vim.api.nvim_win_get_cursor(win)[1] == 8, vim.api.nvim_get_current_line())
+		assert(vim.api.nvim_win_get_cursor(win)[1] == 9, vim.api.nvim_get_current_line())
 
 		filter_from(1)
-		for _ = 1, 7 do
+		for _ = 1, 8 do
 			press("<C-n>")
 		end
 		working = { [state_dir .. "/artifacts/sample/misc/b/task.md"] = true }
@@ -585,19 +593,19 @@ T["filtering reuses the computed rows from opening to leaving"] = function()
 		merges = { merge("n", "main"), merge("m", "main"), merge("k", "develop") }
 		working = { [upcoming[1].task.path] = true }
 		local all = {
-			"auto mode: off", "stalled term: keep", "sample/", "● a  plan  → main", "  b  plan  → main",
+			"auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "● a  plan  → main", "  b  plan  → main",
 			"merge queue:", "  sample → develop", "    k  waiting", "  sample → main", "    m  waiting", "    n  waiting", "count: 5",
 		}
 		open_filter()
 		shows(all)
 		type_filter("waiting", 3)
 		shows({
-			"auto mode: off", "stalled term: keep", "merge queue:", "  sample → develop", "    k  waiting", "  sample → main", "    m  waiting", "    n  waiting", "count: 3",
+			"auto mode: off", "stalled term: keep", "max tasks: 4", "merge queue:", "  sample → develop", "    k  waiting", "  sample → main", "    m  waiting", "    n  waiting", "count: 3",
 		})
 		type_filter("sample/a", 1)
-		shows({ "auto mode: off", "stalled term: keep", "sample/", "● a  plan  → main", "count: 1" })
+		shows({ "auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "● a  plan  → main", "count: 1" })
 		type_filter("", 5)
-		for _ = 1, 3 do
+		for _ = 1, 4 do
 			press("<C-n>")
 		end
 		shows(all)
@@ -620,21 +628,21 @@ T["a notification while filtering replaces the rows that filtering reuses"] = fu
 		type_filter("sample/", 2)
 		upcoming = { item("c"), item("d") }
 		tasks_listener()
-		shows({ "auto mode: off", "stalled term: keep", "sample/", "  c  plan  → main", "  d  plan  → main", "count: 2" })
+		shows({ "auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "  c  plan  → main", "  d  plan  → main", "count: 2" })
 		type_filter("sample/d", 1)
-		shows({ "auto mode: off", "stalled term: keep", "sample/", "  d  plan  → main", "count: 1" })
+		shows({ "auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "  d  plan  → main", "count: 1" })
 		press("<C-n>")
 		merges = { merge("d", "main") }
 		merge_listener()
 		local filtered = {
-			"auto mode: off", "stalled term: keep", "sample/", "  d  plan  → main", "merge queue:", "  sample → main", "    d  waiting", "count: 2",
+			"auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "  d  plan  → main", "merge queue:", "  sample → main", "    d  waiting", "count: 2",
 		}
 		shows(filtered)
 		press("<C-n>")
 		shows(filtered)
 		press("<Esc>")
 		shows({
-			"auto mode: off", "stalled term: keep", "sample/", "  c  plan  → main", "  d  plan  → main", "merge queue:", "  sample → main", "    d  waiting", "count: 3",
+			"auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "  c  plan  → main", "  d  plan  → main", "merge queue:", "  sample → main", "    d  waiting", "count: 3",
 		})
 	]])
 end
@@ -666,10 +674,10 @@ T["filtering computes the rows after a failed first render"] = function()
 			input = vim.api.nvim_get_current_buf()
 			computed = { upcoming = 0, merges = 0 }
 			type_filter("sample/a", 1)
-			shows({ "auto mode: off", "stalled term: keep", "sample/", "  a  plan  → main", "count: 1" })
+			shows({ "auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "  a  plan  → main", "count: 1" })
 			press("<Esc>")
 			shows({
-				"auto mode: off", "stalled term: keep", "sample/", "  a  plan  → main", "  b  plan  → main",
+				"auto mode: off", "stalled term: keep", "max tasks: 4", "sample/", "  a  plan  → main", "  b  plan  → main",
 				"merge queue:", "  sample → main", "    m  waiting", "count: 3",
 			})
 			assert(vim.deep_equal(computed, { upcoming = 0, merges = 0 }), vim.inspect(computed))

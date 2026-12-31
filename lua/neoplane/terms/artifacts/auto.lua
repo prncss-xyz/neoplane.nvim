@@ -32,6 +32,10 @@ local admitted_tiers = { project = 1, scope = 2, max = 3 }
 ---@type neoplane.StalledTerm
 local stalled_term = "keep"
 
+---The task limit entered in this session, which replaces the configured `max_parallel_flows`.
+---@type integer?
+local max_parallel_flows
+
 ---One automatic launch, shared by every term it goes through.
 ---@class neoplane.AutoLaunch
 ---@field path string task file
@@ -1018,7 +1022,9 @@ advance = function(attempted, current)
 	then
 		return
 	end
-	local limit = mode ~= "isolate" and positive_integer_option("max_parallel_flows") or 0
+	local limit = mode ~= "isolate"
+			and require("neoplane.helpers.positive_integer")(M.max_parallel_flows(), "max_parallel_flows")
+		or 0
 	local launched = false
 	attempted = attempted or {}
 	while not fresh_barrier and (admitted_tiers[mode] or mode == "isolate") do
@@ -1140,13 +1146,18 @@ function M.rollback(item, report)
 	end
 end
 
+---Follow the task index and reconsider what runs, after a choice changed what auto mode may do.
+---@param force? boolean
+local function apply_choice(force)
+	watch()
+	reconsider(nil, force)
+end
+
 ---Select one of `values` with `vim.ui.select`, then apply it at once; cancelling changes nothing.
 local function pick(prompt, values, apply)
 	vim.ui.select(values, { prompt = prompt }, function(choice)
 		if choice then
-			local force = apply(choice)
-			watch()
-			reconsider(nil, force)
+			apply_choice(apply(choice))
 		end
 	end)
 end
@@ -1186,6 +1197,35 @@ end
 ---@return neoplane.StalledTerm
 function M.stalled_term()
 	return stalled_term
+end
+
+---The task limit in effect: the one entered in this session, else the configured `max_parallel_flows`, which is
+---returned unchecked and is nil when unset.
+---@return any
+function M.max_parallel_flows()
+	if max_parallel_flows == nil then
+		return require("neoplane.config").max_parallel_flows
+	end
+	return max_parallel_flows
+end
+
+---Enter the task limit of this session with `vim.ui.input`, then apply it at once; cancelling or entering nothing
+---keeps the current one, and so does anything but a positive integer, which is reported.
+function M.input_max_parallel_flows()
+	local current = M.max_parallel_flows()
+	vim.ui.input({ prompt = "Max parallel flows: ", default = current and tostring(current) }, function(input)
+		local text = vim.trim(input or "")
+		if text == "" then
+			return
+		end
+		local value = text:match("^%d+$") and tonumber(text)
+		if not value or value < 1 then
+			vim.notify("max_parallel_flows must be a positive integer, got " .. text, vim.log.levels.ERROR)
+			return
+		end
+		max_parallel_flows = value
+		apply_choice()
+	end)
 end
 
 function M.auto_status()

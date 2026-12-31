@@ -155,10 +155,141 @@ T["open on the auto mode and stalled term lines of the auto panel selects each"]
 		press(2, "kill")
 		assert(vim.deep_equal(offered, { "keep", "discount", "kill" }), vim.inspect(offered))
 		expect_header("auto mode: merge", "stalled term: kill")
-		for line = 3, #lines() do
+		for line = 4, #lines() do
 			press(line, "off")
 			assert(offered == nil, vim.inspect({ line, offered }))
 		end
+	]])
+end
+
+local function click_screen(row, column)
+	for _, action in ipairs({ "press", "release" }) do
+		child.api.nvim_input_mouse("left", action, "", 0, row, column)
+	end
+	child.lua([[
+		local drained = false
+		vim.schedule(function() drained = true end)
+		assert(vim.wait(1000, function() return drained end))
+	]])
+end
+
+T["clicking the number on the auto panel, and only there, enters the task limit"] = function()
+	child.o.lines, child.o.columns = 24, 120
+	child.lua([[
+		config.max_parallel_flows = 3
+		require("neoplane.auto_panel").toggle()
+		prompts, modes = {}, {}
+		vim.ui.input = function(opts)
+			table.insert(prompts, opts)
+			table.insert(modes, vim.api.nvim_get_mode().mode)
+		end
+		vim.cmd.wincmd("p")
+		assert(vim.bo.filetype ~= "neoplane-auto-panel")
+	]])
+	local function click(row, column)
+		click_screen(row, column)
+		return child.lua_get("#prompts")
+	end
+	local number = #"max tasks: "
+	MiniTest.expect.equality(
+		child.lua_get("vim.api.nvim_buf_get_lines(vim.fn.winbufnr(1), 2, 3, false)"),
+		{ "max tasks: 3" }
+	)
+	MiniTest.expect.equality(click(2, 0), 0)
+	MiniTest.expect.equality(click(2, number - 1), 0)
+	MiniTest.expect.equality(click(2, number + 1), 0)
+	MiniTest.expect.equality(click(1, number), 0)
+	MiniTest.expect.equality(click(3, number), 0)
+	MiniTest.expect.equality(click(2, 60), 0)
+	MiniTest.expect.equality(click(2, number), 1)
+	MiniTest.expect.equality(child.lua_get("prompts[1]"), { prompt = "Max parallel flows: ", default = "3" })
+	for index, key in ipairs({ "i", "R" }) do
+		for _, case in ipairs({ { column = 0, prompts = index }, { column = number, prompts = index + 1 } }) do
+			child.lua([[vim.cmd.wincmd("p")]])
+			child.type_keys(key)
+			MiniTest.expect.equality(child.api.nvim_get_mode().mode, key)
+			MiniTest.expect.equality(click(2, case.column), case.prompts)
+			MiniTest.expect.equality(child.lua_get("vim.bo.filetype"), "neoplane-auto-panel")
+			MiniTest.expect.equality(child.api.nvim_get_mode().mode, "n")
+		end
+	end
+	MiniTest.expect.equality(child.lua_get("modes"), { "n", "n", "n" })
+end
+
+T["a LeftRelease binding of the auto panel replaces the click that enters the task limit"] = function()
+	child.o.lines, child.o.columns = 24, 120
+	child.lua([[
+		config.auto_panel.keybindings = { ["<leftrelease>"] = "auto_mode" }
+		require("neoplane.auto_panel").toggle()
+		selects, prompts = 0, 0
+		vim.ui.select = function() selects = selects + 1 end
+		vim.ui.input = function() prompts = prompts + 1 end
+		vim.cmd.wincmd("p")
+	]])
+	click_screen(2, #"max tasks: ")
+	MiniTest.expect.equality(child.lua_get("{ selects, prompts }"), { 1, 0 })
+	child.lua([[vim.cmd.wincmd("p")]])
+	child.type_keys("i")
+	click_screen(2, #"max tasks: ")
+	MiniTest.expect.equality(child.lua_get("{ selects, prompts }"), { 1, 0 })
+end
+
+T["the task limit entered from the auto panel applies at once and survives cancelled and invalid input"] = function()
+	child.lua([[
+		config.max_parallel_flows = nil
+		config.auto_panel.keybindings = { ["<CR>"] = "open", n = "max_parallel_flows" }
+		require("neoplane.auto_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		local function expect_limit(limit)
+			local function line() return vim.api.nvim_buf_get_lines(panel, 2, 3, false)[1] end
+			assert(vim.wait(1000, function() return line() == "max tasks: " .. limit end), line())
+		end
+		local answer, default
+		vim.ui.input = function(opts, callback)
+			default = opts.default
+			callback(answer)
+		end
+		local function enter(value)
+			answer = value
+			vim.fn.maparg("n", "n", false, true).callback()
+		end
+		expect_limit("unset")
+		enter(nil)
+		assert(default == nil)
+		expect_limit("unset")
+		add("alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md")
+		enter("1")
+		expect_limit("1")
+		select_mode("max")
+		expect_running("alpha/one/a/task.md")
+		enter(" 2 ")
+		expect_limit("2")
+		assert(default == "1")
+		expect_running("alpha/one/a/task.md", "alpha/one/b/task.md")
+		assert(#notifications == 0, vim.inspect(notifications))
+		for _, value in ipairs({ "0", "-1", "1.5", "0x3", "many" }) do
+			enter(value)
+			local last = notifications[#notifications]
+			assert(last.level == vim.log.levels.ERROR and last.message:find("positive integer", 1, true), vim.inspect(last))
+		end
+		assert(#notifications == 5, vim.inspect(notifications))
+		enter("")
+		enter(nil)
+		expect_limit("2")
+		assert(auto.max_parallel_flows() == 2 and auto.mode() == "max" and #notifications == 5)
+		enter("1")
+		expect_limit("1")
+		finish("alpha/one/a/task.md")
+		expect_running("alpha/one/b/task.md")
+		finish("alpha/one/b/task.md")
+		expect_running("alpha/one/c/task.md")
+		config.max_parallel_flows = 5
+		assert(auto.max_parallel_flows() == 1)
+		vim.api.nvim_win_set_cursor(0, { 3, 0 })
+		default, answer = nil, "3"
+		vim.fn.maparg("<CR>", "n", false, true).callback()
+		expect_limit("3")
+		assert(default == "1")
 	]])
 end
 
