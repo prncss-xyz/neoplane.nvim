@@ -36,7 +36,6 @@ local T = MiniTest.new_set({
 				}
 				tasks = {}
 				package.loaded["neoplane.terms.artifacts.tasks"] = {
-					precedes = require("neoplane.terms.artifacts.tasks").precedes,
 					get = function() return tasks end,
 					fork = function()
 						return true
@@ -880,11 +879,11 @@ T["lists an unlinked checkout that is a task folder under its folder task and th
 		expect({
 			". [focus]",
 			"ready (2):",
+			"󰉋 " .. branch,
+			row("a", 2, "idle"),
 			"󰉋 notes",
 			"  󰉋 misc",
 			"    󰉋 feat",
-			row("a", 2, "idle"),
-			"󰉋 " .. branch,
 			row("a", 2, "idle"),
 			"count: 2",
 		})

@@ -235,8 +235,8 @@ T["upcoming selects the first enabled step and excludes commands"] = function()
 			{ name = "b", source = "task.md", target = "b.md", command = { cmd = "b" } },
 		}
 		config.task_commands = { { name = "command", source = "task.md", command = { cmd = "command" } } }
-		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
-			return vim.tbl_filter(predicate, { task() })
+		package.loaded["neoplane.terms.artifacts.tasks"].get = function()
+			return { task() }
 		end
 		local auto = require("neoplane.terms.artifacts.auto")
 		local upcoming = auto.upcoming()
@@ -257,8 +257,8 @@ T["auto mode picks the variant named after the default agent, else the first"] =
 			{ name = "a", source = "task.md", variants = { "first", "second" }, command = { cmd = "a {variant}" } },
 		}
 		config.task_commands = {}
-		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
-			return vim.tbl_filter(predicate, { task() })
+		package.loaded["neoplane.terms.artifacts.tasks"].get = function()
+			return { task() }
 		end
 		write("task.md")
 		local auto = require("neoplane.terms.artifacts.auto")
@@ -285,8 +285,8 @@ T["upcoming shares writable checks per project and refreshes them on the next pa
 			{ name = "write", fork = "fork", source = "task.md", command = { cmd = "write" } },
 		}
 		local first, second = task(), make_task("scope/other")
-		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
-			return vim.tbl_filter(predicate, { first, second })
+		package.loaded["neoplane.terms.artifacts.tasks"].get = function()
+			return { first, second }
 		end
 		local main = vim.fs.joinpath(projects, "sample", "main")
 		vim.fn.system({ "git", "init", "-b", "main", main })
@@ -309,7 +309,7 @@ T["upcoming shares writable checks per project and refreshes them on the next pa
 	]])
 end
 
-T["upcoming searches each task once, reads Git once per checkout and sees later changes"] = function()
+T["upcoming searches each task once, ranks only those with a step, reads Git once per checkout and sees later changes"] = function()
 	child.lua([[
 		local config = package.loaded["neoplane.config"]
 		config.steps = {
@@ -320,8 +320,8 @@ T["upcoming searches each task once, reads Git once per checkout and sees later 
 		config.task_commands = {}
 		write("a.md")
 		write("b.md")
-		package.loaded["neoplane.terms.artifacts.tasks"].auto_tasks = function(predicate)
-			return vim.tbl_filter(predicate, { task() })
+		package.loaded["neoplane.terms.artifacts.tasks"].get = function()
+			return { task() }
 		end
 		local main = vim.fs.joinpath(projects, "sample", "main")
 		local other = vim.fs.joinpath(projects, "sample", "other")
@@ -345,31 +345,31 @@ T["upcoming searches each task once, reads Git once per checkout and sees later 
 				return run(command, ...)
 			end
 		end
-		local function upcoming()
+		local function upcoming(expected)
 			searched, calls = {}, {}
 			vim.fn.system, vim.fn.systemlist = counted(system), counted(systemlist)
 			local result = require("neoplane.terms.artifacts.auto").upcoming()
 			vim.fn.system, vim.fn.systemlist = system, systemlist
-			assert(vim.deep_equal(searched, { "a", "b", "c" }), vim.inspect(searched))
+			assert(vim.deep_equal(searched, expected), vim.inspect(searched))
 			return vim.tbl_map(function(item)
 				return { step = item.step.name, checkouts = item.checkouts, cwd = item.cwd or false }
 			end, result)
 		end
 		local reads = { ["branch main"] = 1, ["config main"] = 1, ["branch other"] = 1, ["config other"] = 1 }
-		local result = upcoming()
+		local result = upcoming({ "a", "b", "c" })
 		assert(vim.deep_equal(result, {}), vim.inspect(result))
 		assert(vim.deep_equal(calls, reads), vim.inspect(calls))
 		system({ "git", "-C", main, "symbolic-ref", "HEAD", "refs/heads/main" })
-		result = upcoming()
+		result = upcoming({ "a", "b", "c", "c" })
 		assert(vim.deep_equal(result, { { step = "c", checkouts = { other }, cwd = other } }), vim.inspect(result))
 		assert(vim.deep_equal(calls, reads), vim.inspect(calls))
 		system({ "git", "-C", main, "symbolic-ref", "HEAD", "refs/heads/topic" })
 		paths.link(main, folder, source)
-		result = upcoming()
+		result = upcoming({ "a", "b", "c", "c" })
 		assert(vim.deep_equal(result, { { step = "c", checkouts = { main, other }, cwd = false } }), vim.inspect(result))
 		assert(vim.deep_equal(calls, reads), vim.inspect(calls))
 		vim.fn.delete(vim.fs.joinpath(projects, "sample"), "rf")
-		result = upcoming()
+		result = upcoming({ "a", "b", "c", "c" })
 		assert(vim.deep_equal(result, { { step = "c", checkouts = {}, cwd = main } }), vim.inspect(result))
 		assert(vim.deep_equal(calls, { ["branch main"] = 1 }), vim.inspect(calls))
 	]])

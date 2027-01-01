@@ -473,10 +473,15 @@ function M.is_enabled(opts)
 	return ctx ~= nil and available_step(opts.step, ctx, opts.selection) ~= nil and has_variant(opts.step, opts.variant)
 end
 
----Lookups for checking many steps in one go: Git and the merge queue are read once per checkout, source or project.
+---Lookups for checking many steps in one go: Git, the merge queue and approvals are read once per checkout, source or
+---project.
 function M.lookup()
 	local lookup = paths.checkout_lookup()
-	local blocked = {}
+	local blocked, checks = {}, {}
+	function lookup.check(selection)
+		checks[selection.path] = checks[selection.path] or { lifecycle_source.check(selection) }
+		return unpack(checks[selection.path], 1, 2)
+	end
 	function lookup.blocks_writable(project)
 		if blocked[project] == nil then
 			blocked[project] = require("neoplane.terms.artifacts.merge_queue").blocks_writable(project)
@@ -517,37 +522,40 @@ local function is_eligible(step, task, lookup)
 	})
 end
 
----A function telling whether a task has an eligible lifecycle step: one with a `source` that the step menu would offer
----from its winning source, whatever the working directory is. It builds no step definition, so it calls no step function.
----Its lookups are shared between the tasks it is given and never refreshed, so each pass over the tasks takes a new one.
----Raises on an invalid step, as the step menu does. The function checks every step, so that the result does not depend on
----their order, and also returns what went wrong for steps that could not be checked: a source that cannot be inspected,
----read or parsed, which the step menu treats as a refusal, or an unexpected error.
----@return fun(task: table): boolean, string[]
-function M.eligibility()
+---Raise on an invalid step, as the step menu does.
+function M.validate()
 	for _, step in ipairs(steps.all()) do
 		validate_step(step)
 	end
-	local lookup = M.lookup()
-	local checks = {}
-	function lookup.check(selection)
-		checks[selection.path] = checks[selection.path] or { lifecycle_source.check(selection) }
-		return unpack(checks[selection.path], 1, 2)
-	end
-	return function(task)
-		local eligible, failures = false, {}
-		for _, step in ipairs(config.steps or {}) do
-			local ok, result, failure = pcall(is_eligible, step, task, lookup)
-			if ok then
-				eligible = eligible or result
-			else
-				failure = tostring(result)
+end
+
+---A function giving the position in `steps` of the latest eligible step of a task, nil without one. An eligible step has a
+---`source` and the step menu would offer it from its winning source, whatever the working directory is. It builds no step
+---definition, so it calls no step function. Its lookups are shared between the tasks it is given and never refreshed, so
+---each pass over the tasks takes a new one. The function never raises: a step that cannot be checked does not count. With
+---a list of `failures`, it checks every step and adds to the list what went wrong: a source that cannot be inspected, read
+---or parsed, which the step menu treats as a refusal, or an unexpected error.
+---@param lookup? table from `M.lookup`, to share with other checks of the same pass
+---@return fun(task: table, failures?: string[]): integer?
+function M.eligibility(lookup)
+	lookup = lookup or M.lookup()
+	return function(task, failures)
+		local configured, latest = config.steps or {}, nil
+		for position = #configured, 1, -1 do
+			if latest and not failures then
+				break
 			end
-			if failure and not vim.list_contains(failures, failure) then
-				table.insert(failures, failure)
+			local ok, result, failure = pcall(is_eligible, configured[position], task, lookup)
+			if not ok then
+				failure = tostring(result)
+			elseif result then
+				latest = latest or position
+			end
+			if failures and failure and not vim.list_contains(failures, failure) then
+				table.insert(failures, 1, failure)
 			end
 		end
-		return eligible, failures
+		return latest
 	end
 end
 

@@ -40,7 +40,6 @@ local T = MiniTest.new_set({
 					end,
 				}
 				package.loaded["neoplane.terms.artifacts.tasks"] = {
-					precedes = require("neoplane.terms.artifacts.tasks").precedes,
 					get = function()
 						return {}
 					end,
@@ -77,7 +76,7 @@ local T = MiniTest.new_set({
 	},
 })
 
-T["orders tasks like the auto panel and shows a task with subtasks only as their ancestor"] = function()
+T["orders tied siblings by name and shows a task with subtasks only as their ancestor"] = function()
 	child.lua([[
 		vim.cmd.cd(checkout("sample", "main"))
 		local tasks = {}
@@ -102,13 +101,13 @@ T["orders tasks like the auto panel and shows a task with subtasks only as their
 		assert(vim.deep_equal(lines, {
 			"sample [focus]",
 			"ready (6):",
-			"󰉋 a",
-			"  󰉋 x",
-			"  󰉋 2-two",
-			"  󰉋 10-ten",
-			"󰉋 z",
-			"󰉋 2-first",
 			"󰉋 10-last",
+			"󰉋 2-first",
+			"󰉋 a",
+			"  󰉋 10-ten",
+			"  󰉋 2-two",
+			"  󰉋 x",
+			"󰉋 z",
 			"count: 6",
 		}), vim.inspect(lines))
 	]])

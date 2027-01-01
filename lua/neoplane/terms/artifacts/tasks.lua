@@ -46,6 +46,13 @@ local function explicit_field(text, name)
 	return value
 end
 
+---The task priority written as `value`; 0 for anything but a whole number.
+---@param value string?
+---@return number
+local function parse_priority(value)
+	return value and value:match("^[+-]?%d+$") and tonumber(value) or 0
+end
+
 local function explicit_dependencies(text)
 	local frontmatter = frontmatter_text(text)
 	local result = {}
@@ -316,7 +323,7 @@ local function finish_rebuild(id, next_watchers, next_files, candidates, context
 
 	for _, candidate in ipairs(candidates) do
 		discovery.read_file(candidate.path, function(data)
-			local text = data or ""
+			local text = (data or "") .. "\n"
 			if id ~= generation then
 				return
 			end
@@ -329,6 +336,7 @@ local function finish_rebuild(id, next_watchers, next_files, candidates, context
 			candidate.blocked = #candidate.block_reasons > 0
 			candidate.dependency_blocked = false
 			candidate.logical_status = candidate.status
+			candidate.priority = parse_priority(explicit_field(text, "priority"))
 			candidate.dependencies = explicit_dependencies(text)
 			candidate.dependents = {}
 			table.insert(next_tasks, candidate)
@@ -420,14 +428,26 @@ local function rebuild()
 					present[vim.fs.basename(path)] = true
 				end
 				if in_project and directory_files[task_file] then
-					table.insert(candidates, {
+					local candidate = {
 						project = parts[1],
 						parts = vim.deepcopy(parts),
 						cwd = dir,
 						path = task_file,
 						files = directory_files,
 						present = present,
-					})
+						created = 0,
+					}
+					table.insert(candidates, candidate)
+					pending = pending + 1
+					vim.uv.fs_stat(
+						dir,
+						vim.schedule_wrap(function(_, stat)
+							if stat then
+								candidate.created = stat.birthtime.sec + stat.birthtime.nsec / 1e9
+							end
+							done()
+						end)
+					)
 				end
 				for _, name in ipairs(child_dirs) do
 					local child_parts = vim.deepcopy(parts)
@@ -517,42 +537,6 @@ function M.status(path)
 			return task.logical_status
 		end
 	end
-end
-
-local function part_precedes(left, right)
-	local left_number = tonumber(left:match("^%d+"))
-	local right_number = tonumber(right:match("^%d+"))
-	if left_number and right_number and left_number ~= right_number then
-		return left_number < right_number
-	end
-	if (left_number == nil) ~= (right_number == nil) then
-		return left_number == nil
-	end
-	return left < right
-end
-
-function M.precedes(left, right)
-	for index = 1, math.min(#left, #right) do
-		if left[index] ~= right[index] then
-			return part_precedes(left[index], right[index])
-		end
-	end
-	return #left > #right
-end
-
----Tasks with an `auto` field accepted by `predicate`, preferring the alphabetically first
----directory at every level, then the most deeply nested task. Parts without a leading ordering
----number come before numbered ones; numbered parts sort by number.
----@param predicate? fun(task: table): boolean
----@return table[]
-function M.auto_tasks(predicate)
-	local result = vim.tbl_filter(function(task)
-		return predicate == nil or predicate(task)
-	end, M.get())
-	table.sort(result, function(left, right)
-		return M.precedes(left.parts, right.parts)
-	end)
-	return result
 end
 
 ---The `name` frontmatter field of the task file `task`, read line by line so that malformed YAML elsewhere in the

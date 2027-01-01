@@ -66,6 +66,61 @@ function M.filter_rows(rows, query)
 	return rows
 end
 
+---@return integer? line of the row of `panel` showing the same thing as `row`
+local function line_of(panel, row, same)
+	for line, candidate in ipairs(panel.rows) do
+		if same(candidate, row) then
+			return line
+		end
+	end
+end
+
+---Replace the rows of a panel and its text. The cursor and the selected match of the filter stay on the same row, or at the
+---same line once that row is gone. While the filter popup is the current window, the cursor only follows the selected
+---match, so its row does not count. A filter that matches nothing selects the footer, which then counts as no match.
+---@param panel table
+---@param rows table[] at least one row
+---@param same fun(row: table, previous: table): boolean
+function M.replace_rows(panel, rows, same)
+	local follows_match = panel.filter ~= nil and vim.api.nvim_get_current_win() == panel.filter_popup
+	local has_cursor = not follows_match and vim.api.nvim_win_is_valid(panel.win)
+	local previous = has_cursor and panel.rows[vim.api.nvim_win_get_cursor(panel.win)[1]]
+	local drawn = panel.drawn
+	if drawn and drawn.filter ~= panel.filter then
+		drawn = nil
+	end
+	local moved = drawn and panel.filter_index ~= drawn.index
+	local selected = drawn and not moved and drawn.row
+	panel.rows = rows
+	vim.bo[panel.buf].modifiable = true
+	vim.api.nvim_buf_set_lines(
+		panel.buf,
+		0,
+		-1,
+		false,
+		vim.tbl_map(function(row)
+			return row.text
+		end, rows)
+	)
+	vim.bo[panel.buf].modifiable = false
+	local line = previous and line_of(panel, previous, same)
+	if line then
+		vim.api.nvim_win_set_cursor(panel.win, { line, vim.api.nvim_win_get_cursor(panel.win)[2] })
+	end
+	panel.drawn = nil
+	if panel.filter then
+		local index = selected and line_of(panel, selected, same) or panel.filter_index
+		panel.filter_index = math.min(index, #rows)
+		local row = rows[panel.filter_index]
+		local chosen = panel.filter_index > 1 and (moved or selected and selected.footer)
+		panel.drawn = {
+			filter = panel.filter,
+			index = panel.filter_index,
+			row = (not row.footer or chosen) and row or nil,
+		}
+	end
+end
+
 ---Text lines of a panel left above its filter popup, which takes three with its border.
 local function lines_above_popup(win)
 	return vim.fn.getwininfo(win)[1].height - 3
@@ -136,7 +191,7 @@ function M.refresher(render, tick)
 	end
 end
 
--- panel owns win, buf, rows and transient filter/filter_index fields.
+-- panel owns win, buf, rows and transient filter/filter_index fields; replace_rows adds drawn.
 -- options supplies render(), valid(), same(row, selected), and accept().
 -- Cancelling returns to the row the cursor was on, or to its line when that row is gone.
 function M.open_filter(panel, options)
@@ -154,12 +209,10 @@ function M.open_filter(panel, options)
 		vim.wo[panel.win][0].scrolloff = scrolloff
 		local view = vim.deepcopy(original_view)
 		if original_row then
-			for line, row in ipairs(panel.rows) do
-				if options.same(row, original_row) then
-					view.topline = math.max(1, view.topline + line - view.lnum)
-					view.lnum = line
-					break
-				end
+			local line = line_of(panel, original_row, options.same)
+			if line then
+				view.topline = math.max(1, view.topline + line - view.lnum)
+				view.lnum = line
 			end
 		end
 		vim.api.nvim_win_call(panel.win, function()
@@ -226,12 +279,10 @@ function M.open_filter(panel, options)
 		render()
 		restore_panel()
 		if accept and selected and not selected.footer then
-			for line, row in ipairs(panel.rows) do
-				if options.same(row, selected) then
-					vim.api.nvim_win_set_cursor(panel.win, { line, #(row.text:match("^%s*") or "") })
-					options.accept()
-					break
-				end
+			local line = line_of(panel, selected, options.same)
+			if line then
+				vim.api.nvim_win_set_cursor(panel.win, { line, #(panel.rows[line].text:match("^%s*") or "") })
+				options.accept()
 			end
 		end
 	end

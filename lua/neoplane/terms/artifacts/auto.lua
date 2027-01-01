@@ -1,6 +1,7 @@
 local discovery = require("neoplane.helpers.discovery")
 local lifecycle_source = require("neoplane.terms.artifacts.lifecycle_source")
 local step_config = require("neoplane.terms.artifacts.steps")
+local task_order = require("neoplane.terms.artifacts.task_order")
 local text_lock = require("neoplane.helpers.text_lock")
 local M = {}
 
@@ -60,6 +61,11 @@ local auto_listeners = {}
 local isolation
 local reconsider
 local settle
+
+---The latest pass of `advance` that may still start tasks. Ranking tasks can run the event loop, so a pass stops once a
+---choice, the end of auto mode or a newer pass has replaced it.
+---@type table?
+local advance_pass
 
 local function isolated(task)
 	return require("neoplane.terms.artifacts.tasks").field(task.path, "isolate") == "true"
@@ -418,7 +424,7 @@ end
 ---Fire presence-based auto steps for `tasks` in the instance holding the auto lock, in every mode, then process the
 ---merge queue and start the tasks the mode admits, in that order.
 ---At most `max_parallel_auto_steps` auto-step terminals run at once; a ready step beyond that keeps its unfired mark
----and starts in task order once a slot frees.
+---and starts in the order of the task paths once a slot frees.
 ---A writable step refused because its project has a queued or running merge keeps its fired mark as it was.
 ---@param tasks table[] indexed tasks
 local function check(tasks)
@@ -444,10 +450,7 @@ local function check(tasks)
 			or (mode == "isolate" and (active.any_busy() or merge_queue.is_waiting_for_lock()))
 	end
 	local ordered = vim.list_slice(tasks)
-	local precedes = require("neoplane.terms.artifacts.tasks").precedes
-	table.sort(ordered, function(left, right)
-		return precedes(left.parts, right.parts)
-	end)
+	table.sort(ordered, task_order.by_path)
 	local next_fired = {}
 	local attempted = {}
 	local lookup
@@ -768,42 +771,47 @@ local function step_selector(attempted)
 			end
 		end
 	end
-	return { select = auto_step, resolve = lookup.checkouts }
+	return { select = auto_step, resolve = lookup.checkouts, rank = commands.eligibility(lookup) }
 end
 
+---Steps auto mode would run, in task order. Only the tasks that have one are ranked, and a step that cannot be checked
+---does not count in the rank of its task.
 ---@param accepts? fun(task: table): boolean leaves a task out before its step is looked up, which reads Git
 local function select_upcoming(accepts, attempted)
 	local selector = step_selector(attempted)
-	local selected = {}
+	local selected, latest_steps = {}, {}
+	local tasks = vim.tbl_filter(function(task)
+		selected[task] = (accepts == nil or accepts(task)) and selector.select(task) or nil
+		return selected[task] ~= nil
+	end, require("neoplane.terms.artifacts.tasks").get())
+	for _, task in ipairs(tasks) do
+		latest_steps[task.path] = selector.rank(task)
+	end
+	task_order.sort(tasks, latest_steps)
 	local agent = require("neoplane.agent_selection").default()
-	return vim.tbl_map(
-		function(task)
-			local entry = selected[task]
-			local step, file = entry.step, entry.file
-			local checkouts = selector.resolve(file)
-			local variants = step.variants or {}
-			return {
-				task = task,
-				step = step,
-				variant = vim.tbl_contains(variants, agent) and agent or variants[1],
-				file = file,
-				selection = entry.selection,
-				checkouts = checkouts,
-				cwd = #checkouts <= 1 and (checkouts[1] or default_checkout(task)) or nil,
-			}
-		end,
-		require("neoplane.terms.artifacts.tasks").auto_tasks(function(task)
-			selected[task] = (accepts == nil or accepts(task)) and selector.select(task) or nil
-			return selected[task] ~= nil
-		end)
-	)
+	return vim.tbl_map(function(task)
+		local entry = selected[task]
+		local step, file = entry.step, entry.file
+		local checkouts = selector.resolve(file)
+		local variants = step.variants or {}
+		return {
+			task = task,
+			step = step,
+			variant = vim.tbl_contains(variants, agent) and agent or variants[1],
+			file = file,
+			selection = entry.selection,
+			checkouts = checkouts,
+			cwd = #checkouts <= 1 and (checkouts[1] or default_checkout(task)) or nil,
+		}
+	end, tasks)
 end
 
----Steps auto mode would run, in task order, before its limits apply; dismissed tasks have none. `checkouts` lists every
----checkout matching `file`; `cwd` is the one the step runs in, nil when that is ambiguous.
+---Steps auto mode would run, in task order with each parent after its subtasks, before its limits apply; dismissed tasks
+---have none. `checkouts` lists every checkout matching `file`; `cwd` is the one the step runs in, nil when that is
+---ambiguous.
 ---@return { task: table, step: table, variant?: string, file: string, checkouts: string[], cwd?: string }[]
 function M.upcoming()
-	return select_upcoming()
+	return task_order.subtasks_first(select_upcoming())
 end
 
 local function run(item, launch)
@@ -865,9 +873,9 @@ end
 ---@param path string
 ---@return table? task
 function M.trigger_task(path)
-	return run_once(vim.iter(M.upcoming()):find(function(item)
-		return item.task.path == path
-	end))
+	return run_once(select_upcoming(function(task)
+		return task.path == path
+	end)[1])
 end
 
 local function notify_auto(report)
@@ -888,6 +896,7 @@ local function stop(reason, report)
 		return
 	end
 	mode = "off"
+	advance_pass = nil
 	vim.notify("Auto mode stopped: " .. reason, vim.log.levels.ERROR)
 	notify_auto(report)
 end
@@ -907,6 +916,8 @@ local function tier(task, occupancy)
 	return not occupancy.projects[task.project] and 1 or not occupancy.scopes[scope] and 2 or 3
 end
 
+---The step to start next: the first in task order among the most preferred tasks. A parent waits while the mode could
+---start one of its subtasks, except one that is already active outside `isolate`.
 local function next_item(limit, attempted)
 	local active = require("neoplane.terms.artifacts.active")
 	local function available(task)
@@ -917,21 +928,23 @@ local function next_item(limit, attempted)
 		end
 		return eligible(task) and not active.is_busy(task.path)
 	end
-	if mode == "isolate" then
-		return select_upcoming(available, attempted)[1]
-	end
+	local isolate = mode == "isolate"
 	local occupancy = active.occupancy()
-	local function rank(task)
-		return active.occupies(task.path) and 0 or tier(task, occupancy)
-	end
-	local last_rank = occupancy.count < limit and admitted_tiers[mode] or 0
+	local last_tier = occupancy.count < limit and admitted_tiers[mode] or 0
+	local tiers = {}
+	local items = select_upcoming(function(task)
+		if not available(task) then
+			return false
+		end
+		tiers[task] = (isolate or active.occupies(task.path)) and 0 or tier(task, occupancy)
+		return tiers[task] <= last_tier
+	end, attempted)
+	local subtasks = task_order.subtask_counts(items)
 	local best
-	for _, item in
-		ipairs(select_upcoming(function(task)
-			return available(task) and rank(task) <= last_rank
-		end, attempted))
-	do
-		if best == nil or rank(item.task) < rank(best.task) then
+	for _, item in ipairs(items) do
+		local task = item.task
+		local waits = subtasks[task.cwd] and (isolate or tiers[task] > 0)
+		if not waits and (best == nil or tiers[task] < tiers[best.task]) then
 			best = item
 		end
 	end
@@ -1055,12 +1068,15 @@ advance = function(attempted, current)
 			and require("neoplane.helpers.positive_integer")(M.max_parallel_flows(), "max_parallel_flows")
 		or 0
 	local launched = false
+	local pass = {}
+	advance_pass = pass
 	attempted = attempted or {}
-	while not fresh_barrier and (admitted_tiers[mode] or mode == "isolate") do
+	while advance_pass == pass and not fresh_barrier and (admitted_tiers[mode] or mode == "isolate") do
 		local ok, result, refused = pcall(function()
 			local item = next_item(limit, attempted)
 			if
 				item
+				and advance_pass == pass
 				and (not current or current())
 				and not fresh_barrier
 				and not isolation
@@ -1178,6 +1194,7 @@ end
 ---Follow the task index and reconsider what runs, after a choice changed what auto mode may do.
 ---@param force? boolean
 local function apply_choice(force)
+	advance_pass = nil
 	watch()
 	reconsider(nil, force)
 end

@@ -478,12 +478,12 @@ T["refreshes arriving faster than a check do not hold its results back"] = funct
 		commands.eligibility = function()
 			checks = checks + 1
 			local is_eligible = eligibility()
-			return function(task)
+			return function(task, failures)
 				active = active + 1
 				most = math.max(most, active)
 				coroutine.yield(function(resume) vim.defer_fn(resume, 40) end)
 				active = active - 1
-				return is_eligible(task)
+				return is_eligible(task, failures)
 			end
 		end
 		save("sample/misc/alpha/task.md")
@@ -687,23 +687,280 @@ for _, problem in ipairs({ "missing", "exiting", "killed" }) do
 	end
 end
 
-T["a check that fails as a whole keeps the rows and is reported once"] = function()
-	child.lua([[
-		vim.cmd.cd(repository(projects .. "/sample/main", "main"))
-		save("sample/misc/alpha/task.md", approved)
-		open_panel()
-		expect({ "alpha" })
+local order_fixture = [[
+	local make_later_directory = dofile("tests/neoplane/make_later_directory.lua")
+	vim.cmd.cd(repository(projects .. "/sample/main", "main"))
+	---Create a task directory later than every other one.
+	function make(task, metadata)
+		make_later_directory(vim.fs.joinpath(artifacts, task))
+		save(task .. "/task.md", metadata)
+	end
+	function rows()
+		return vim.tbl_map(function(line) return (line:gsub("^[%s󰉋]*", "")) end, vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false))
+	end
+	function expect_rows(...)
+		assert(vim.deep_equal(rows(), { ... }), vim.inspect(rows()))
+	end
+	function toggle()
+		require("neoplane.task_panel").toggle()
+		panel_win, panel_buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+	end
+	checks, held = 0, {}
+	---Make each check wait, once it has started, until `release`.
+	function hold()
 		local eligibility = commands.eligibility
-		commands.eligibility = function() error("sentinel failure", 0) end
+		commands.eligibility = function(...)
+			checks = checks + 1
+			local rank, first = eligibility(...), true
+			return function(task, failures)
+				if first and holding then
+					first = false
+					coroutine.yield(function(resume) table.insert(held, resume) end)
+				end
+				return rank(task, failures)
+			end
+		end
+		holding = true
+	end
+	function expect_held()
+		assert(vim.wait(5000, function() return #held > 0 end, 5), "no check started")
+	end
+	function release()
+		expect_held()
+		table.remove(held, 1)()
+	end
+	draws = 0
+	local set_lines = vim.api.nvim_buf_set_lines
+	vim.api.nvim_buf_set_lines = function(buf, ...)
+		if buf == panel_buf then draws = draws + 1 end
+		return set_lines(buf, ...)
+	end
+]]
+
+T["sorts by priority and age at first, then in the order of auto mode once the check ends"] = function()
+	child.lua(order_fixture .. [[
+		make("sample/misc/old")
+		make("sample/misc/new")
+		make("sample/misc/high", { "priority: 2" })
+		make("sample/misc/low", { "priority: -1" })
+		make("sample/misc/early", approved)
+		make("sample/misc/both", { "approved: true", "priority: -7" })
+		save("sample/misc/both/notes.txt")
+		make("sample/misc/late", { "priority: -8" })
+		save("sample/misc/late/notes.txt")
 		refresh()
-		refresh()
-		expect({})
-		assert(vim.api.nvim_buf_get_lines(panel_buf, 1, 2, false)[1] == "ready (1):")
-		assert(#notices == 1 and notices[1]:find("sentinel failure", 1, true), vim.inspect(notices))
-		commands.eligibility = eligibility
-		refresh()
-		expect({ "alpha" })
+		hold()
+		toggle()
+		expect_rows("sample [focus]", "ready (7):", "misc", "high", "old", "new", "early", "low", "both", "late", "count: 7")
+		release()
+		settle()
+		expect_rows("sample [focus]", "ready (7):", "misc", "both", "late", "early", "high", "old", "new", "low", "count: 7")
+		holding = false
+		local upcoming = vim.tbl_map(function(item) return item.task.parts[3] end, require("neoplane.terms.artifacts.auto").upcoming())
+		assert(vim.deep_equal(upcoming, vim.list_slice(rows(), 4, 10)), vim.inspect(upcoming))
+		holding = true
+		save("sample/misc/new/task.md", { "priority: 3" })
+		refresh(true)
+		expect_rows("sample [focus]", "ready (7):", "misc", "both", "late", "early", "new", "high", "old", "low", "count: 7")
+		holding = false
+		release()
+		settle()
 	]])
+end
+
+T["places a folder by its best task in each status group"] = function()
+	child.lua(order_fixture .. [[
+		make("sample/a/one", { "priority: 1" })
+		make("sample/b/two")
+		save("sample/b/two/notes.txt")
+		make("sample/b/three", { "priority: -5" })
+		make("sample/b/four", { "status: draft" })
+		make("sample/a/inner/five", { "status: draft", "priority: 5" })
+		make("sample/a/six", { "status: draft", "priority: -5" })
+		open_panel()
+		expect_rows(
+			"sample [focus]", "draft (3):", "a", "inner", "five", "six", "b", "four",
+			"ready (3):", "b", "two", "three", "a", "one", "count: 6"
+		)
+	]])
+end
+
+T["a saved priority reorders the open panel"] = function()
+	child.lua(order_fixture .. [[
+		make("sample/misc/a")
+		make("sample/misc/b")
+		open_panel()
+		expect_rows("sample [focus]", "ready (2):", "misc", "a", "b", "count: 2")
+		save("sample/misc/b/task.md", { "priority: 1" })
+		assert(vim.wait(3000, function() return rows()[4] == "b" end, 5), vim.inspect(rows()))
+		settle()
+		expect_rows("sample [focus]", "ready (2):", "misc", "b", "a", "count: 2")
+	]])
+end
+
+T["a finished check redraws once and starts no other check than the one a refresh requested meanwhile"] = function()
+	child.lua(order_fixture .. [[
+		make("sample/misc/a")
+		refresh()
+		hold()
+		toggle()
+		draws = 0
+		release()
+		settle()
+		vim.wait(50)
+		assert(draws == 1 and checks == 1, vim.inspect({ draws, checks }))
+		refresh(true)
+		expect_held()
+		refresh(true)
+		refresh(true)
+		draws = 0
+		release()
+		release()
+		settle()
+		vim.wait(50)
+		assert(draws == 2 and checks == 3, vim.inspect({ draws, checks }))
+	]])
+end
+
+for _, panel in ipairs({ "open", "closed", "reopened" }) do
+	T["a check ending while Neovim refuses changes redraws after that if the same panel is still open: " .. panel] = function()
+		child.lua(order_fixture .. [[
+			local panel = ...
+			make("sample/misc/a")
+			make("sample/misc/b")
+			save("sample/misc/b/notes.txt")
+			refresh()
+			hold()
+			toggle()
+			expect_held()
+			draws = 0
+			local buffer = vim.api.nvim_create_buf(false, true)
+			vim.api.nvim_buf_attach(buffer, false, {
+				on_detach = function()
+					release()
+					settle()
+				end,
+			})
+			vim.api.nvim_buf_delete(buffer, { force = true })
+			assert(draws == 0, draws)
+			if panel ~= "open" then press("q") end
+			if panel == "reopened" then toggle() end
+			assert(vim.wait(1000, function() return panel ~= "open" or draws > 0 end, 5))
+			vim.wait(50)
+			assert(draws == (panel == "open" and 1 or 0), draws)
+			if panel == "open" then
+				expect_rows("sample [focus]", "ready (2):", "misc", "b", "a", "count: 2")
+			elseif panel == "reopened" then
+				expect_rows("sample [focus]", "ready (2):", "misc", "a", "b", "count: 2")
+				release()
+				settle()
+				expect_rows("sample [focus]", "ready (2):", "misc", "b", "a", "count: 2")
+			end
+			assert(vim.v.errmsg == "" and #notices == 0, vim.inspect({ vim.v.errmsg, notices }))
+		]], { panel })
+	end
+end
+
+for _, filtering in ipairs({ false, true }) do
+	T["the cursor follows its row when a check moves it" .. (filtering and ", and so does the selected match" or "")] = function()
+		child.lua(order_fixture .. [[
+			local filtering = ...
+			config.filter.keybindings["<C-n>"] = "next"
+			make("sample/a/one")
+			make("sample/b/two")
+			require("neoplane.terms").start({
+				key = "job", display_name = "job", cwd = artifacts .. "/sample/a/one", cmd = "sleep 60", hidden = true,
+			})
+			open_panel()
+			local function row(line) return rows()[line] end
+			local function at_cursor() return row(vim.api.nvim_win_get_cursor(panel_win)[1]) end
+			local function selected()
+				for _, mark in ipairs(marks("neoplane-task-panel")) do
+					if mark[4].line_hl_group == "Visual" then return row(mark[2] + 1) end
+				end
+			end
+			local job = rows()[5]
+			assert(job:find("job", 1, true), vim.inspect(rows()))
+			local first = { "sample [focus]", "ready (2):", "a", "one", job, "b", "two", "count: 2" }
+			local second = { "sample [focus]", "ready (2):", "b", "two", "a", "one", job, "count: 2" }
+			local moved = false
+			local function move()
+				moved = not moved
+				if moved then
+					save("sample/b/two/notes.txt")
+				else
+					assert(vim.fn.delete(artifacts .. "/sample/b/two/notes.txt") == 0)
+				end
+				refresh()
+				expect_rows(unpack(moved and second or first))
+			end
+			expect_rows(unpack(first))
+			if filtering then
+				press("/")
+				for _ = 1, 3 do vim.fn.maparg("<C-n>", "i", false, true).callback() end
+				assert(selected() == "one", selected())
+				move()
+				assert(selected() == "one", selected())
+				vim.api.nvim_set_current_win(panel_win)
+			end
+			for _, target in ipairs({ "a", "one", job, "b", "two", "ready (2):" }) do
+				for index, text in ipairs(rows()) do
+					if text == target then vim.api.nvim_win_set_cursor(panel_win, { index, 0 }) end
+				end
+				move()
+				assert(at_cursor() == target, vim.inspect({ target, at_cursor() }))
+				assert(not filtering or selected() == "one", selected())
+			end
+			vim.fn.search("two")
+			local line = vim.api.nvim_win_get_cursor(panel_win)[1]
+			assert(vim.fn.delete(artifacts .. "/sample/b", "rf") == 0)
+			refresh()
+			assert(vim.api.nvim_win_get_cursor(panel_win)[1] == math.min(line, #rows()), at_cursor())
+			if not filtering then
+				save("sample/c/task.md", { "status: draft" })
+				vim.fn.search("ready")
+				refresh()
+				assert(at_cursor() == "ready (1):" and rows()[2] == "draft (1):", vim.inspect(rows()))
+			end
+		]], { filtering })
+	end
+end
+
+for _, problem in ipairs({ "partway", "invalid step" }) do
+	T["a check that fails as a whole clears the colors, orders by priority and age and is reported once: " .. problem] = function()
+		child.lua(order_fixture .. [[
+			local problem = ...
+			make("sample/misc/alpha")
+			make("sample/misc/beta", approved)
+			make("sample/misc/gamma", approved)
+			open_panel()
+			local ranked = { "sample [focus]", "ready (3):", "misc", "beta", "gamma", "alpha", "count: 3" }
+			expect_rows(unpack(ranked))
+			local eligibility = commands.eligibility
+			if problem == "partway" then
+				commands.eligibility = function()
+					local rank, count = eligibility(), 0
+					return function(task, failures)
+						count = count + 1
+						if count == 3 then error("sentinel failure", 0) end
+						return rank(task, failures)
+					end
+				end
+			else
+				table.insert(config.steps, { name = "sentinel failure", source = "other.txt", command = 5 })
+			end
+			refresh()
+			refresh()
+			expect({})
+			expect_rows("sample [focus]", "ready (3):", "misc", "alpha", "beta", "gamma", "count: 3")
+			assert(#notices == 1 and notices[1]:find("sentinel failure", 1, true), vim.inspect(notices))
+			commands.eligibility = eligibility
+			if problem == "invalid step" then table.remove(config.steps) end
+			refresh()
+			expect({ "beta", "gamma" })
+			expect_rows(unpack(ranked))
+		]], { problem })
+	end
 end
 
 return T

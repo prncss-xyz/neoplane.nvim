@@ -63,6 +63,7 @@ The term and auto mode cases are spread over several specs. Run any of them by i
 | `tests/neoplane/terms/artifacts/auto_modes_isolate_spec.lua` | isolate mode |
 | `tests/neoplane/terms/artifacts/auto_modes_capacity_spec.lua` | capacity, scopes and the stalled term policy |
 | `tests/neoplane/terms/artifacts/auto_modes_selection_spec.lua` | which tasks start, and confirmations |
+| `tests/neoplane/terms/artifacts/auto_modes_order_spec.lua` | task order, and parents that wait for their subtasks |
 | `tests/neoplane/terms/artifacts/auto_modes_merge_spec.lua` | merges in auto mode |
 | `tests/neoplane/terms/artifacts/auto_modes_dismissal_spec.lua` | kills, restarts and dismissed tasks |
 | `tests/neoplane/terms/artifacts/auto_modes_lifecycle_spec.lua` | active tasks and failed launches |

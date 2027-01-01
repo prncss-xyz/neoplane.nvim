@@ -1,6 +1,7 @@
 local M = {}
 local panel_utils = require("neoplane.helpers.panel")
 local task_actions = require("neoplane.helpers.task_actions")
+local task_order = require("neoplane.terms.artifacts.task_order")
 local text_lock = require("neoplane.helpers.text_lock")
 
 local state
@@ -21,51 +22,22 @@ local function close()
 end
 
 local function create_rows(upcoming, filter, active)
-	local tasks = panel_utils.filter_rows(
-		vim.tbl_map(function(item)
-			local step = item.step.name .. (item.variant and ":" .. item.variant or "")
-			local checkout = item.cwd and vim.fs.basename(item.cwd)
-				or "ambiguous: " .. table.concat(vim.tbl_map(vim.fs.basename, item.checkouts), ", ")
-			return {
-				kind = "upcoming",
-				key = item.task.path,
-				text = table.concat(item.task.parts, "/") .. "  " .. step .. "  → " .. checkout,
-				parts = item.task.parts,
-				details = "  " .. step .. "  → " .. checkout,
-				task = item.task,
-				status = item.task.logical_status,
-				ambiguous = item.cwd == nil,
-				working = active.is_busy(item.task.path),
-			}
-		end, upcoming),
-		filter
-	)
-	local rows = {}
-	local previous = {}
-	for _, task in ipairs(tasks) do
-		local shared = true
-		for depth = 1, #task.parts - 1 do
-			local part = task.parts[depth]
-			shared = shared and previous[depth] == part
-			if not shared then
-				table.insert(rows, {
-					kind = "directory",
-					key = table.concat(task.parts, "/", 1, depth),
-					text = string.rep("  ", depth - 1) .. part .. "/",
-					parts = vim.list_slice(task.parts, 1, depth),
-					directory = true,
-				})
-			end
-		end
-		local indent = string.rep("  ", #task.parts - 1)
-		if task.working then
-			indent = "● " .. indent:sub(3)
-		end
-		task.text = indent .. task.parts[#task.parts] .. task.details
-		table.insert(rows, task)
-		previous = task.parts
-	end
-	return rows, #tasks
+	local rows = vim.tbl_map(function(item)
+		local step = item.step.name .. (item.variant and ":" .. item.variant or "")
+		local checkout = item.cwd and vim.fs.basename(item.cwd)
+			or "ambiguous: " .. table.concat(vim.tbl_map(vim.fs.basename, item.checkouts), ", ")
+		local label = table.concat(item.task.parts, "/") .. "  " .. step .. "  → " .. checkout
+		return {
+			kind = "upcoming",
+			key = item.task.path,
+			text = (active.is_busy(item.task.path) and "● " or "  ") .. label,
+			filter_text = label,
+			task = item.task,
+			status = item.task.logical_status,
+			ambiguous = item.cwd == nil,
+		}
+	end, upcoming)
+	return panel_utils.filter_rows(rows, filter)
 end
 
 local function merge_group(entry)
@@ -73,10 +45,10 @@ local function merge_group(entry)
 end
 
 local function merge_entries()
-	local tasks = require("neoplane.terms.artifacts.tasks")
+	local tasks = require("neoplane.terms.artifacts.tasks").get()
 	local entries = vim.tbl_filter(function(entry)
 		return entry.state ~= "skipped"
-	end, require("neoplane.terms.artifacts.merge_queue").entries(tasks.get()))
+	end, require("neoplane.terms.artifacts.merge_queue").entries(tasks))
 	table.sort(entries, function(left, right)
 		if merge_group(left) ~= merge_group(right) then
 			return merge_group(left) < merge_group(right)
@@ -84,7 +56,7 @@ local function merge_entries()
 		if left.state ~= right.state then
 			return left.state == "running"
 		end
-		return tasks.precedes(left.task.parts, right.task.parts)
+		return task_order.by_path(left.task, right.task)
 	end)
 	return entries
 end
@@ -123,12 +95,18 @@ local function create_merge_rows(entries, filter)
 	return rows, #items
 end
 
+---Whether two rows show the same thing, whatever their current text.
+local function same_row(row, selected)
+	return row.kind == selected.kind and row.key == selected.key
+end
+
 ---Draw the steps and merges of the last `render` through the current filter.
 local function draw()
 	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
 		return
 	end
-	local rows, count = create_rows(state.upcoming, state.filter, require("neoplane.terms.artifacts.active"))
+	local rows = create_rows(state.upcoming, state.filter, require("neoplane.terms.artifacts.active"))
+	local count = #rows
 	local merge_rows, merge_count = create_merge_rows(state.merges, state.filter)
 	local auto = require("neoplane.terms.artifacts.auto")
 	local header = "auto mode: " .. auto.mode()
@@ -156,19 +134,8 @@ local function draw()
 		table.insert(rows, { kind = "empty", text = "No upcoming auto steps" })
 	end
 	vim.list_extend(rows, merge_rows)
-	table.insert(rows, { kind = "count", text = "count: " .. count + merge_count })
-	state.rows = rows
-	vim.bo[state.buf].modifiable = true
-	vim.api.nvim_buf_set_lines(
-		state.buf,
-		0,
-		-1,
-		false,
-		vim.tbl_map(function(row)
-			return row.text
-		end, rows)
-	)
-	vim.bo[state.buf].modifiable = false
+	table.insert(rows, { kind = "count", text = "count: " .. count + merge_count, footer = true })
+	panel_utils.replace_rows(state, rows, same_row)
 	vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
 	for index, row in ipairs(rows) do
 		vim.api.nvim_buf_set_extmark(state.buf, namespace, index - 1, 0, {
@@ -182,13 +149,21 @@ local function draw()
 	panel_utils.highlight_filter(state, namespace)
 end
 
----Compute the upcoming steps and the merges, which reads Git, then draw them.
+---Compute the upcoming steps and the merges, which reads Git and can run the event loop, then draw them unless the panel
+---was closed or rendered again meanwhile.
 local function render()
-	if not state or not vim.api.nvim_buf_is_valid(state.buf) then
+	local panel = state
+	if not panel or not vim.api.nvim_buf_is_valid(panel.buf) then
 		return
 	end
-	state.upcoming = require("neoplane.terms.artifacts.auto").upcoming()
-	state.merges = merge_entries()
+	local pass = {}
+	panel.pass = pass
+	local upcoming = require("neoplane.terms.artifacts.auto").upcoming()
+	local merges = merge_entries()
+	if state ~= panel or panel.pass ~= pass then
+		return
+	end
+	panel.upcoming, panel.merges = upcoming, merges
 	draw()
 end
 
@@ -219,11 +194,6 @@ local function click_selected()
 	if row and row.click and mouse.column > row.click.after and mouse.column <= row.click.last then
 		vim.schedule(row.select)
 	end
-end
-
----Whether two rows show the same thing, whatever their current text.
-local function same_row(row, selected)
-	return row.kind == selected.kind and row.key == selected.key
 end
 
 local function filter_panel()
@@ -309,7 +279,10 @@ function M.toggle()
 		end,
 	})
 	render()
-	for line, row in ipairs(state.rows) do
+	if state ~= panel then
+		return
+	end
+	for line, row in ipairs(panel.rows) do
 		if row.task then
 			vim.api.nvim_win_set_cursor(win, { line, #(row.text:match("^%s*") or "") })
 			break

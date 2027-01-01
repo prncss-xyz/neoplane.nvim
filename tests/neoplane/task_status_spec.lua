@@ -188,40 +188,4 @@ T["dependency blocking competes with task statuses by configuration order"] = fu
 	MiniTest.expect.equality(child.lua_get("{ blocked, unblocked, reblocked }"), { true, true, true })
 end
 
-T["auto tasks are sorted and can be filtered"] = function()
-	child.lua([[
-		write("b/task.md", {})
-		write("a/z/task.md", {})
-		write("a/task.md", {})
-		write("a/m/task.md", {})
-		write("a/m/n/task.md", {})
-		tasks = require("neoplane.terms.artifacts.tasks")
-		vim.wait(3000, function() return #tasks.auto_tasks() == 5 end, 20)
-	]])
-	MiniTest.expect.equality(
-		child.lua_get("vim.tbl_map(function(task) return table.concat(task.parts, '/') end, tasks.auto_tasks())"),
-		{ "a/m/n", "a/m", "a/z", "a", "b" }
-	)
-	MiniTest.expect.equality(
-		child.lua_get("tasks.auto_tasks(function(task) return task.parts[2] ~= 'm' end)[1].parts"),
-		{ "a", "z" }
-	)
-end
-
-T["next auto task puts unnumbered parts before numbered ones, ordered by number"] = function()
-	child.lua([[
-		write("10-b/task.md", {})
-		write("2-a/task.md", {})
-		write("z/task.md", {})
-		write("a/2-y/task.md", {})
-		write("a/x/task.md", {})
-		tasks = require("neoplane.terms.artifacts.tasks")
-		vim.wait(3000, function() return #tasks.auto_tasks() == 5 end, 20)
-	]])
-	MiniTest.expect.equality(
-		child.lua_get("vim.tbl_map(function(task) return table.concat(task.parts, '/') end, tasks.auto_tasks())"),
-		{ "a/x", "a/2-y", "z", "2-a", "10-b" }
-	)
-end
-
 return T

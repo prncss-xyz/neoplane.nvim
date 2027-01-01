@@ -88,7 +88,7 @@ T["scope frees a completed task's place when its live terminal is killed with th
 			local lines = vim.api.nvim_buf_get_lines(panel, 0, -1, false)
 			return vim.tbl_contains(lines, expected)
 		end
-		assert(vim.wait(1000, function() return shows("●   a  plan  → main") end))
+		assert(vim.wait(1000, function() return shows("● alpha/one/a  plan  → main") end))
 		local bufnr = term_buffers()[1].bufnr
 		vim.v.errmsg = ""
 		write("alpha/one/a/plan.md")
@@ -98,8 +98,8 @@ T["scope frees a completed task's place when its live terminal is killed with th
 		expect_running("alpha/one/b/task.md")
 		expect_launched("alpha/one/a/task.md", "alpha/one/b/task.md")
 		assert(not is_active("alpha/one/a/task.md") and auto.mode() == "scope")
-		assert(vim.wait(1000, function() return shows("●   b  plan  → main") end))
-		assert(not shows("●   a  plan  → main"))
+		assert(vim.wait(1000, function() return shows("● alpha/one/b  plan  → main") end))
+		assert(not shows("● alpha/one/a  plan  → main"))
 		assert(vim.v.errmsg == "", vim.v.errmsg)
 	]])
 end

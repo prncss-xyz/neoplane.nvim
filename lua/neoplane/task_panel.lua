@@ -1,6 +1,7 @@
 local M = {}
 local panel_utils = require("neoplane.helpers.panel")
 local task_actions = require("neoplane.helpers.task_actions")
+local task_order = require("neoplane.terms.artifacts.task_order")
 local term_rows = require("neoplane.terms.term_rows")
 local text_lock = require("neoplane.helpers.text_lock")
 
@@ -162,7 +163,9 @@ local function terms_by_task(tasks, links)
 	return result
 end
 
-local function create_rows(tasks, statuses, status_names, root_parts, terms)
+---Rows of the status groups, each with its folder tree. A folder takes the place of its best task in the group, and siblings
+---that tie are placed by name.
+local function create_rows(tasks, statuses, status_names, root_parts, terms, latest_steps)
 	local result = {}
 	local listed_terms = {}
 	local function append_terms(owner, group)
@@ -202,8 +205,11 @@ local function create_rows(tasks, statuses, status_names, root_parts, terms)
 				local node = root
 				for index = #root_parts + 1, #task.parts do
 					local name = task.parts[index]
-					node.children[name] = node.children[name] or { name = name, children = {} }
+					node.children[name] = node.children[name] or { name = name, children = {}, best = task }
 					node = node.children[name]
+					if task_order.precedes(task, node.best, latest_steps) then
+						node.best = task
+					end
 				end
 				node.task = task
 			end
@@ -214,7 +220,11 @@ local function create_rows(tasks, statuses, status_names, root_parts, terms)
 			local function append(node, depth, parts)
 				local names = vim.tbl_keys(node.children)
 				table.sort(names, function(left, right)
-					return require("neoplane.terms.artifacts.tasks").precedes({ left }, { right })
+					local first = task_order.precedes(node.children[left].best, node.children[right].best, latest_steps)
+					if first == nil then
+						return left < right
+					end
+					return first
 				end)
 				for _, name in ipairs(names) do
 					local child = node.children[name]
@@ -273,22 +283,6 @@ local function same_row(row, selected)
 		and vim.deep_equal(row.parts, selected.parts)
 end
 
----@return integer?
-local function line_of(previous)
-	for index, row in ipairs(state.rows) do
-		if same_row(row, previous) then
-			return index
-		end
-	end
-end
-
-local function keep_cursor(previous)
-	local line = line_of(previous)
-	if line then
-		vim.api.nvim_win_set_cursor(state.win, { line, vim.api.nvim_win_get_cursor(state.win)[2] })
-	end
-end
-
 local function active_task_line()
 	local path = state.active_file
 	if not path or path == "" then
@@ -329,7 +323,7 @@ local function highlight_eligible(panel)
 	vim.api.nvim_set_hl(0, eligible_group, { default = true, link = "DiagnosticOk" })
 	vim.api.nvim_buf_clear_namespace(panel.buf, eligible_namespace, 0, -1)
 	for index, row in ipairs(panel.rows) do
-		if row.task and panel.eligible[row.task.path] then
+		if row.task and panel.latest_steps[row.task.path] then
 			vim.api.nvim_buf_set_extmark(panel.buf, eligible_namespace, index - 1, row.title.start_col, {
 				end_col = row.title.end_col,
 				hl_group = eligible_group,
@@ -352,9 +346,74 @@ local function report_failures(panel, failures)
 	end
 end
 
----Find in the background which listed tasks have an eligible lifecycle step, then update their titles. The panel keeps the
----colors of the last finished check meanwhile. Only one check runs at a time, and it always finishes, so that frequent
----requests cannot hold the colors back: those made during it lead to one more check.
+local function draw()
+	if not is_open(state) then
+		return
+	end
+	local tasks = require("neoplane.terms.artifacts.tasks").get()
+	state.tasks = leaf_tasks(tasks)
+	local relative_root = assert(vim.fs.relpath(state.artifacts, state.root))
+	local root_parts = relative_root == "." and {} or vim.split(relative_root, "/", { plain = true })
+	local statuses = assert(state.mode_statuses[state.mode], "Unknown task panel mode: " .. state.mode)
+	state.status_names = require("neoplane.terms.artifacts.statuses").order()
+	local terms = terms_by_task(tasks, state.links)
+	local rows = create_rows(state.tasks, statuses, state.status_names, root_parts, terms, state.latest_steps)
+	table.insert(rows, 1, {
+		text = string.format("%s [%s]", relative_root, state.mode),
+		root = true,
+		folder = state.root,
+	})
+	local has_tasks = vim.iter(rows):any(function(row)
+		return row.status_heading
+	end)
+	if not has_tasks then
+		table.insert(rows, { text = "No artifact tasks" })
+	end
+	state.listed = vim.iter(rows)
+		:map(function(row)
+			return row.task
+		end)
+		:totable()
+	rows = panel_utils.filter_rows(rows, state.filter)
+	local count = #vim.tbl_filter(function(row)
+		return row.task ~= nil
+	end, rows)
+	table.insert(rows, { text = "count: " .. count, footer = true })
+	panel_utils.replace_rows(state, rows, same_row)
+	vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
+	for index, row in ipairs(rows) do
+		vim.api.nvim_buf_set_extmark(state.buf, namespace, index - 1, 0, {
+			end_col = #row.text,
+			hl_group = row.highlight
+				or (row.root or row.footer) and "Comment"
+				or (row.status_heading and "DiagnosticWarn")
+				or (row.task and "DiagnosticInfo")
+				or "NeoTreeDirectoryName",
+		})
+	end
+	highlight_eligible(state)
+	if not panel_utils.highlight_filter(state, namespace) then
+		local line = active_task_line()
+		if line then
+			vim.api.nvim_buf_set_extmark(state.buf, namespace, line - 1, 0, {
+				line_hl_group = "Visual",
+			})
+		end
+	end
+end
+
+---Draw `panel` from the last finished eligibility check, unless it is closed once Neovim accepts changes.
+local function redraw(panel)
+	text_lock.run(function()
+		if is_open(panel) then
+			draw()
+		end
+	end)
+end
+
+---Find in the background the latest eligible step of each listed task, then redraw the panel, which orders and colors the
+---tasks with it. The panel keeps the results of the last finished check meanwhile. Only one check runs at a time, and it
+---always finishes, so that frequent requests cannot hold the results back: those made during it lead to one more check.
 local function check_eligible(panel)
 	if panel.checking then
 		panel.outdated = true
@@ -362,14 +421,14 @@ local function check_eligible(panel)
 	end
 	panel.checking, panel.outdated = true, false
 	local listed = panel.listed
-	local eligible, failures = {}, {}
+	local latest_steps, failures = {}, {}
 	require("neoplane.helpers.discovery").run(function()
-		local is_eligible = require("neoplane.terms.artifacts.commands").eligibility()
+		local commands = require("neoplane.terms.artifacts.commands")
+		commands.validate()
+		local latest_step = commands.eligibility()
 		for _, task in ipairs(listed) do
-			local result, problems = is_eligible(task)
-			if result then
-				eligible[task.path] = true
-			end
+			local problems = {}
+			latest_steps[task.path] = latest_step(task, problems)
 			for _, problem in ipairs(problems) do
 				table.insert(failures, table.concat(task.parts, "/") .. ": " .. problem)
 			end
@@ -381,102 +440,13 @@ local function check_eligible(panel)
 		if not is_open(panel) then
 			return
 		end
-		panel.eligible = eligible
-		highlight_eligible(panel)
+		panel.latest_steps = ok and latest_steps or {}
+		redraw(panel)
 		report_failures(panel, ok and failures or { tostring(problem) })
 		if panel.outdated and is_open(panel) then
 			check_eligible(panel)
 		end
 	end)
-end
-
-local function draw()
-	if not is_open(state) then
-		return
-	end
-	local previous = state.filter == nil
-		and vim.api.nvim_win_is_valid(state.win)
-		and state.rows[vim.api.nvim_win_get_cursor(state.win)[1]]
-	local drawn = state.drawn
-	if drawn and drawn.filter ~= state.filter then
-		drawn = nil
-	end
-	local moved = drawn and state.filter_index ~= drawn.index
-	local selected = drawn and not moved and drawn.row
-	local tasks = require("neoplane.terms.artifacts.tasks").get()
-	state.tasks = leaf_tasks(tasks)
-	local relative_root = assert(vim.fs.relpath(state.artifacts, state.root))
-	local root_parts = relative_root == "." and {} or vim.split(relative_root, "/", { plain = true })
-	local statuses = assert(state.mode_statuses[state.mode], "Unknown task panel mode: " .. state.mode)
-	state.status_names = require("neoplane.terms.artifacts.statuses").order()
-	state.rows = create_rows(state.tasks, statuses, state.status_names, root_parts, terms_by_task(tasks, state.links))
-	table.insert(state.rows, 1, {
-		text = string.format("%s [%s]", relative_root, state.mode),
-		root = true,
-		folder = state.root,
-	})
-	local has_tasks = vim.iter(state.rows):any(function(row)
-		return row.status_heading
-	end)
-	if not has_tasks then
-		table.insert(state.rows, { text = "No artifact tasks" })
-	end
-	state.listed = vim.iter(state.rows)
-		:map(function(row)
-			return row.task
-		end)
-		:totable()
-	state.rows = panel_utils.filter_rows(state.rows, state.filter)
-	local count = #vim.tbl_filter(function(row)
-		return row.task ~= nil
-	end, state.rows)
-	table.insert(state.rows, { text = "count: " .. count, footer = true })
-	local lines = vim.tbl_map(function(row)
-		return row.text
-	end, state.rows)
-	vim.bo[state.buf].modifiable = true
-	vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
-	vim.bo[state.buf].modifiable = false
-	vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
-	for index, row in ipairs(state.rows) do
-		vim.api.nvim_buf_set_extmark(state.buf, namespace, index - 1, 0, {
-			end_col = #row.text,
-			hl_group = row.highlight
-				or (row.root or row.footer) and "Comment"
-				or (row.status_heading and "DiagnosticWarn")
-				or (row.task and "DiagnosticInfo")
-				or "NeoTreeDirectoryName",
-		})
-	end
-	highlight_eligible(state)
-	if previous then
-		keep_cursor(previous)
-	end
-	if selected then
-		state.filter_index = line_of(selected) or state.filter_index
-	end
-	if not panel_utils.highlight_filter(state, namespace) then
-		local line = active_task_line()
-		if line then
-			vim.api.nvim_buf_set_extmark(state.buf, namespace, line - 1, 0, {
-				line_hl_group = "Visual",
-			})
-		end
-	end
-	state.drawn = nil
-	if state.filter then
-		local row = state.rows[state.filter_index]
-		local chosen = state.filter_index > 1 and (moved or selected and selected.footer)
-		if row.footer and not chosen then
-			row = nil
-		end
-		state.drawn = { filter = state.filter, index = state.filter_index, row = row }
-	end
-end
-
----Draw the panel from the last finished eligibility check.
-local function redraw()
-	text_lock.run(draw)
 end
 
 local function render()
@@ -488,11 +458,11 @@ local function render()
 	end)
 end
 
+---Every indexed task, by path, for a picker.
+---@return table[]
 function M.list_tasks()
 	local tasks = vim.list_extend({}, require("neoplane.terms.artifacts.tasks").get())
-	table.sort(tasks, function(left, right)
-		return require("neoplane.terms.artifacts.tasks").precedes(left.parts, right.parts)
-	end)
+	table.sort(tasks, task_order.by_path)
 	return tasks
 end
 
@@ -571,7 +541,9 @@ end
 local function filter_panel()
 	local panel = state
 	panel_utils.open_filter(panel, {
-		render = redraw,
+		render = function()
+			redraw(panel)
+		end,
 		valid = function()
 			return state == panel
 		end,
@@ -600,7 +572,7 @@ function M.toggle()
 		rows = {},
 		tasks = {},
 		listed = {},
-		eligible = {},
+		latest_steps = {},
 		failures = {},
 		mode = (last_mode and mode_statuses[last_mode] and last_mode) or config.tasks.default_mode or modes[1],
 		modes = modes,

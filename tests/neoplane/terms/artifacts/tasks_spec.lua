@@ -50,6 +50,52 @@ T["tasks fork unless their task.md sets fork: false"] = function()
 	]])
 end
 
+T["tasks hold the whole number in their priority field, 0 for anything else"] = function()
+	child.lua([[
+		local expected = {
+			["-3"] = -3, ["0"] = 0, ["7"] = 7, ['"7"'] = 7, ["+2 # soon"] = 2,
+			["1.5"] = 0, ["0x10"] = 0, ["nan"] = 0, ["inf"] = 0, ["high"] = 0, [""] = 0,
+		}
+		for value in pairs(expected) do
+			write("value " .. value:gsub("%W", string.byte) .. "/task.md", { "---", "priority: " .. value, "---", "body" })
+		end
+		write("value absent/task.md", { "---", "status: ready", "---", "body" })
+		vim.fn.writefile({ "---", "priority: 4", "---" }, write("value last line/task.md", {}), "b")
+		local indexed = false
+		tasks.refresh(function() indexed = true end)
+		assert(vim.wait(3000, function() return indexed end, 5))
+		local found = {}
+		for _, task in ipairs(tasks.get()) do found[vim.fs.basename(task.cwd)] = task.priority end
+		local by_folder = { ["value absent"] = 0, ["value last line"] = 4 }
+		for value, priority in pairs(expected) do by_folder["value " .. value:gsub("%W", string.byte)] = priority end
+		assert(vim.deep_equal(found, by_folder), vim.inspect(found))
+	]])
+end
+
+T["the age of a task is that of its directory, whatever happens to its task.md"] = function()
+	child.lua([[
+		local make_later_directory = dofile("tests/neoplane/make_later_directory.lua")
+		make_later_directory(vim.fs.joinpath(folder, "b"))
+		make_later_directory(vim.fs.joinpath(folder, "a"))
+		local file = write("b/task.md", { "task" })
+		write("a/task.md", { "task" })
+		local function ages()
+			local indexed, result = false, {}
+			tasks.refresh(function() indexed = true end)
+			assert(vim.wait(3000, function() return indexed end, 5))
+			for _, task in ipairs(tasks.get()) do result[vim.fs.basename(task.cwd)] = task.created end
+			return result
+		end
+		local before = ages()
+		assert(before.b > 0 and before.b < before.a, vim.inspect(before))
+		vim.fn.writefile({ "rewritten" }, file)
+		assert(vim.deep_equal(ages(), before))
+		make_later_directory(vim.fs.joinpath(folder, "later"))
+		assert(vim.uv.fs_rename(write("b/replacement", { "replaced" }), file))
+		assert(vim.deep_equal(ages(), before))
+	]])
+end
+
 T["project index yields while the projects directory is being read"] = function()
 	child.lua([[
 		local root = package.loaded["neoplane.config"].dirs.projects
