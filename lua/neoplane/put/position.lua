@@ -1,7 +1,7 @@
 local M = {}
 
-local function is_agent(instance)
-	return instance == nil or (instance.tag == "agent" or instance.key == "input")
+function M.is_agent(instance)
+	return instance == nil or (instance.tag == "agent" or instance.type == "input")
 end
 
 local function path(ctx)
@@ -10,7 +10,7 @@ end
 
 function M.path(ctx, instance)
 	local value = path(ctx)
-	if is_agent(instance) then
+	if M.is_agent(instance) then
 		return "@" .. value .. " "
 	end
 
@@ -19,7 +19,7 @@ end
 
 function M.row(ctx, instance)
 	local value = path(ctx)
-	if is_agent(instance) then
+	if M.is_agent(instance) then
 		return string.format("@%s:L%i ", value, ctx.row)
 	end
 
@@ -28,7 +28,7 @@ end
 
 function M.position(ctx, instance)
 	local value = path(ctx)
-	if is_agent(instance) then
+	if M.is_agent(instance) then
 		return string.format("@%s:L%iC:%i ", value, ctx.row, ctx.col)
 	end
 

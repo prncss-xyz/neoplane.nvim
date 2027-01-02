@@ -784,7 +784,7 @@ T["failed create notification"]["wipes an input buffer and frees its number"] = 
 		for _, buf in ipairs(vim.api.nvim_list_bufs()) do
 			assert(not vim.api.nvim_buf_get_name(buf):find("neoplane://input/", 1, true))
 		end
-		assert(#history.filter(function(item) return item.key == "input" end) == 0)
+		assert(#history.filter(function(item) return item.type == "input" end) == 0)
 		assert(vim.deep_equal(events, { "detach" }))
 		assert(terms.fork({ name = "next" }).instance_count == 2)
 	]])

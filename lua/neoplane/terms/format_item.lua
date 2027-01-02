@@ -37,15 +37,16 @@ function M.format_item(global, include_title)
 	end
 	return function(item)
 		local res = item.processing and M.processing_icon or status_icons[item.status] or default_icon
-		local identifier = item.key .. ":" .. item.instance_count .. (item.changed and "*" or "")
+		local name = item.key or item.type
+		local identifier = name .. ":" .. item.instance_count .. (item.changed and "*" or "")
 		res = res .. pad(identifier, 20)
-		if item.display_name and item.display_name ~= item.key then
+		if item.display_name and item.display_name ~= name then
 			res = res .. "  \u{2014}  " .. item.display_name
 		end
 		if global then
 			res = res .. " (" .. format_dir(item.cwd) .. ")"
 		end
-		if include_title and item.title and item.title ~= item.key and item.title ~= item.display_name then
+		if include_title and item.title and item.title ~= name and item.title ~= item.display_name then
 			res = res .. "  \u{2014}  " .. item.title
 		end
 		return res

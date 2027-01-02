@@ -45,6 +45,13 @@ T["terminal item formatting"]["does not repeat the task name as its title"] = fu
 	assert(not format_item(item):find("—", 1, true))
 end
 
+T["terminal item formatting"]["does not repeat the type of a term without a key as its name"] = function()
+	local format_item = require("neoplane.terms.format_item").format_item(false)
+	local item = { type = "input", instance_count = 2, display_name = "input", title = "input", status = "idle" }
+
+	assert.same("○ input:2" .. string.rep(" ", 13), format_item(item))
+end
+
 T["terminal item formatting"]["marks unseen terminals after the identifier"] = function()
 	local format_item = require("neoplane.terms.format_item").format_item(false)
 	local item = {

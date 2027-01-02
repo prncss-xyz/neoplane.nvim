@@ -207,6 +207,17 @@ T["redraws task panel processing independently of status"]["while and after a co
 	)
 end
 
+T["lists an input term under its type"] = function()
+	child.lua([[
+		local child_dir = add("misc/feat")
+		require("neoplane.terms").input({ prompt = "Draft", cwd = child_dir, on_submit = function() end })
+		open_panel()
+		assert(vim.wait(5000, function()
+			return vim.iter(lines()):any(function(line) return line:find("input:2 +—  Draft") ~= nil end)
+		end), vim.inspect(lines()))
+	]])
+end
+
 T["lists the terms of a task worktree or directory under its row, unindented"] = function()
 	child.lua([[
 		add("misc")

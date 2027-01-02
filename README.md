@@ -591,6 +591,7 @@ The functions of `require("neoplane.terms")` take a query, a table that selects 
 | Field | Selects |
 | --- | --- |
 | `key` | Terminals of the command with that name. |
+| `type` | With the value `input`, the input terms, which have no `key`. |
 | `instance_count` | The terminal with this number. If the call starts a terminal, this is its requested number. |
 | `tag` | Terminals with that tag, such as `agent`. |
 | `cwd` | Terminals running in that directory, its parents or its subdirectories; for `$HOME`, only those in it or its parents. The default is the current directory, the checkout of the current artifact file and `$HOME`. `require("neoplane.terms.get_query_fn").any` selects every directory. |

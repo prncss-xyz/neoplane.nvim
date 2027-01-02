@@ -134,7 +134,7 @@ T["keeps the source when selecting the target changes the current buffer"] = fun
 			vim.cmd.edit(elsewhere)
 			pick(items[1])
 		end
-		terms.put({ key = "input", cwd = any, prompt = "Target" }, templates)
+		terms.put({ type = "input", cwd = any, prompt = "Target" }, templates)
 		result = received()
 	]])
 
@@ -161,7 +161,7 @@ T["sends the captured source when selecting the target leaves no file context"] 
 	pick_from_a_window_without_context()
 	child.type_keys("V")
 	child.lua([[
-		terms.put({ key = "input", cwd = any, prompt = "Target" }, "{position}|{filename}|{selection_contents}")
+		terms.put({ type = "input", cwd = any, prompt = "Target" }, "{position}|{filename}|{selection_contents}")
 		result = received()
 	]])
 

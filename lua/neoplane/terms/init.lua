@@ -998,7 +998,7 @@ end
 
 function M.toggle_or_default()
 	local input = history.find(function(item)
-		return item.key == "input" and item.term:is_open()
+		return item.type == "input" and item.term:is_open()
 	end)
 	if input then
 		return input.term:toggle()

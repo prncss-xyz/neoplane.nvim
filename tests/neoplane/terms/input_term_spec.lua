@@ -103,18 +103,6 @@ T["toggle or default hides an open input without starting a terminal"] = functio
 	assert.same(child.lua_get("result"), { hidden = true, buffers = 1 })
 end
 
-T["input location templates match agent formatting"] = function()
-	child.lua([[
-		local put = require("neoplane.put.init")
-		local ctx = { path = vim.fs.joinpath(dir, "file.lua"), row = 4, col = 2,
-			selection = { path = vim.fs.joinpath(dir, "file.lua"), linewise = true, start_row = 4, end_row = 6 } }
-		local template = "{path}|{line}|{position}|{selection_span}"
-		result = { input = put.expand(template, ctx, { key = "input" }), agent = put.expand(template, ctx, { tag = "agent" }) }
-	]])
-	assert.same(child.lua_get("result.input"), child.lua_get("result.agent"))
-	assert(child.lua_get("result.input"):find("@", 1, true))
-end
-
 T["opens in the host focused in insert mode with a markdown buffer and a winbar"] = function()
 	child.lua([[
 		item = open_input({ prompt = "New 100% task" })
@@ -124,6 +112,7 @@ T["opens in the host focused in insert mode with a markdown buffer and a winbar"
 		local view = host.current()
 		result = {
 			count = item.instance_count,
+			type = item.type,
 			key = item.key,
 			display_name = item.display_name,
 			cwd = item.cwd,
@@ -138,7 +127,7 @@ T["opens in the host focused in insert mode with a markdown buffer and a winbar"
 	]])
 	assert.same({
 		count = 2,
-		key = "input",
+		type = "input",
 		display_name = "New 100% task",
 		cwd = child.lua_get("dir"),
 		current = true,
@@ -1372,6 +1361,207 @@ T["an explicit cwd wins over the checkout of the artifact an input is opened fro
 	]])
 
 	assert.same(child.lua_get("dir"), child.lua_get("item.cwd"))
+end
+
+---Configure a command named `input`, the default command `other`, and `Z` to call `toggle_or_default`.
+---@param input_cmd? string lua expression for the `cmd` of the `input` command
+local function configure_input_command(input_cmd)
+	child.lua(string.format(
+		[[
+		local config = require("neoplane.config")
+		config.commands = { input = { cmd = %s }, other = { cmd = "cat" } }
+		config.default_command = "other"
+		config.middlewares = {}
+		vim.keymap.set("n", "Z", terms.toggle_or_default)
+		function shown_buf()
+			local current = host.current()
+			return current and current.bufnr
+		end
+		function start_shown(query)
+			local previous = shown_buf()
+			terms.focus(query)
+			wait_for(function() return shown_buf() ~= nil and shown_buf() ~= previous end)
+			vim.cmd.stopinsert()
+			return shown_buf()
+		end
+		function press(keys)
+			vim.api.nvim_feedkeys(keys, "x", false)
+			next_tick()
+			return shown_buf() or false
+		end
+	]],
+		input_cmd or '"cat"'
+	))
+end
+
+local input_command_states = {
+	preparing = "function() end",
+	running = '"cat"',
+	ended = '{ "sh", "-c", "exit 1" }',
+}
+
+for state, input_cmd in pairs(input_command_states) do
+	for _, shown in ipairs({ true, false }) do
+		for label, count in pairs({ ["no count"] = "", ["a typed count"] = "2" }) do
+			local name = "toggle or default toggles a %s command named input, %s, with %s"
+			T[name:format(state, shown and "shown" or "hidden", label)] = function()
+				configure_input_command(input_cmd)
+				child.lua(
+					[[
+					local state, shown, count = ...
+					buf = start_shown({ key = "input" })
+					if state == "ended" then
+						wait_for(function() return vim.bo[buf].buftype == "terminal" and vim.fn.jobwait({ vim.bo[buf].channel }, 0)[1] ~= -1 end)
+					end
+					if count ~= "" then
+						terms.prepare({ key = "other" })
+					end
+					if not shown then
+						host.hide()
+					end
+					next_tick()
+					result = { press(count .. "Z"), press(count .. "Z") }
+				]],
+					{ state, shown, count }
+				)
+				local buf = child.lua_get("buf")
+				assert.same(shown and { false, buf } or { buf, false }, child.lua_get("result"))
+			end
+		end
+	end
+end
+
+T["toggle or default hides an open input, though a command named input was used later"] = function()
+	configure_input_command()
+	child.lua([[
+		open_input()
+		terms.prepare({ key = "input", instance_count = 3 })
+		next_tick()
+		assert(shown_input())
+		terms.toggle_or_default()
+		result = shown_buf() == nil
+	]])
+	assert.same(true, child.lua_get("result"))
+end
+
+local plain_locations = {
+	"source.txt|source.txt:2|source.txt:2:1|source.txt:1-2",
+	"source.txt|source.txt:2|source.txt:2:1|source.txt:1:1-2:1",
+}
+local agent_locations = {
+	"@source.txt |@source.txt:L2 |@source.txt:L2C:1 |@source.txt:L1-L2",
+	"@source.txt |@source.txt:L2 |@source.txt:L2C:1 |@source.txt:L1C:1-L2C:1",
+}
+
+for label, case in pairs({
+	plainly = { nil, plain_locations },
+	["tagged agent in the agent format"] = { "agent", agent_locations },
+}) do
+	local tag, sent = case[1], case[2]
+	T["puts locations to a command named input " .. label .. " and to an input term in the agent format"] = function()
+		configure_input_command([[{ "sh", "-c", 'stty raw -echo; : > "$0.ready"; exec cat > "$0"', root .. "/out" }]])
+		child.lua(
+			[[
+			require("neoplane.config").commands.input.tag = ...
+			vim.fn.system({ "git", "init", dir })
+			vim.cmd.edit(vim.fs.joinpath(dir, "source.txt"))
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { "first", "second", "third" })
+			local source = vim.api.nvim_get_current_win()
+			terms.prepare({ key = "input" })
+			wait_for(function() return vim.uv.fs_stat(root .. "/out.ready") ~= nil end)
+			local target
+			vim.keymap.set({ "n", "x" }, "P", function()
+				terms.put(target, "{path}|{line}|{position}|{selection_span}")
+				done = true
+			end)
+			function put_from_source(query, keys)
+				target, done = query, false
+				vim.api.nvim_set_current_win(source)
+				vim.api.nvim_win_set_cursor(source, { 1, 0 })
+				vim.api.nvim_feedkeys(vim.keycode(keys .. "P<Esc>"), "x", false)
+				wait_for(function() return done end)
+			end
+			for _, keys in ipairs({ "Vj", "vj" }) do
+				put_from_source({ key = "input" }, keys)
+			end
+			wait_for(function()
+				command = table.concat(vim.fn.readfile(root .. "/out", "b"), "\n")
+				return select(2, command:gsub("\27%[201~", "")) == 2
+			end)
+			local item = open_input()
+			item.term:toggle()
+			input_term = {}
+			for _, keys in ipairs({ "Vj", "vj" }) do
+				put_from_source({ instance_count = item.instance_count }, keys)
+				vim.list_extend(input_term, lines(host.current().bufnr))
+				vim.api.nvim_buf_set_lines(host.current().bufnr, 0, -1, false, {})
+			end
+			]],
+			{ tag }
+		)
+		assert.same("\27[200~" .. table.concat(sent, "\27[201~\27[200~") .. "\27[201~", child.lua_get("command"))
+		assert.same(agent_locations, child.lua_get("input_term"))
+	end
+end
+
+for _, method in ipairs({ "focus", "toggle" }) do
+	T[method .. " by the key input reaches the command while an input term exists"] = function()
+		configure_input_command()
+		child.lua(
+			[[
+			local method = ...
+			local item = open_input()
+			local input_buf = shown_buf()
+			item.term:toggle()
+			terms[method]({ key = "input" })
+			wait_for(function() return shown_buf() ~= nil and vim.bo[shown_buf()].buftype == "terminal" end)
+			result = { command = shown_buf() ~= input_buf }
+			local buf = shown_buf()
+			host.hide()
+			open_input()
+			host.hide()
+			terms[method]({ key = "input" })
+			result.reused = shown_buf() == buf
+		]],
+			{ method }
+		)
+		assert.same({ command = true, reused = true }, child.lua_get("result"))
+	end
+end
+
+T["run or raise offers a command named input while an input term exists"] = function()
+	configure_input_command()
+	child.lua([[
+		open_input()
+		vim.ui.select = function(items)
+			result = vim.tbl_filter(function(item) return item.key == "input" and not item.term end, items)
+		end
+		terms.run_or_raise(true)
+		wait_for(function() return result ~= nil end)
+	]])
+	assert.same(1, child.lua_get("#result"))
+end
+
+T["a query by the input type selects only input terms"] = function()
+	configure_input_command()
+	child.lua([[
+		local item = open_input()
+		local input_buf = shown_buf()
+		item.term:toggle()
+		start_shown({ key = "input" })
+		host.hide()
+		terms.toggle({ type = "input" })
+		result = { toggled = shown_buf() == input_buf }
+		host.hide()
+		vim.ui.select = function(items)
+			result.choices = vim.tbl_map(function(choice) return choice.instance_count end, items)
+		end
+		terms.focus({ type = "input", cwd = any, prompt = "Select" })
+		result.count = item.instance_count
+	]])
+	local result = child.lua_get("result")
+	assert.same(true, result.toggled)
+	assert.same({ result.count }, result.choices)
 end
 
 return T

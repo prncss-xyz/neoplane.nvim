@@ -321,7 +321,7 @@ function M.create(opts, send)
 	end
 
 	item = {
-		key = "input",
+		type = "input",
 		display_name = opts.prompt,
 		cwd = opts.cwd or opening_cwd(),
 		status = "idle",
