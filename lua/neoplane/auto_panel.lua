@@ -26,7 +26,7 @@ local function create_rows(upcoming, filter, active)
 		local step = item.step.name .. (item.variant and ":" .. item.variant or "")
 		local checkout = item.cwd and vim.fs.basename(item.cwd)
 			or "ambiguous: " .. table.concat(vim.tbl_map(vim.fs.basename, item.checkouts), ", ")
-		local label = table.concat(item.task.parts, "/") .. "  " .. step .. "  → " .. checkout
+		local label = step .. "  " .. table.concat(item.task.parts, "/") .. "  → " .. checkout
 		return {
 			kind = "upcoming",
 			key = item.task.path,

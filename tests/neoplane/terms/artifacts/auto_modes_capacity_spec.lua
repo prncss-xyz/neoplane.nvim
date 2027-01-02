@@ -88,7 +88,7 @@ T["scope frees a completed task's place when its live terminal is killed with th
 			local lines = vim.api.nvim_buf_get_lines(panel, 0, -1, false)
 			return vim.tbl_contains(lines, expected)
 		end
-		assert(vim.wait(1000, function() return shows("● alpha/one/a  plan  → main") end))
+		assert(vim.wait(1000, function() return shows("● plan  alpha/one/a  → main") end))
 		local bufnr = term_buffers()[1].bufnr
 		vim.v.errmsg = ""
 		write("alpha/one/a/plan.md")
@@ -98,8 +98,8 @@ T["scope frees a completed task's place when its live terminal is killed with th
 		expect_running("alpha/one/b/task.md")
 		expect_launched("alpha/one/a/task.md", "alpha/one/b/task.md")
 		assert(not is_active("alpha/one/a/task.md") and auto.mode() == "scope")
-		assert(vim.wait(1000, function() return shows("● alpha/one/b  plan  → main") end))
-		assert(not shows("● alpha/one/a  plan  → main"))
+		assert(vim.wait(1000, function() return shows("● plan  alpha/one/b  → main") end))
+		assert(not shows("● plan  alpha/one/a  → main"))
 		assert(vim.v.errmsg == "", vim.v.errmsg)
 	]])
 end
@@ -445,7 +445,7 @@ T["the auto panel still marks a discounted task as working while its job runs"] 
 		require("neoplane.auto_panel").toggle()
 		local panel = vim.api.nvim_get_current_buf()
 		local function lines() return vim.api.nvim_buf_get_lines(panel, 0, -1, false) end
-		assert(vim.wait(1000, function() return vim.tbl_contains(lines(), "● alpha/one/a  plan  → main") end), vim.inspect(lines()))
+		assert(vim.wait(1000, function() return vim.tbl_contains(lines(), "● plan  alpha/one/a  → main") end), vim.inspect(lines()))
 		assert(occupied() == 0 and is_busy(a))
 		expect_running(a)
 	]])

@@ -358,8 +358,8 @@ T["a step that cannot be ranked does not count, stop auto mode or change the ste
 		require("neoplane.auto_panel").toggle()
 		local lines = vim.api.nvim_buf_get_lines(0, 3, 7, false)
 		assert(vim.deep_equal(lines, {
-			"  alpha/one/sound  first  → main", "  alpha/one/partly  first  → main", "  alpha/one/malformed  first  → main",
-			"  alpha/one/unknown  second  → main",
+			"  first  alpha/one/sound  → main", "  first  alpha/one/partly  → main", "  first  alpha/one/malformed  → main",
+			"  second  alpha/one/unknown  → main",
 		}), vim.inspect(lines))
 		select_mode("max")
 		expect_one_by_one("alpha/one/sound", "alpha/one/partly", "alpha/one/malformed", "alpha/one/unknown")
