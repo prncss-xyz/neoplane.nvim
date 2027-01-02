@@ -104,11 +104,12 @@ local T = MiniTest.new_set({
 					assert(vim.wait(15000, predicate), "Timed out waiting for startup " .. phase .. ": " .. vim.inspect(notifications))
 				end
 				function watch_startup_advance()
-					local set_discounted = active.set_discounted
+					local merge_queue = require("neoplane.terms.artifacts.merge_queue")
+					local is_waiting_for_lock = merge_queue.is_waiting_for_lock
 					local advanced = false
-					active.set_discounted = function(...)
+					merge_queue.is_waiting_for_lock = function(...)
 						advanced = true
-						return set_discounted(...)
+						return is_waiting_for_lock(...)
 					end
 					return function()
 						wait_for_startup("advance", function() return advanced end)

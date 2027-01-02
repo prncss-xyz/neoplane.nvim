@@ -30,29 +30,51 @@ function M.has(path)
 	return tasks[path] ~= nil
 end
 
----Whether any task runs or prepares a job, regardless of retained idle terms.
+---Whether `owner` is a discounted term: a retained term of a discounted task.
+local function is_discounted(path, owner)
+	return discounted[path] and retained[owner]
+end
+
+---Whether the task runs or prepares a job other than that of a discounted term.
+---@param path string
 ---@return boolean
-function M.any_busy()
-	for path in pairs(tasks) do
-		if M.is_busy(path) then
+local function keeps_session_busy(path)
+	for owner, busy in pairs(tasks[path] and tasks[path].owners or {}) do
+		if busy and not is_discounted(path, owner) then
 			return true
 		end
 	end
 	return false
 end
 
----Whether an owner of the task runs or prepares a job.
+---Whether the session is busy: any task runs or prepares a job, regardless of idle and discounted terms.
+---@return boolean
+function M.any_busy()
+	for path in pairs(tasks) do
+		if keeps_session_busy(path) then
+			return true
+		end
+	end
+	return false
+end
+
+---Whether an owner of the task runs or prepares a job, discounted or not.
 ---@param path string
 ---@return boolean
 function M.is_busy(path)
 	return tasks[path] ~= nil and vim.tbl_contains(vim.tbl_values(tasks[path].owners), true)
 end
 
----Run `action` on the owners of a task, then notify when that changed whether it is active or busy.
+local function state(path)
+	return { M.has(path), M.is_busy(path), M.occupies(path), keeps_session_busy(path) }
+end
+
+---Run `action` on the owners of a task, then notify when that changed whether it is active or busy, or whether it
+---occupies capacity or keeps the session busy.
 local function change(path, action, report)
-	local had, busy, occupied = M.has(path), M.is_busy(path), M.occupies(path)
+	local before = state(path)
 	action()
-	if M.has(path) ~= had or M.is_busy(path) ~= busy or M.occupies(path) ~= occupied then
+	if not vim.deep_equal(state(path), before) then
 		inform(listeners, report)
 	end
 end
@@ -114,27 +136,29 @@ function M.remove(path, owner, report)
 	end
 end
 
+---Discount the retained terms of `paths`, and only those.
+---@param paths table<string, boolean>
+---@return boolean changed whether a task occupies capacity or keeps the session busy differently
 function M.set_discounted(paths)
 	local before = {}
 	for path in pairs(tasks) do
-		before[path] = M.occupies(path)
+		before[path] = state(path)
 	end
 	discounted = paths
 	for path in pairs(tasks) do
-		if before[path] ~= M.occupies(path) then
+		if not vim.deep_equal(state(path), before[path]) then
 			return true
 		end
 	end
 	return false
 end
 
+---Whether the task takes capacity: it has an owner other than a discounted term.
+---@param path string
+---@return boolean
 function M.occupies(path)
-	local entry = tasks[path]
-	if not entry then
-		return false
-	end
-	for owner in pairs(entry.owners) do
-		if not discounted[path] or not retained[owner] then
+	for owner in pairs(tasks[path] and tasks[path].owners or {}) do
+		if not is_discounted(path, owner) then
 			return true
 		end
 	end
@@ -171,7 +195,7 @@ function M.subscribe_auto_steps(listener)
 	end
 end
 
----@param listener fun() called when a task becomes active, busy, idle or free
+---@param listener fun() called when a task becomes active, busy, idle or free, or when a change of its owners only affects whether it occupies capacity or keeps the session busy; `set_discounted` returns whether it changed that instead
 ---@return fun() unsubscribe
 function M.subscribe(listener)
 	listeners[listener] = true

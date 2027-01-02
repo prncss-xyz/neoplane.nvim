@@ -459,6 +459,280 @@ T["a synchronous isolated presence release reconciles missing ready marks before
 	]])
 end
 
+each(
+	"the next isolated task starts once the first one stalls with its agent open",
+	{ "kill", "discount" },
+	function(policy)
+		child.lua(
+			[[
+		local policy = ...
+		local a, b, c = "alpha/a/task.md", "alpha/b/task.md", "alpha/c/task.md"
+		add(a, b, c)
+		for _, path in ipairs({ a, b, c }) do set_isolated(path) end
+		refresh()
+		select_stalled_term(policy)
+		select_mode("isolate")
+		expect_running(a)
+		set_isolated(a, "review")
+		expect_running(b, unpack(policy == "discount" and { a } or {}))
+		expect_launched(a, b)
+		local refreshes, refresh_index = 0, tasks.refresh
+		tasks.refresh = function(callback)
+			refreshes = refreshes + 1
+			return refresh_index(callback)
+		end
+		vim.wait(200)
+		assert(refreshes == 0, refreshes)
+	]],
+			{ policy }
+		)
+	end
+)
+
+each(
+	"an isolated agent that counts again holds back the next isolated task until it ends",
+	{ "ready", "keep" },
+	function(change)
+		child.lua(
+			[[
+		local change = ...
+		local a, b, c = "alpha/a/task.md", "alpha/b/task.md", "alpha/c/task.md"
+		add(a, b, c)
+		for _, path in ipairs({ a, b, c }) do set_isolated(path) end
+		refresh()
+		select_stalled_term("discount")
+		select_mode("isolate")
+		expect_running(a)
+		set_isolated(a, "review")
+		expect_running(a, b)
+		if change == "keep" then select_stalled_term("keep") else set_isolated(a, "ready") end
+		expect_running(a, b)
+		expect_launched(a, b)
+		finish(b)
+		expect_running(a)
+		expect_launched(a, b)
+		finish(a)
+		expect_running(c)
+		expect_launched(a, b, c)
+	]],
+			{ change }
+		)
+	end
+)
+
+each(
+	"presence and merges held back by a stalled isolated task come before the next one",
+	{ "kill", "discount" },
+	function(policy)
+		child.lua(
+			[[
+		local policy = ...
+		local a, b, c, merging = "alpha/a/task.md", "alpha/b/task.md", "alpha/c/task.md", "beta/one/merge/task.md"
+		local kept = policy == "discount" and { a } or {}
+		init("beta")
+		add(a, b, c)
+		for _, path in ipairs({ a, b, c }) do set_isolated(path) end
+		write("alpha/c/plan.md")
+		watch_go()
+		refresh()
+		auto.start()
+		select_stalled_term(policy)
+		select_mode("isolate")
+		expect_running(a)
+		write("alpha/c/go.txt")
+		mergeable(merging)
+		refresh()
+		expect_running(a)
+		expect_merge(merging, "waiting")
+		set_isolated(a, "review")
+		expect_running(c, unpack(kept))
+		expect_merge(merging, "waiting")
+		answer(c, 0)
+		expect_merge(merging, "running")
+		expect_running(unpack(kept))
+		expect_launched(a, c)
+		end_merge(merging, 0)
+		expect_running(b, unpack(kept))
+		expect_launched(a, c, b)
+	]],
+			{ policy }
+		)
+	end
+)
+
+T["a discounted manual term does not hold back isolate mode, presence first"] = function()
+	child.lua([[
+		local manual, b, c = "beta/manual/task.md", "alpha/b/task.md", "alpha/c/task.md"
+		add(manual, b, c)
+		set_isolated(b)
+		set_isolated(c)
+		write("alpha/c/plan.md")
+		write("alpha/c/go.txt")
+		watch_go()
+		start_manually(manual)
+		set_status(manual, "review")
+		refresh()
+		auto.start()
+		select_stalled_term("discount")
+		select_mode("isolate")
+		expect_running(manual, c)
+		expect_launched(c)
+		answer(c, 0)
+		expect_running(manual, b)
+		expect_launched(c, b)
+	]])
+end
+
+T["a running merge holds back isolate mode beside a discounted term of its task"] = function()
+	child.lua([[
+		local merging, b = "beta/one/merge/task.md", "alpha/b/task.md"
+		init("beta")
+		add(merging, b)
+		set_isolated(b)
+		start_manually(merging)
+		mergeable(merging)
+		set_status(merging, "mergeable")
+		refresh()
+		select_stalled_term("discount")
+		select_mode("isolate")
+		expect_merge(merging, "running")
+		expect_running(merging)
+		expect_launched()
+		end_merge(merging, 0)
+		expect_running(merging, b)
+		expect_launched(b)
+	]])
+end
+
+T["presence does not start in isolate mode once a discounted running task is ready again"] = function()
+	child.lua([[
+		local manual, c = "beta/manual/task.md", "alpha/c/task.md"
+		add(manual, c)
+		set_isolated(c)
+		write("alpha/c/plan.md")
+		watch_go()
+		start_manually(manual)
+		set_status(manual, "review")
+		refresh()
+		auto.start()
+		select_stalled_term("discount")
+		select_mode("isolate")
+		refresh()
+		assert(vim.wait(3000, function() return occupied() == 0 end))
+		set_status(manual, "ready")
+		write("alpha/c/go.txt")
+		refresh()
+		expect_running(manual)
+		expect_launched()
+		finish(manual)
+		expect_running(c)
+		expect_launched(c)
+	]])
+end
+
+T["presence of an isolated task waits for its own discounted agent"] = function()
+	child.lua([[
+		local a, b = "alpha/a/task.md", "alpha/b/task.md"
+		add(a, b)
+		set_isolated(a)
+		set_isolated(b)
+		watch_go()
+		refresh()
+		auto.start()
+		select_stalled_term("discount")
+		select_mode("isolate")
+		expect_running(a)
+		write("alpha/a/go.txt")
+		set_isolated(a, "review")
+		expect_running(a, b)
+		expect_launched(a, b)
+		finish(b)
+		expect_running(a)
+		expect_launched(a, b)
+		finish(a)
+		expect_running(a)
+		expect_launched(a, b, a)
+	]])
+end
+
+T["a presence step of a task in review reserves isolate mode through its variants until it ends"] = function()
+	child.lua([[
+		local a, b = "alpha/a/task.md", "alpha/b/task.md"
+		add(a, b)
+		set_isolated(a, "review")
+		set_isolated(b)
+		write("alpha/a/go.txt")
+		watch_go({ "first", "second" })
+		middleware("slow", function(item, continue)
+			if item.name:find("second", 1, true) then
+				resume = function() continue(item) end
+			else return item end
+		end)
+		refresh()
+		auto.start()
+		select_stalled_term("discount")
+		select_mode("isolate")
+		assert(vim.wait(3000, function() return resume ~= nil end))
+		expect_running(a)
+		resume()
+		expect_running(a, a)
+		expect_launched(a, a)
+		answer(a, 0)
+		expect_running(b)
+		expect_launched(a, a, b)
+	]])
+end
+
+T["a delayed isolated launch keeps its reservation until its stalled task has a term"] = function()
+	child.lua([[
+		local a, b = "alpha/a/task.md", "alpha/b/task.md"
+		add(a, b)
+		set_isolated(a)
+		set_isolated(b)
+		refresh()
+		middleware("slow", function(item, continue)
+			if resume then return item end
+			resume = function() continue(item) end
+		end)
+		select_stalled_term("discount")
+		select_mode("isolate")
+		assert(vim.wait(3000, function() return resume ~= nil end))
+		set_isolated(a, "review")
+		refresh()
+		expect_running()
+		assert(is_busy(a))
+		expect_launched(a)
+		resume()
+		expect_running(a, b)
+		expect_launched(a, b)
+	]])
+end
+
+T["a task that stalls while its isolated launch is starting releases isolation afterwards"] = function()
+	child.lua([[
+		local a, b = "alpha/a/task.md", "alpha/b/task.md"
+		add(a, b)
+		set_isolated(a)
+		set_isolated(b)
+		refresh()
+		local during
+		terms.subscribe(function(event)
+			if event.type == "create" and not during then
+				during = {}
+				set_isolated(a, "review")
+				refresh()
+				vim.wait(100)
+				during = { occupied = occupied(), launched = vim.deepcopy(launched) }
+			end
+		end)
+		select_stalled_term("discount")
+		select_mode("isolate")
+		expect_running(a, b)
+		assert(vim.deep_equal(during, { occupied = 0, launched = { a } }), vim.inspect(during))
+		expect_launched(a, b)
+	]])
+end
+
 T["a barrier raised while retiring a paused term preserves presence priority"] = function()
 	child.lua([[
 		add("alpha/a/task.md", "alpha/b/task.md", "alpha/c/task.md")

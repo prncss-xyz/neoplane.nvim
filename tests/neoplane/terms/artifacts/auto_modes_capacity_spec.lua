@@ -275,6 +275,262 @@ each("discount admits a new task without removing a busy stalled term", { "proje
 	)
 end)
 
+local past_review = {}
+for _, policy in ipairs({ "kill", "discount" }) do
+	for _, status in ipairs({ "mergeable", "done", "cancelled" }) do
+		table.insert(past_review, { policy, "scope", status })
+	end
+	table.insert(past_review, { policy, "project", "mergeable" })
+	table.insert(past_review, { policy, "max", "mergeable" })
+end
+
+each("a task that leaves review for a later status holds back no other task", past_review, function(case)
+	child.lua(
+		[[
+		local policy, mode, status = unpack(...)
+		local a, b, c = "alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/one/c/task.md"
+		local kept = policy == "discount" and { a } or {}
+		config.max_parallel_flows = mode == "max" and 1 or 2
+		add(a, b)
+		select_stalled_term(policy)
+		select_mode(mode)
+		expect_running(a)
+		write("alpha/one/a/plan.md")
+		set_status(a, "review")
+		expect_running(b, unpack(kept))
+		set_status(a, status)
+		finish(b)
+		add(c)
+		expect_running(c, unpack(kept))
+		expect_launched(a, b, c)
+		assert(occupied() == 1 and is_active(a) == (policy == "discount"))
+	]],
+		{ case }
+	)
+end)
+
+each("selecting discount frees a task already past review until it is ready again", {
+	"mergeable",
+	"done",
+	"cancelled",
+}, function(status)
+	child.lua(
+		[[
+		local status = ...
+		local a, b = "alpha/one/a/task.md", "alpha/one/b/task.md"
+		config.max_parallel_flows = 2
+		add(a, b)
+		select_mode("scope")
+		expect_running(a)
+		write("alpha/one/a/plan.md")
+		set_status(a, status)
+		expect_running(a)
+		select_stalled_term("discount")
+		expect_running(a, b)
+		assert(occupied() == 1 and is_busy(a))
+		select_stalled_term("keep")
+		assert(occupied() == 2)
+		select_stalled_term("discount")
+		assert(vim.wait(3000, function() return occupied() == 1 end))
+		delete("alpha/one/a/plan.md")
+		set_status(a, "ready")
+		refresh()
+		assert(occupied() == 2)
+		expect_running(a, b)
+		kill(b)
+		expect_running(a)
+		expect_launched(a, b)
+	]],
+		{ status }
+	)
+end)
+
+each(
+	"steps started for tasks past review respect the limits under discount",
+	{ "project", "scope", "max", "isolate" },
+	function(mode)
+		child.lua(
+			[[
+		local mode = ...
+		local a, b, c, d = "alpha/one/a/task.md", "alpha/one/b/task.md", "alpha/two/c/task.md", "beta/one/d/task.md"
+		add(a, b, c, d)
+		for _, path in ipairs({ a, b, c, d }) do
+			if mode == "isolate" then set_isolated(path, "mergeable") else set_status(path, "mergeable") end
+		end
+		refresh()
+		config.max_parallel_flows = mode == "max" and 2 or 4
+		local expected = ({ project = { a, d }, scope = { a, c, d }, max = { a, d }, isolate = { a } })[mode]
+		select_stalled_term("discount")
+		select_mode(mode)
+		expect_running(unpack(expected))
+		assert(#launched == #expected, vim.inspect(launched))
+	]],
+			{ mode }
+		)
+	end
+)
+
+each(
+	"a task started past review keeps its place until it stalls or its status changes",
+	{ "stall", "status" },
+	function(change)
+		child.lua(
+			[[
+		local change = ...
+		local a, b = "alpha/one/a/task.md", "beta/one/b/task.md"
+		add(a, b)
+		set_status(a, "mergeable")
+		refresh()
+		select_stalled_term("discount")
+		select_mode("max")
+		expect_running(a)
+		assert(occupied() == 1)
+		if change == "stall" then
+			write("alpha/one/a/question.blocked.md")
+			expect_running(a, b)
+			write("alpha/one/a/question.unblocked.md")
+		else
+			set_status(a, "done")
+			expect_running(a, b)
+			set_status(a, "mergeable")
+		end
+		refresh()
+		expect_running(a, b)
+		assert(occupied() == 1 and is_busy(a))
+		expect_launched(a, b)
+	]],
+			{ change }
+		)
+	end
+)
+
+each(
+	"without a review status only stalled and unblocking tasks are discounted",
+	{ "done", "reason" },
+	function(condition)
+		child.lua(
+			[[
+		local condition = ...
+		local a, b = "alpha/one/a/task.md", "beta/one/b/task.md"
+		config.tasks.status = { { name = "ready" }, { name = "blocked" }, { name = "mergeable" }, { name = "done" }, { name = "cancelled" } }
+		config.tasks.blocking.unblock = { "done" }
+		add(a, b)
+		select_stalled_term("discount")
+		select_mode("max")
+		expect_running(a)
+		write("alpha/one/a/plan.md")
+		for _, status in ipairs({ "mergeable", "cancelled" }) do
+			set_status(a, status)
+			refresh()
+			expect_running(a)
+		end
+		if condition == "done" then set_status(a, "done") else write("alpha/one/a/question.blocked.md") end
+		expect_running(a, b)
+		expect_launched(a, b)
+	]],
+			{ condition }
+		)
+	end
+)
+
+T["the auto panel still marks a discounted task as working while its job runs"] = function()
+	child.lua([[
+		local a = "alpha/one/a/task.md"
+		add(a)
+		start_manually(a)
+		set_status(a, "mergeable")
+		refresh()
+		select_stalled_term("discount")
+		assert(vim.wait(3000, function() return occupied() == 0 end))
+		require("neoplane.auto_panel").toggle()
+		local panel = vim.api.nvim_get_current_buf()
+		local function lines() return vim.api.nvim_buf_get_lines(panel, 0, -1, false) end
+		assert(vim.wait(1000, function() return vim.tbl_contains(lines(), "● alpha/one/a  plan  → main") end), vim.inspect(lines()))
+		assert(occupied() == 0 and is_busy(a))
+		expect_running(a)
+	]])
+end
+
+T["kill keeps the term of a task that is past review without having stalled"] = function()
+	child.lua([[
+		local a, b = "alpha/one/a/task.md", "alpha/one/b/task.md"
+		add(a, b)
+		select_stalled_term("kill")
+		select_mode("scope")
+		expect_running(a)
+		write("alpha/one/a/plan.md")
+		for _, status in ipairs({ "mergeable", "done", "cancelled" }) do
+			set_status(a, status)
+			refresh()
+			expect_running(a)
+		end
+		expect_launched(a)
+	]])
+end
+
+T["a pass that ranks tasks stops when a discounted task becomes ready meanwhile"] = function()
+	child.lua([[
+		local a, b = "alpha/one/a/task.md", "alpha/one/b/task.md"
+		local active = require("neoplane.terms.artifacts.active")
+		add(a)
+		start_manually(a)
+		set_status(a, "review")
+		refresh()
+		select_stalled_term("discount")
+		select_mode("project")
+		refresh()
+		assert(vim.wait(3000, function() return occupied() == 0 end))
+		local eligibility, refresh_index, resume = commands.eligibility, tasks.refresh, nil
+		commands.eligibility = function(...)
+			local rank = eligibility(...)
+			return function(task)
+				if not resume then
+					tasks.refresh = function(callback) resume = function() refresh_index(callback) end end
+					local owner = {}
+					active.add("other", "beta", owner)
+					active.remove("other", owner)
+					assert(vim.wait(3000, function() return resume ~= nil end))
+					set_status(a, "ready")
+					local done = false
+					refresh_index(function() done = true end)
+					assert(vim.wait(3000, function() return done end))
+					tasks.refresh = refresh_index
+				end
+				return rank(task)
+			end
+		end
+		add(b)
+		assert(vim.wait(3000, function() return resume ~= nil end))
+		resume()
+		expect_running(a)
+		assert(occupied() == 1)
+		expect_launched()
+	]])
+end
+
+T["a discounted term stays discounted while it restarts"] = function()
+	child.lua([[
+		local a, b = "alpha/one/a/task.md", "beta/one/b/task.md"
+		add(a, b)
+		select_stalled_term("discount")
+		select_mode("max")
+		expect_running(a)
+		write("alpha/one/a/plan.md")
+		set_status(a, "mergeable")
+		expect_running(a, b)
+		local original, events, highest = term_buffers()[1].bufnr, {}, 0
+		terms.subscribe(function(event)
+			table.insert(events, event.type)
+			highest = math.max(highest, occupied())
+		end)
+		terms.restart({ cwd = checkout("alpha") })
+		assert(vim.wait(3000, function() return vim.tbl_contains(events, "create") end), vim.inspect(events))
+		expect_running(a, b)
+		assert(not vim.api.nvim_buf_is_valid(original) and highest == 1 and occupied() == 1)
+		expect_launched(a, b)
+	]])
+end
+
 each(
 	"discount includes manual terms under every stall condition",
 	{ "review", "reason", "dependency", "status" },
@@ -403,15 +659,20 @@ T["a terminal-free hold reserves capacity alongside a discounted term until its 
 	]])
 end
 
-T["a merge reservation and its retained term share capacity with a discounted manual term"] = function()
-	child.lua([[
+each(
+	"a merge and its retained term share capacity with a discounted manual term",
+	{ "review", "mergeable" },
+	function(status)
+		child.lua(
+			[[
+		local status = ...
 		local a, b = "alpha/one/a/task.md", "beta/one/b/task.md"
 		init("alpha")
 		add(a, b)
 		start_manually(a)
 		local original = term_buffers()[1].bufnr
 		mergeable(a)
-		set_status(a, "review")
+		set_status(a, status)
 		refresh()
 		select_stalled_term("discount")
 		refresh()
@@ -439,8 +700,11 @@ T["a merge reservation and its retained term share capacity with a discounted ma
 		expect_running(a, b)
 		assert(vim.api.nvim_buf_is_valid(original) and merge_term(a) and occupied() == 1)
 		expect_launched(b)
-	]])
-end
+	]],
+			{ status }
+		)
+	end
+)
 
 T["mixed automatic and manual terms of a stalled task are discounted together"] = function()
 	child.lua([[

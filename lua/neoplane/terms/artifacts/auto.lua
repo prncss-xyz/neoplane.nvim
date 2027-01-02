@@ -50,6 +50,7 @@ local max_parallel_flows
 ---@field unavailable? boolean a selected lifecycle step became unavailable before handoff
 ---@field presence? boolean whether this is a presence trigger
 ---@field starting? boolean whether its definitions are still being launched
+---@field admitted_status? string status of the task when auto mode started the step, until the task stalls or leaves it
 
 ---Terms of each launch, with true for preparing or running and false for ended.
 ---@type table<neoplane.AutoLaunch, table<table, boolean>>
@@ -63,7 +64,7 @@ local reconsider
 local settle
 
 ---The latest pass of `advance` that may still start tasks. Ranking tasks can run the event loop, so a pass stops once a
----choice, the end of auto mode or a newer pass has replaced it.
+---choice, the end of auto mode, a newer wake or a newer pass has replaced it.
 ---@type table?
 local advance_pass
 
@@ -399,6 +400,7 @@ local function positive_integer_option(name, default)
 end
 
 local advance
+local apply_discount
 
 ---Update the merge queue in the instance holding the auto lock, and start its merges unless the mode is `off`. In `off`,
 ---an instance that does not hold the lock already leaves it to others.
@@ -447,7 +449,10 @@ local function check(tasks)
 		return fresh_barrier
 			or not eligible(task)
 			or isolation
-			or (mode == "isolate" and (active.any_busy() or merge_queue.is_waiting_for_lock()))
+			or (
+				mode == "isolate"
+				and (active.any_busy() or active.is_busy(task.path) or merge_queue.is_waiting_for_lock())
+			)
 	end
 	local ordered = vim.list_slice(tasks)
 	table.sort(ordered, task_order.by_path)
@@ -678,6 +683,8 @@ function M.wake()
 	if fresh_barrier or exiting() then
 		return
 	end
+	advance_pass = nil
+	apply_discount()
 	local tasks = require("neoplane.terms.artifacts.tasks").get()
 	if started then
 		if not startup_checked and mode == "off" then
@@ -722,9 +729,13 @@ local function default_checkout(task)
 	return require("neoplane.terms.artifacts.paths").checkout(task.project, config.default_branches[1])
 end
 
-local function settled(task)
+local function unblocks(status)
 	local blocking = require("neoplane.config").tasks.blocking
-	return blocking ~= nil and vim.tbl_contains(blocking.unblock, task.logical_status)
+	return blocking ~= nil and vim.tbl_contains(blocking.unblock, status)
+end
+
+local function settled(task)
+	return unblocks(task.logical_status)
 end
 
 ---Whether `task` waits for a human or for another task: in review, or blocked by a reason or a dependency.
@@ -901,12 +912,62 @@ local function stop(reason, report)
 	notify_auto(report)
 end
 
-local function paused_paths()
+---Forget the status a task had when auto mode started its step, once the task stalls or leaves that status.
+local function expire_admissions()
+	for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
+		for launch in pairs(launches) do
+			if launch.path == task.path and (paused(task) or task.status ~= launch.admitted_status) then
+				launch.admitted_status = nil
+			end
+		end
+	end
+end
+
+---Tasks whose retained terms are discounted: under that policy, those that cannot be worked on, because they are stalled
+---or their status is `review`, a later one or one that unblocks dependents. A task auto mode started in such a status
+---counts until it stalls or its status changes.
+---@return table<string, boolean>
+local function discounted_paths()
+	if stalled_term ~= "discount" then
+		return {}
+	end
+	local admitted = {}
+	for launch in pairs(launches) do
+		if launch.admitted_status then
+			admitted[launch.path] = true
+		end
+	end
+	local order = require("neoplane.terms.artifacts.statuses").order()
+	local review = order.review or math.huge
 	local result = {}
 	for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
-		result[task.path] = paused(task)
+		result[task.path] = not admitted[task.path]
+			and (paused(task) or (order[task.status] or 0) >= review or unblocks(task.status))
 	end
 	return result
+end
+
+---Whether the isolation reservation is that of a lifecycle step with only discounted terms left. A launch still starting
+---and a step started by a presence trigger keep theirs.
+local function isolation_is_discounted()
+	return isolation ~= nil
+		and not isolation.presence
+		and not isolation.starting
+		and not require("neoplane.terms.artifacts.active").occupies(isolation.path)
+end
+
+---Bring the discounted terms up to date with the task index, and drop an isolation reservation that only discounted
+---terms are left to keep, unless its launch is still starting. `M.wake` then reconsiders presence triggers, merges and
+---tasks in that order; `start` calls this only to count the task it starts.
+apply_discount = function()
+	expire_admissions()
+	local changed = require("neoplane.terms.artifacts.active").set_discounted(discounted_paths())
+	if isolation_is_discounted() then
+		isolation = nil
+	end
+	if changed then
+		notify_auto()
+	end
 end
 
 ---Preference of a new task: 1 in a project without any active task, 2 in such a scope, 3 elsewhere.
@@ -1004,7 +1065,14 @@ end
 ---Run the step of `item`, whose task is active from now on: by the launch until a term of it starts a job, then by
 ---that term.
 local function start(item)
-	local launch = { path = item.task.path, project = item.task.project, step = item.step.name, starting = true }
+	local active = require("neoplane.terms.artifacts.active")
+	local launch = {
+		path = item.task.path,
+		project = item.task.project,
+		step = item.step.name,
+		starting = true,
+		admitted_status = item.task.status,
+	}
 	-- Reserving and releasing a known ambiguous source would wake another scheduling pass without changing its eligibility.
 	local can_prepare = item.cwd ~= nil or not item.selection
 	launches[launch] = {}
@@ -1013,7 +1081,8 @@ local function start(item)
 	end
 	local ok, err = pcall(function()
 		if can_prepare then
-			require("neoplane.terms.artifacts.active").add(launch.path, launch.project, launch)
+			active.add(launch.path, launch.project, launch)
+			apply_discount()
 		end
 		run(item, launch)
 	end)
@@ -1025,12 +1094,18 @@ local function start(item)
 		release_unstarted_isolation(launch)
 	end
 	settle(launch)
+	if isolation == launch and isolation_is_discounted() then
+		reconsider()
+	end
 	return launch.unavailable
 end
 
 ---End the terms auto mode started for tasks waiting for a human or another task.
 local function retire_paused()
-	local paused_tasks = paused_paths()
+	local paused_tasks = {}
+	for _, task in ipairs(require("neoplane.terms.artifacts.tasks").get()) do
+		paused_tasks[task.path] = paused(task)
+	end
 	for launch, items in pairs(launches) do
 		if not launch.presence and paused_tasks[launch.path] then
 			for item in pairs(items) do
@@ -1050,9 +1125,6 @@ advance = function(attempted, current)
 		return
 	end
 	local active = require("neoplane.terms.artifacts.active")
-	if active.set_discounted(stalled_term == "discount" and paused_paths() or {}) then
-		notify_auto()
-	end
 	if stalled_term == "kill" then
 		retire_paused()
 	end

@@ -84,4 +84,24 @@ T["discounted terms preserve busy state and reservations occupy until released"]
 	]])
 end
 
+T["discounted terms alone do not make the session busy, and a change of that alone is reported"] = function()
+	child.lua([[
+		local active = require("neoplane.terms.artifacts.active")
+		local path, changes = task_file("alpha/one/a"), 0
+		local term, reservation = {}, {}
+		active.add(path, "alpha", term, true)
+		active.add(path, "alpha", reservation)
+		active.subscribe(function() changes = changes + 1 end)
+		assert(not active.set_discounted({ [path] = true }) and active.any_busy())
+		active.set_busy(path, reservation, false)
+		assert(active.occupies(path) and active.is_busy(path) and not active.any_busy() and changes == 1)
+		assert(active.set_discounted({}) and active.any_busy())
+		assert(active.set_discounted({ [path] = true }) and not active.any_busy())
+		active.remove(path, reservation)
+		assert(not active.occupies(path) and not active.any_busy() and changes == 2)
+		active.add("other", "beta", {})
+		assert(active.any_busy())
+	]])
+end
+
 return T

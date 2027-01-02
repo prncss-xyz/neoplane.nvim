@@ -33,9 +33,11 @@ local T = MiniTest.new_set({
 							{ name = "blocked" },
 							{ name = "ongoing" },
 							{ name = "review" },
+							{ name = "mergeable" },
 							{ name = "done" },
+							{ name = "cancelled" },
 						},
-						blocking = { status = "blocked", unblock = { "done" } },
+						blocking = { status = "blocked", unblock = { "done", "cancelled" } },
 					},
 					steps = {
 						{
@@ -93,6 +95,16 @@ local T = MiniTest.new_set({
 				end
 				function set_status(path, status)
 					write(path, { "---", "status: " .. status, "---" })
+				end
+				function set_isolated(path, status)
+					write(path, { "---", "isolate: true", "status: " .. (status or "ready"), "---" })
+				end
+				---Run a command on every task with a `go.txt`, once per variant.
+				function watch_go(variants)
+					config.task_commands = { {
+						name = "watch", source = "task.md", auto = { "go.txt" }, variants = variants,
+						command = { cmd = "read -r code; exit $code # {source}" },
+					} }
 				end
 				local function answer_picker(pick, choice)
 					local select = vim.ui.select
